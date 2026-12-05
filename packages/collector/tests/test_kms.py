@@ -372,11 +372,11 @@ def test_registry_builds_the_configured_provider(monkeypatch):
     first = kms.active_provider()
     assert isinstance(first, kms.AzureKeyVaultProvider)
     assert kms.active_provider() is first  # token cache survives
-    monkeypatch.setattr(settings, "credential_kek_provider", "aws-kms")
+    monkeypatch.setattr(settings, "credential_kek_provider", "nope")
     with pytest.raises(kms.KeyProviderNotConfigured):
         kms.active_provider()
     with pytest.raises(kms.KeyProviderError):
-        kms.provider_for_ref("aws-kms:arn")
+        kms.provider_for_ref("nope:arn")
     assert isinstance(kms.provider_for_ref("local:k1"), kms.LocalKeyProvider)
 
 

@@ -100,7 +100,11 @@ def kek_configured() -> bool:
             return bool(provider._ring())
         except secret_keyring.KeyringNotConfigured:
             return False
-    if isinstance(provider, kms.AzureKeyVaultProvider):
+    if isinstance(provider, kms.VaultTransitProvider):
+        return provider.key is not None and provider.addr is not None
+    if isinstance(
+        provider, (kms.AzureKeyVaultProvider, kms.AwsKmsProvider, kms.GcpKmsProvider)
+    ):
         return provider.key is not None
     configured = getattr(provider, "configured", None)
     return bool(configured()) if callable(configured) else True

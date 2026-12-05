@@ -418,6 +418,16 @@ def test_kek_configured(monkeypatch):
         settings, "azure_keyvault_key_id", "https://ps-kek.vault.azure.net/keys/payload-kek"
     )
     assert payload_keys.kek_configured()
+    # The other KMS providers count only once their key is set.
+    for provider, field in (
+        ("aws-kms", "aws_kms_key_arn"),
+        ("gcp-kms", "gcp_kms_key_name"),
+        ("vault-transit", "vault_transit_key"),
+    ):
+        monkeypatch.setattr(settings, "credential_kek_provider", provider)
+        monkeypatch.setattr(settings, field, "")
+        kms.reset()
+        assert not payload_keys.kek_configured(), provider
     monkeypatch.setattr(settings, "credential_kek_provider", "nope")
     assert not payload_keys.kek_configured()
 

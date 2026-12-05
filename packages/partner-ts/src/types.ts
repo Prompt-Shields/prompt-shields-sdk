@@ -48,6 +48,7 @@ export type WebhookEventType = OpenString<
   | 'asset.attested'
   | 'audit.*'
   | 'spend.anomaly'
+  | 'credential.expiring'
   | 'cost.reconciliation_gap'
 >;
 export type WebhookDeliveryStatus = OpenString<'pending' | 'succeeded' | 'dead'>;

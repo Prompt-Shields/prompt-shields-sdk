@@ -172,10 +172,10 @@ class Settings(BaseSettings):
     # Inference credential vault (#342); see collector/kms.py and
     # collector/credential_vault.py. Each credential is encrypted under its
     # own data key, which is wrapped by a key-encryption key (KEK).
-    # local | azure-keyvault. "local" wraps data keys with
-    # PS_CREDENTIAL_KEK_KEYS (a "kid:key,..." keyring like
-    # PS_WEBHOOK_SECRET_KEYS, but a separate root): development and
-    # non-Azure deployments only, not for production.
+    # local | azure-keyvault | aws-kms | gcp-kms | vault-transit. "local"
+    # wraps data keys with PS_CREDENTIAL_KEK_KEYS (a "kid:key,..." keyring
+    # like PS_WEBHOOK_SECRET_KEYS, but a separate root): development only,
+    # not for production.
     credential_kek_provider: str = "local"
     credential_kek_keys: str = ""
     # Azure Key Vault (or Managed HSM) key that wraps data keys:
@@ -190,6 +190,43 @@ class Settings(BaseSettings):
     # `credential_vault rewrap` moves to a new vault. Unwrap is otherwise
     # pinned to PS_AZURE_KEYVAULT_KEY_ID's vault and key name.
     azure_keyvault_unwrap_key_ids: str = ""
+    # AWS KMS (PS_CREDENTIAL_KEK_PROVIDER=aws-kms): a symmetric key's ARN
+    # (arn:aws:kms:<region>:<account>:key/<id>, not an alias). Workload
+    # identity / ambient role credentials only (IRSA, EKS Pod Identity, ECS
+    # task role, instance profile); static access keys are refused.
+    aws_kms_key_arn: str = ""
+    # Further key ARNs (comma-separated) whose data keys may still be
+    # unwrapped, e.g. the old key or a multi-Region replica.
+    aws_kms_unwrap_key_arns: str = ""
+    # Use the kms-fips.<region> endpoint.
+    aws_kms_fips: bool = False
+    aws_kms_timeout_seconds: float = 5.0
+    # Google Cloud KMS (gcp-kms): projects/<p>/locations/<l>/keyRings/<r>/
+    # cryptoKeys/<k>. GKE Workload Identity, the metadata server or workload
+    # identity federation; key files are refused.
+    gcp_kms_key_name: str = ""
+    gcp_kms_unwrap_key_names: str = ""
+    gcp_kms_timeout_seconds: float = 5.0
+    # HashiCorp Vault / OpenBao Transit (vault-transit): https://<host>[:port]
+    # only. Logs in with the pod's service account token through the
+    # Kubernetes (or JWT) auth method; a static VAULT_TOKEN is not supported.
+    vault_addr: str = ""
+    vault_namespace: str = ""
+    vault_transit_mount: str = "transit"
+    vault_transit_key: str = ""
+    # Further <mount>/<key> names (comma-separated, same Vault) whose data
+    # keys may still be unwrapped.
+    vault_transit_unwrap_keys: str = ""
+    vault_auth_mount: str = "kubernetes"
+    vault_auth_role: str = ""
+    vault_jwt_path: str = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+    # PEM bundle to trust for PS_VAULT_ADDR (a private CA). Empty: system CAs.
+    vault_ca_cert: str = ""
+    vault_timeout_seconds: float = 5.0
+    # credential.expiring webhooks: days before an inference credential's
+    # expires_at at which a notice goes out (comma-separated, each 1-365).
+    # Run by `python -m collector.credential_vault expiry-check --all-tenants`.
+    credential_expiry_notice_days: str = "14,3"
     # Virtual keys (#343): how long a credential decrypted for
     # POST /api/v1/virtual-keys/resolve stays in this process's memory, so
     # gateways re-resolving every 30 s do not unwrap (and audit) each key

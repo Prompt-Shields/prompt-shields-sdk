@@ -17,10 +17,10 @@ keys or stored as objects no longer open after a downgrade (there is no
 reverse of ``reseal-legacy``).
 
 Revision ID: 066
-Revises: 069
+Revises: 070
 Create Date: 2026-12-05
 
-Chained from main's head (069); re-chain at merge if another migration
+Chained from main's head (070); re-chain at merge if another migration
 lands first.
 """
 
@@ -31,7 +31,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "066"
-down_revision: str | None = "069"
+down_revision: str | None = "070"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
