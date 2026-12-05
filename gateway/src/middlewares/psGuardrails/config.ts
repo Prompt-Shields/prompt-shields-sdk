@@ -12,11 +12,15 @@
  *               "stages": ["input", "output"], "categories": ["email"],
  *               "models": ["gpt-4o*"]}]}
  *
+ * `pseudonymise` (pii only, input only): the value is replaced by a typed
+ * placeholder the answer gets back (psPseudonymise, #350) instead of a
+ * redaction placeholder.
+ *
  * docs/guides/guardrails.mdx is the user guide.
  */
 
 export type GuardrailCheck = 'pii' | 'secrets' | 'injection';
-export type GuardrailAction = 'deny' | 'redact' | 'log';
+export type GuardrailAction = 'deny' | 'redact' | 'pseudonymise' | 'log';
 export type GuardrailStageName = 'input' | 'output';
 
 /** PII categories with a value findPiiSpans can redact. */
@@ -53,7 +57,7 @@ const CHECKS: Record<
 > = {
   pii: {
     categories: [...PII_VALUE_CATEGORIES, ...PII_CONTEXT_CATEGORIES],
-    actions: ['deny', 'redact', 'log'],
+    actions: ['deny', 'redact', 'pseudonymise', 'log'],
   },
   secrets: {
     categories: SECRET_CATEGORIES,
@@ -83,11 +87,16 @@ const RULE_KEYS = new Set([
   'models',
 ]);
 
-/** Stricter actions win when several rules match one finding. */
+/**
+ * Stricter actions win when several rules match one finding: `pseudonymise`
+ * (reversible: the provider gets a placeholder, the caller the value back)
+ * gives way to `redact` (the value is gone) and `deny`.
+ */
 export const ACTION_RANK: Record<GuardrailAction, number> = {
   log: 0,
-  redact: 1,
-  deny: 2,
+  pseudonymise: 1,
+  redact: 2,
+  deny: 3,
 };
 
 export interface GuardrailRule {
@@ -182,7 +191,9 @@ export function parseGuardrailsSection(
         problems.push(
           `${at}.action must be one of ${spec.actions.join(', ')} for ${check}`
         );
-      let stages: GuardrailStageName[] = ['input', 'output'];
+      // pseudonymise works on the prompt; its answer is restored, never scanned.
+      let stages: GuardrailStageName[] =
+        action === 'pseudonymise' ? ['input'] : ['input', 'output'];
       if ('stages' in r) {
         const st = r.stages;
         if (
@@ -193,6 +204,10 @@ export function parseGuardrailsSection(
         )
           problems.push(
             `${at}.stages must be a non-empty subset of input, output`
+          );
+        else if (action === 'pseudonymise' && st.includes('output'))
+          problems.push(
+            `${at}: pseudonymise applies to input only (the answer gets the values back)`
           );
         else stages = st;
       }
@@ -212,13 +227,13 @@ export function parseGuardrailsSection(
             `${at}.categories must be a non-empty array of ${spec.categories.join(', ')}`
           );
         else if (
-          action === 'redact' &&
+          (action === 'redact' || action === 'pseudonymise') &&
           cats.some((c) =>
             (PII_CONTEXT_CATEGORIES as readonly string[]).includes(c)
           )
         )
           problems.push(
-            `${at}: health_data and financial_data mark context, not a value, and cannot be redacted (use deny or log)`
+            `${at}: health_data and financial_data mark context, not a value, and cannot be ${action === 'redact' ? 'redacted' : 'pseudonymised'} (use deny or log)`
           );
         else categories = new Set(cats);
       }
