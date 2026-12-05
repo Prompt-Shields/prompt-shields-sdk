@@ -89,6 +89,12 @@ class IngestEvent(BaseModel):
     fallback_chain: list[str] | None = None
     counterfactual_cost: float | None = None
     baseline_id: str | None = None
+    # The remaining §7.12 per-call fields (#25), lenient like the route
+    # fields: price catalog version, cost by component (numbers only) and
+    # the shadow evaluation's score in [0, 1].
+    price_catalog_version: str | None = None
+    cost_breakdown: dict[str, float] | None = None
+    shadow_eval_score: float | None = None
     # Per-call id (#43) that /ingest/feedback names. Anything that is not a
     # short token is dropped (counted as call_id:invalid).
     call_id: str | None = None
@@ -132,6 +138,16 @@ class IngestEvent(BaseModel):
     team: str | None = None
     project: str | None = None
     tags: dict[str, str] | None = None
+    # Where the call ran (#388; the SDK's Claude on Vertex AI / Bedrock
+    # fields): the model maker, the Vertex project and the AWS account.
+    # Identifiers only (rollup and showback dimensions). Lenient like the
+    # route fields.
+    model_family: str | None = None
+    cloud_project: str | None = None
+    cloud_account: str | None = None
+    # How many values the gateway pseudonymised in the request (#350): a
+    # count, never the values. Lenient like the token counts.
+    pseudonymised_entities: int | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -214,6 +230,21 @@ class IngestEvent(BaseModel):
     def _tags(cls, value: Any) -> dict[str, str] | None:
         return cost_attribution.parse_tags(value)
 
+    @field_validator("model_family", mode="before")
+    @classmethod
+    def _model_family(cls, value: Any) -> str | None:
+        value = _lenient_str(value, MAX_LABEL_LENGTH)
+        if value is None:
+            return None
+        value = value.lower()
+        return value if MODEL_FAMILY_RE.fullmatch(value) else None
+
+    @field_validator("cloud_project", "cloud_account", mode="before")
+    @classmethod
+    def _cloud_id(cls, value: Any) -> str | None:
+        value = _lenient_str(value, MAX_IDENTIFIER_LENGTH)
+        return value if value is not None and CLOUD_ID_RE.fullmatch(value) else None
+
     @field_validator("trace_id", mode="before")
     @classmethod
     def _trace_id(cls, value: Any) -> str | None:
@@ -275,7 +306,7 @@ class IngestEvent(BaseModel):
     def _reason(cls, value: Any) -> str | None:
         return _lenient_str(value, MAX_REASON_LENGTH)
 
-    @field_validator("policy_version", "baseline_id", mode="before")
+    @field_validator("policy_version", "baseline_id", "price_catalog_version", mode="before")
     @classmethod
     def _identifier(cls, value: Any) -> str | None:
         return _lenient_str(value, MAX_IDENTIFIER_LENGTH)
@@ -301,6 +332,29 @@ class IngestEvent(BaseModel):
         if not all(isinstance(v, str) and ERROR_CLASS_RE.fullmatch(v) for v in value):
             return None
         return value
+
+    @field_validator("cost_breakdown", mode="before")
+    @classmethod
+    def _cost_breakdown(cls, value: Any) -> dict[str, float] | None:
+        # {component: USD}: short snake_case names and amounts only. Any
+        # other key or value drops the whole field (cost_breakdown:invalid),
+        # so nothing but numbers under short labels can be stored here.
+        if not isinstance(value, dict) or not value or len(value) > MAX_COST_COMPONENTS:
+            return None
+        out = {}
+        for key, amount in value.items():
+            if not isinstance(key, str) or not ERROR_CLASS_RE.fullmatch(key):
+                return None
+            amount = _lenient_amount(amount, MAX_COST)
+            if amount is None:
+                return None
+            out[key] = amount
+        return out
+
+    @field_validator("shadow_eval_score", mode="before")
+    @classmethod
+    def _shadow_eval_score(cls, value: Any) -> float | None:
+        return _lenient_amount(value, 1.0)
 
     @field_validator("budget_state", mode="before")
     @classmethod
@@ -378,6 +432,7 @@ class IngestEvent(BaseModel):
         "tokens_cache_write_1h",
         "tokens_reasoning",
         "est_tokens_saved",
+        "pseudonymised_entities",
         mode="before",
     )
     @classmethod
@@ -416,12 +471,22 @@ MAX_USER_ID_LENGTH = 256
 USER_GROUP_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 HTTP_STATUS_MIN, HTTP_STATUS_MAX = 100, 599
 MAX_IDENTIFIER_LENGTH = 128
+# model_family (#388): a maker token such as "anthropic", "amazon" or
+# "meta" (the SDK takes it from a Bedrock model id). Stored lower-case.
+MODEL_FAMILY_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+# cloud_project / cloud_account (#388): a Vertex project id (also the legacy
+# "example.com:project" form), a 12-digit AWS account or an Azure
+# subscription GUID. Identifier characters only, so no free text is stored.
+CLOUD_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 # An attempt record's provider and model (#334): identifier characters only,
 # no spaces, so the attempts JSON cannot carry free text such as a message.
 ATTEMPT_PROVIDER_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 ATTEMPT_MODEL_RE = re.compile(r"[A-Za-z0-9_.:/@+=-]{1,256}")
 # The gateway keeps at most MAX_ATTEMPT_RECORDS (32) attempts per request.
 MAX_FALLBACK_CHAIN = 32
+# cost_breakdown components (#25): input, output, cache_read, cache_write,
+# reasoning, audio, web_search, ... with room to spare.
+MAX_COST_COMPONENTS = 32
 ERROR_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 # Outcome signal classes (#44), as packages/sdk/prompt_shields/outcome_signals.py
 # SIGNAL_CLASSES defines them (a test keeps the two in step). Version 1.
@@ -490,6 +555,14 @@ ROUTE_FIELDS = (
     "baseline_id",
 )
 
+# The remaining PRD 0001 §7.12 per-call fields (#25, migration 069),
+# stored as sent once validated.
+COST_EVAL_FIELDS = (
+    "price_catalog_version",
+    "cost_breakdown",
+    "shadow_eval_score",
+)
+
 # Budget and cache fields (#28, #29, #33), stored as sent once validated.
 BUDGET_CACHE_FIELDS = (
     "budget_state",
@@ -525,6 +598,10 @@ STORED_AS_SENT_IDENTITY_FIELDS = tuple(f for f in IDENTITY_TRACE_FIELDS if f != 
 # Cost attribution fields (#347): team and project are resolved to ids at
 # ingest, tags stored once validated.
 ATTRIBUTION_FIELDS = ("team", "project", "tags")
+
+# Cloud platform (#388) and pseudonymisation (#350) fields, stored as sent
+# once validated.
+PLATFORM_FIELDS = ("model_family", "cloud_project", "cloud_account", "pseudonymised_entities")
 
 # Other names emitters use for a field: the gateway sends its effective
 # sensitivity as route_sensitivity_level / route_sensitivity_source. The
@@ -574,10 +651,12 @@ LENIENT_FIELDS = (
     "usage_source",
 ) + (
     ROUTE_FIELDS
+    + COST_EVAL_FIELDS
     + BUDGET_CACHE_FIELDS
     + LEARNER_FIELDS
     + IDENTITY_TRACE_FIELDS
     + ATTRIBUTION_FIELDS
+    + PLATFORM_FIELDS
 )
 
 
@@ -912,9 +991,11 @@ async def _store_events(db, tenant_id, events: list[IngestEvent]) -> int:
             **{
                 name: getattr(event, name)
                 for name in ROUTE_FIELDS
+                + COST_EVAL_FIELDS
                 + BUDGET_CACHE_FIELDS
                 + LEARNER_FIELDS
                 + STORED_AS_SENT_IDENTITY_FIELDS
+                + PLATFORM_FIELDS
             },
             **(user_ids.columns(event.user_id) if user_ids else {}),
             team_id=attributed.team_id,

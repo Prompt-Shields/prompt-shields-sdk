@@ -204,7 +204,8 @@ gateway:
   # hash) hold against a caller that changes its headers. Threshold
   # crossings count in ps_gateway_budget_threshold_crossings_total (the
   # PromptShieldsBudgetNearLimit / PromptShieldsBudgetExhausted rules alert
-  # on the spend gauges); set PS_BUDGET_WEBHOOK_URL in
+  # on the spend gauges; PromptShieldsBudgetSubject* on the crossings of
+  # per-value budgets, subject "*"); set PS_BUDGET_WEBHOOK_URL in
   # gateway.extraEnv (and PS_BUDGET_WEBHOOK_SECRET in the gateway Secret)
   # for a signed webhook per crossing. Rendered into
   # PS_BUDGETS as a budget.v1 document (schemas/budget/, shared with the
@@ -491,10 +492,46 @@ collector:
   #   PS_WEBHOOK_TIMEOUT_SECONDS: "10"
   #   PS_ADMIN_REQUIRE_SCOPED_TOKENS: "false" # default true since 0.4.15: "false" lets
   #                                           # ingest keys back onto /api/v1/admin
+  # Inference credential vault KEK (docs/guides/credential-vault.mdx); the
+  # image needs the provider's extra (COLLECTOR_EXTRAS=aws-kms, gcp-kms or
+  # azure-keyvault; vault-transit needs none) and a workload identity
+  # (serviceAccount.annotations; for Vault's Kubernetes auth also
+  # automountServiceAccountToken: true or a projected token at
+  # PS_VAULT_JWT_PATH). No static cloud secrets are read.
+  #   PS_CREDENTIAL_KEK_PROVIDER: "aws-kms"   # local | azure-keyvault | aws-kms | gcp-kms | vault-transit
+  #   PS_AWS_KMS_KEY_ARN: "arn:aws:kms:eu-west-1:111122223333:key/<key id>"
+  #   PS_GCP_KMS_KEY_NAME: "projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>"
+  #   PS_VAULT_ADDR: "https://vault.internal.example:8200"
+  #   PS_VAULT_TRANSIT_KEY: "credential-kek"
+  #   PS_VAULT_AUTH_ROLE: "prompt-shields"
+  #   PS_CREDENTIAL_EXPIRY_NOTICE_DAYS: "14,3"  # credential.expiring webhooks
   config:
     PYTHONDONTWRITEBYTECODE: "1"
     PYTHONUNBUFFERED: "1"
     HOME: /tmp
+  # Where logged payload content goes (payload logging, docs/guides/
+  # payload-logging.mdx). "database" (default) keeps it, encrypted, in the
+  # collector database. "s3", "gcs" or "azure-blob" put it in object
+  # storage (PS_PAYLOAD_STORAGE_*; also read by the retention purge
+  # CronJob, which deletes the objects). Needs an image built with
+  # COLLECTOR_EXTRAS=s3 (or gcs, azure-blob) and workload identity:
+  # serviceAccount.annotations (eks.amazonaws.com/role-arn,
+  # iam.gke.io/gcp-service-account or azure.workload.identity/client-id),
+  # serviceAccount.automountServiceAccountToken: true and, for Azure, the
+  # pod label azure.workload.identity/use: "true" (collector.podLabels).
+  payloadStorage:
+    backend: database
+    # The bucket (S3, GCS) or container (Azure Blob).
+    bucket: ""
+    prefix: payloads/
+    timeoutSeconds: 10
+    s3:
+      region: ""
+      # An S3-compatible store, e.g. http://minio.storage.svc:9000
+      endpointUrl: ""
+    azure:
+      # https://<account>.blob.core.windows.net
+      accountUrl: ""
   extraEnv: []
   extraEnvFrom: []
   # Writable scratch space (read-only root filesystem).
@@ -662,7 +699,7 @@ worker:
   affinity: {}
 
 # Scheduled jobs (collector image, collector Secret and config). On by
-# default: auditPurge, retentionPurge, spendAnomaly and budgetAlerts. The purges DELETE
+# default: auditPurge, retentionPurge, spendAnomaly, credentialExpiry and budgetAlerts. The purges DELETE
 # data past each retention window (PS_AUDIT_RETENTION_DAYS, each tenant's
 # retention_days / PS_RETENTION_DAYS_DEFAULT; 365 days by default) on their
 # first run after an upgrade: set `enabled: false` to keep everything.
@@ -699,6 +736,13 @@ cronJobs:
       enabled: true
       schedule: "57 3 * * *"
       args: ["python", "-m", "collector.spend_anomalies", "--all-tenants"]
+    # credential.expiring webhooks for inference credentials 14 and 3 days
+    # before expiry (PS_CREDENTIAL_EXPIRY_NOTICE_DAYS), every tenant.
+    # Re-running is safe: each notice goes out once per expiry.
+    credentialExpiry:
+      enabled: true
+      schedule: "17 4 * * *"
+      args: ["python", "-m", "collector.credential_vault", "expiry-check", "--all-tenants"]
     # Budget threshold alerts (budget.threshold_crossed) and the monthly
     # spend digest (spend.digest) as partner webhook events, from the usage
     # rollups. Only does work for tenants with a subscription naming one of
@@ -793,6 +837,9 @@ prometheusRule:
   #   PromptShieldsBudgetNearLimit         threshold 0.8 (of the limit)              for 0    warning
   #   PromptShieldsBudgetExhausted         threshold 1   (of the limit)              for 0    critical
   #   PromptShieldsCostSpike               threshold 3 (x 7-day hourly average)  minimum 1 (USD/h)  for 10m  warning
+  # PromptShieldsBudgetSubjectNearLimit (warning) and
+  # PromptShieldsBudgetSubjectExhausted (critical) fire at the budget's own
+  # warn_at share and limit (no threshold line).
   # The other alerts take enabled, for, severity and labels. Example:
   #   rules:
   #     PromptShieldsRouteLatencyP95High:

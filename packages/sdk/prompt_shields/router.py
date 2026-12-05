@@ -92,6 +92,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
+from prompt_shields import tracing
 from prompt_shields.baseline import Baseline, BaselineError, load_baseline
 from prompt_shields.budgets import (
     BudgetCheck,
@@ -704,6 +705,8 @@ class _AttemptTracker:
     failures: list[FailoverAttempt] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)  # exception class names
     last: BaseException | None = None
+    #: The call's span (#390): one GenAI span, a child span per attempt.
+    span: tracing.RoutedSpan | None = None
 
 
 #: ``fallback.max_attempts`` when the policy does not set it (schema default).
@@ -1409,12 +1412,34 @@ class _RouterCore:
         """Notes a failed attempt for the next attempt's telemetry event,
         classified as the engine classifies it."""
         info = self._engine.failure_of(exc)
+        error_class = classify_failure(info).error_class
         tracker.failures.append(FailoverAttempt(
             c.provider, c.model, False, int((time.monotonic() - start) * 1000),
-            classify_failure(info).error_class, info.status,
+            error_class, info.status,
         ))
         tracker.errors.append(type(exc).__name__)
         tracker.last = exc
+        if tracker.span is not None:
+            tracker.span.failed(error_class, info.status)
+
+    @staticmethod
+    def _tracker(ps_metadata: PSMetadata | None) -> _AttemptTracker:
+        """The attempts of one call, with its span (#390): one GenAI span
+        for the call and, when it took more than one attempt, a child span
+        per attempt (``tracing.RoutedSpan``). No span without OTel."""
+        return _AttemptTracker(
+            span=tracing.start_routed_span((ps_metadata or {}).get("session_id"))
+        )
+
+    def _attempt_span(self, tracker: _AttemptTracker, plan: _Plan) -> Any:
+        """The span view an attempt's client uses in place of its own."""
+        if tracker.span is None:
+            return None
+        client = self._client(plan.provider.name)
+        return tracker.span.attempt(
+            plan.provider.name, plan.decision.model,
+            getattr(client, "_vendor", plan.provider.vendor),
+        )
 
     def _attempt_limit(self, tracker: _AttemptTracker) -> NoCompliantCandidate:
         """``max_attempts`` used up: fail closed like an exhausted list."""
@@ -2244,7 +2269,7 @@ class _RouterCompletions:
     def _dispatch(self, candidates: list[Candidate],
                   ps_metadata: PSMetadata | None, captured: dict) -> Any:
         r = self._router
-        tracker = _AttemptTracker()
+        tracker = r._tracker(ps_metadata)
 
         def call(c: Candidate) -> Any:
             cplan, (call_messages, call_max, call_kwargs) = c.data
@@ -2257,28 +2282,35 @@ class _RouterCompletions:
                     model=cplan.decision.model, messages=call_messages,
                     ps_metadata=ps_metadata, max_tokens=call_max,
                     _event_hook=r._event_hook(cplan, captured, tracker),
+                    _span=r._attempt_span(tracker, cplan),
                     **call_kwargs,
                 )
             except Exception as exc:
                 r._failed(c, exc, start, tracker)
                 raise
 
-        if not r.failover:
-            start = time.monotonic()
-            response = call(candidates[0])
-            attempt = Attempt(candidates[0].provider, candidates[0].model, True,
-                              int((time.monotonic() - start) * 1000))
-            r._record_spend(candidates[0].data[0], captured)
-            return r._routed(candidates[0], response, captured, (attempt,))
         try:
-            result = r._engine.run(
-                candidates, call, allow=lambda c: r._complies(c.data[0])
-            )
-        except _AttemptLimit:
-            raise r._attempt_limit(tracker) from tracker.last
-        r._record_spend(result.candidate.data[0], captured)
-        return r._routed(result.candidate, result.response, captured,
-                         r._attempts(result.attempts, tracker))
+            if not r.failover:
+                start = time.monotonic()
+                response = call(candidates[0])
+                attempt = Attempt(candidates[0].provider, candidates[0].model, True,
+                                  int((time.monotonic() - start) * 1000))
+                r._record_spend(candidates[0].data[0], captured)
+                return r._routed(candidates[0], response, captured, (attempt,))
+            try:
+                result = r._engine.run(
+                    candidates, call, allow=lambda c: r._complies(c.data[0])
+                )
+            except _AttemptLimit:
+                raise r._attempt_limit(tracker) from tracker.last
+            r._record_spend(result.candidate.data[0], captured)
+            return r._routed(result.candidate, result.response, captured,
+                             r._attempts(result.attempts, tracker))
+        except BaseException as exc:
+            # The call failed as a whole: its span ends with error.type.
+            if tracker.span is not None:
+                tracker.span.end(exc)
+            raise
 
     def _dispatch_stream(self, candidates: list[Candidate],
                          ps_metadata: PSMetadata | None, captured: dict) -> Any:
@@ -2292,7 +2324,7 @@ class _RouterCompletions:
         when the stream's telemetry event is built (``_stream_event_hook``).
         """
         r = self._router
-        tracker = _AttemptTracker()
+        tracker = r._tracker(ps_metadata)
 
         def call(c: Candidate) -> Any:
             cplan, (call_messages, call_max, call_kwargs) = c.data
@@ -2307,9 +2339,13 @@ class _RouterCompletions:
                     ps_metadata=ps_metadata, max_tokens=call_max,
                     _event_hook=r._stream_event_hook(cplan, captured, tracker),
                     _stream_lazy_start=True,
+                    _span=r._attempt_span(tracker, cplan),
                     **call_kwargs,
                 )
-                return _prefetch(stream)
+                prefetched = _prefetch(stream)
+                if tracker.span is not None:
+                    tracker.span.answered()
+                return prefetched
             except BaseException as exc:
                 if stream is not None:
                     with contextlib.suppress(Exception):
@@ -2318,20 +2354,26 @@ class _RouterCompletions:
                     r._failed(c, exc, start, tracker)
                 raise
 
-        if not r.failover:
-            start = time.monotonic()
-            stream = call(candidates[0])
-            attempt = Attempt(candidates[0].provider, candidates[0].model, True,
-                              int((time.monotonic() - start) * 1000))
-            return r._stream_result(candidates[0], stream, captured, (attempt,), False)
         try:
-            result = r._engine.run(
-                candidates, call, allow=lambda c: r._complies(c.data[0])
-            )
-        except _AttemptLimit:
-            raise r._attempt_limit(tracker) from tracker.last
-        return r._stream_result(result.candidate, result.response, captured,
-                                r._attempts(result.attempts, tracker), False)
+            if not r.failover:
+                start = time.monotonic()
+                stream = call(candidates[0])
+                attempt = Attempt(candidates[0].provider, candidates[0].model, True,
+                                  int((time.monotonic() - start) * 1000))
+                return r._stream_result(candidates[0], stream, captured, (attempt,), False)
+            try:
+                result = r._engine.run(
+                    candidates, call, allow=lambda c: r._complies(c.data[0])
+                )
+            except _AttemptLimit:
+                raise r._attempt_limit(tracker) from tracker.last
+            return r._stream_result(result.candidate, result.response, captured,
+                                    r._attempts(result.attempts, tracker), False)
+        except BaseException as exc:
+            # The call failed as a whole: its span ends with error.type.
+            if tracker.span is not None:
+                tracker.span.end(exc)
+            raise
 
 
 class _AsyncRouterCompletions:
@@ -2410,7 +2452,7 @@ class _AsyncRouterCompletions:
     async def _dispatch(self, candidates: list[Candidate],
                   ps_metadata: PSMetadata | None, captured: dict) -> Any:
         r = self._router
-        tracker = _AttemptTracker()
+        tracker = r._tracker(ps_metadata)
 
         async def call(c: Candidate) -> Any:
             cplan, (call_messages, call_max, call_kwargs) = c.data
@@ -2423,35 +2465,42 @@ class _AsyncRouterCompletions:
                     model=cplan.decision.model, messages=call_messages,
                     ps_metadata=ps_metadata, max_tokens=call_max,
                     _event_hook=r._event_hook(cplan, captured, tracker),
+                    _span=r._attempt_span(tracker, cplan),
                     **call_kwargs,
                 )
             except Exception as exc:
                 r._failed(c, exc, start, tracker)
                 raise
 
-        if not r.failover:
-            start = time.monotonic()
-            response = await call(candidates[0])
-            attempt = Attempt(candidates[0].provider, candidates[0].model, True,
-                              int((time.monotonic() - start) * 1000))
-            await r._arecord_spend(candidates[0].data[0], captured)
-            return r._routed(candidates[0], response, captured, (attempt,))
         try:
-            result = await r._engine.arun(
-                candidates, call, allow=lambda c: r._complies(c.data[0])
-            )
-        except _AttemptLimit:
-            raise r._attempt_limit(tracker) from tracker.last
-        await r._arecord_spend(result.candidate.data[0], captured)
-        return r._routed(result.candidate, result.response, captured,
-                         r._attempts(result.attempts, tracker))
+            if not r.failover:
+                start = time.monotonic()
+                response = await call(candidates[0])
+                attempt = Attempt(candidates[0].provider, candidates[0].model, True,
+                                  int((time.monotonic() - start) * 1000))
+                await r._arecord_spend(candidates[0].data[0], captured)
+                return r._routed(candidates[0], response, captured, (attempt,))
+            try:
+                result = await r._engine.arun(
+                    candidates, call, allow=lambda c: r._complies(c.data[0])
+                )
+            except _AttemptLimit:
+                raise r._attempt_limit(tracker) from tracker.last
+            await r._arecord_spend(result.candidate.data[0], captured)
+            return r._routed(result.candidate, result.response, captured,
+                             r._attempts(result.attempts, tracker))
+        except BaseException as exc:
+            # The call failed as a whole: its span ends with error.type.
+            if tracker.span is not None:
+                tracker.span.end(exc)
+            raise
 
     async def _dispatch_stream(self, candidates: list[Candidate],
                                ps_metadata: PSMetadata | None,
                                captured: dict) -> Any:
         """``stream=True``; see ``_RouterCompletions._dispatch_stream``."""
         r = self._router
-        tracker = _AttemptTracker()
+        tracker = r._tracker(ps_metadata)
 
         async def call(c: Candidate) -> Any:
             cplan, (call_messages, call_max, call_kwargs) = c.data
@@ -2466,9 +2515,13 @@ class _AsyncRouterCompletions:
                     ps_metadata=ps_metadata, max_tokens=call_max,
                     _event_hook=r._stream_event_hook(cplan, captured, tracker),
                     _stream_lazy_start=True,
+                    _span=r._attempt_span(tracker, cplan),
                     **call_kwargs,
                 )
-                return await _aprefetch(stream)
+                prefetched = await _aprefetch(stream)
+                if tracker.span is not None:
+                    tracker.span.answered()
+                return prefetched
             except BaseException as exc:
                 if stream is not None:
                     with contextlib.suppress(Exception):
@@ -2477,17 +2530,23 @@ class _AsyncRouterCompletions:
                     r._failed(c, exc, start, tracker)
                 raise
 
-        if not r.failover:
-            start = time.monotonic()
-            stream = await call(candidates[0])
-            attempt = Attempt(candidates[0].provider, candidates[0].model, True,
-                              int((time.monotonic() - start) * 1000))
-            return r._stream_result(candidates[0], stream, captured, (attempt,), True)
         try:
-            result = await r._engine.arun(
-                candidates, call, allow=lambda c: r._complies(c.data[0])
-            )
-        except _AttemptLimit:
-            raise r._attempt_limit(tracker) from tracker.last
-        return r._stream_result(result.candidate, result.response, captured,
-                                r._attempts(result.attempts, tracker), True)
+            if not r.failover:
+                start = time.monotonic()
+                stream = await call(candidates[0])
+                attempt = Attempt(candidates[0].provider, candidates[0].model, True,
+                                  int((time.monotonic() - start) * 1000))
+                return r._stream_result(candidates[0], stream, captured, (attempt,), True)
+            try:
+                result = await r._engine.arun(
+                    candidates, call, allow=lambda c: r._complies(c.data[0])
+                )
+            except _AttemptLimit:
+                raise r._attempt_limit(tracker) from tracker.last
+            return r._stream_result(result.candidate, result.response, captured,
+                                    r._attempts(result.attempts, tracker), True)
+        except BaseException as exc:
+            # The call failed as a whole: its span ends with error.type.
+            if tracker.span is not None:
+                tracker.span.end(exc)
+            raise

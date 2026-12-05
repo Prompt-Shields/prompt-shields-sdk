@@ -212,6 +212,13 @@ class AIUsageEvent(Base):
     # What the call would have cost on the baseline model (baseline_id).
     counterfactual_cost = Column(Numeric(10, 6))
     baseline_id = Column(Text)
+    # The remaining §7.12 per-call fields (#25): the price catalog version
+    # the cost came from; the cost split by component ({"input": 0.0001,
+    # "output": 0.0003, ...}, USD, numbers only; none_as_null: absent stores
+    # SQL NULL); and the shadow evaluation's quality score in [0, 1].
+    price_catalog_version = Column(Text)
+    cost_breakdown = Column(JSONB(none_as_null=True))
+    shadow_eval_score = Column(Numeric(7, 6))
     # Per-call id from the SDK or gateway (#43): what call feedback names.
     call_id = Column(Text)
     # Spend budgets (#28 gateway, #29 SDK; schemas/budget/README.md), all
@@ -265,6 +272,15 @@ class AIUsageEvent(Base):
     # Where tokens_in / tokens_out came from (#389): "provider", or
     # "estimated" when the SDK or gateway estimated any of them.
     usage_source = Column(Text)
+    # Where the call ran (#388; Claude on Vertex AI / Bedrock): the model
+    # maker ("anthropic"), the Vertex project and the AWS account, as the
+    # SDK sends them. Identifiers only; rollup and showback dimensions.
+    model_family = Column(Text)
+    cloud_project = Column(Text)
+    cloud_account = Column(Text)
+    # Values the gateway replaced with placeholders before the provider saw
+    # the request (#350, pseudonymisation); a count, never the values.
+    pseudonymised_entities = Column(Integer)
     # Cost attribution (#347), all optional; see collector/cost_attribution.py.
     # team_id / project_id: the tenant's team and project (#338) the call is
     # attributed to, resolved at ingest (no foreign key: events outlive a
@@ -893,7 +909,9 @@ class InferenceCredential(Base):
     ``sealed_key`` is the key encrypted with AES-256-GCM under a random data
     key of its own, authenticated with the tenant, row id and provider;
     ``wrapped_dek`` is that data key wrapped by the key-encryption key named
-    in ``kek_ref`` (``local:<kid>`` or ``azure-keyvault:<alg>:<key id>``).
+    in ``kek_ref`` (``local:<kid>``, ``azure-keyvault:<alg>:<key id>``,
+    ``aws-kms:<key ARN>``, ``gcp-kms:<key version>`` or
+    ``vault-transit:<mount>/<key>:v<n>``).
     Rotating the KEK rewraps ``wrapped_dek`` only. The key is write-only:
     the API returns ``key_hint`` (last four characters) and
     ``key_fingerprint`` (sha256(key)[:16], the SDK's api_key_fingerprint),
@@ -918,6 +936,11 @@ class InferenceCredential(Base):
     rotated_at = Column(TIMESTAMP(timezone=True))
     rewrapped_at = Column(TIMESTAMP(timezone=True))
     last_used_at = Column(TIMESTAMP(timezone=True))
+    # credential.expiring webhooks: the smallest notice (days before expiry)
+    # already sent, and the expires_at it was sent for. A new expires_at
+    # (PATCH, rotate) starts the notices over.
+    expiry_notice_days = Column(SmallInteger)
+    expiry_notice_for = Column(TIMESTAMP(timezone=True))
 
     __table_args__ = (
         UniqueConstraint(
@@ -1055,6 +1078,12 @@ class McpToolUsage(Base):
     blocked_count = Column(BigInteger, nullable=False, default=0, server_default="0")
     user_hash = Column(Text, nullable=False, default="", server_default="")
     user_group = Column(Text, nullable=False, default="", server_default="")
+    # HMAC of user_hash with the tenant's salt (collector/user_identity.py),
+    # as ai_usage_events.user_id_hash, so erasure by the stored hash reaches
+    # these rows (#353). Derived from user_hash, so not in the upsert key;
+    # NULL when there is no user_hash (and on rows from before migration
+    # 068 until erasure or a later call fills it).
+    user_id_hash = Column(Text)
     # Sum over calls that reported a latency, and how many did (for a mean).
     latency_ms_total = Column(BigInteger, nullable=False, default=0, server_default="0")
     latency_count = Column(BigInteger, nullable=False, default=0, server_default="0")
@@ -1070,6 +1099,12 @@ class McpToolUsage(Base):
             unique=True,
         ),
         Index("ix_mcp_tool_usage_tenant_last_seen", "tenant_id", "last_seen"),
+        Index(
+            "ix_mcp_tool_usage_tenant_user_id_hash",
+            "tenant_id",
+            "user_id_hash",
+            postgresql_where=text("user_id_hash IS NOT NULL"),
+        ),
     )
 
 
@@ -1405,7 +1440,13 @@ class CallPayload(Base):
     encryption) or ``full``. ``ciphertext`` is the JSON ``{"request": ...,
     "response": ...}`` sealed with AES-256-GCM under a key derived per
     tenant (collector.secret_keyring, bound to tenant and call id);
-    ``storage`` names where it lives (``database``: in ``ciphertext``).
+    ``storage`` names where it lives: ``database`` (in ``ciphertext``) or
+    an object store (``s3``, ``gcs``, ``azure-blob``; collector.
+    payload_storage), where ``object_key`` names the object in the
+    deployment's bucket or container and ``ciphertext`` is NULL.
+    ``key_id`` is the tenant's payload data key (``payload_data_keys.id``)
+    for content sealed under one, or the ``PS_WEBHOOK_SECRET_KEYS`` key id
+    for content sealed before data keys.
     ``redactions`` counts replaced spans per category, never values.
     ``user_id_hash`` is the end user's id hashed with the tenant's salt,
     as ``ai_usage_events.user_id_hash`` is, so erasure by user finds it.
@@ -1430,6 +1471,7 @@ class CallPayload(Base):
     key_id = Column(Text)
     ciphertext = Column(Text)
     user_id_hash = Column(Text)
+    object_key = Column(Text)
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "call_id", name="ux_call_payloads_call"),
@@ -1440,6 +1482,41 @@ class CallPayload(Base):
             "user_id_hash",
             postgresql_where=text("user_id_hash IS NOT NULL"),
         ),
+    )
+
+
+class PayloadDataKey(Base):
+    """A tenant's payload data key (#352): a random 256-bit AES key that
+    seals the tenant's logged payloads (collector.payload_keys), stored
+    only wrapped by the credential vault's key-encryption key
+    (collector.kms, as ``inference_credentials.wrapped_dek`` is).
+
+    ``kek_ref`` names the KEK that wrapped it; rotating the KEK rewraps
+    ``wrapped_dek`` only (``python -m collector.payload_keys rewrap``).
+    At most one key per tenant is active (``retired_at`` NULL) and seals
+    new payloads; retired keys stay to open older payloads until those are
+    purged. Erasing the tenant deletes its keys, so a payload object left
+    behind in object storage can no longer be opened.
+    """
+
+    __tablename__ = "payload_data_keys"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid7)
+    tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
+    wrapped_dek = Column(Text, nullable=False)
+    kek_ref = Column(Text, nullable=False)
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
+    rewrapped_at = Column(TIMESTAMP(timezone=True))
+    retired_at = Column(TIMESTAMP(timezone=True))
+
+    __table_args__ = (
+        Index(
+            "ux_payload_data_keys_active",
+            "tenant_id",
+            unique=True,
+            postgresql_where=text("retired_at IS NULL"),
+        ),
+        Index("ix_payload_data_keys_kek_ref", "kek_ref"),
     )
 
 
@@ -1480,6 +1557,10 @@ class TraceSpan(Base):
     provider = Column(Text)
     request_model = Column(Text)
     response_model = Column(Text)
+    # The provider and model that answered (#390): ps.served.provider /
+    # ps.served.model. They differ from provider after a fallback.
+    served_provider = Column(Text)
+    served_model = Column(Text)
     tool_name = Column(Text)
     tokens_in = Column(Integer)
     tokens_out = Column(Integer)
@@ -1522,7 +1603,9 @@ class _UsageRollupColumns:
     """Columns shared by the hourly and daily usage rollups (#346).
 
     One row per (tenant, bucket, asset, model, provider, API surface, user
-    hash, team, project, calling service, cost tags). The dimensions are null when the events did not report them.
+    hash, team, project, calling service, cost tags, model family, cloud
+    project, cloud account). The dimensions are null when the events did not
+    report them.
     ``model`` is the served model, else the requested one; ``provider`` the
     served provider; ``user_id_hash`` the HMAC of the caller's user id
     (never the raw id). Sums of the events' columns, so a rollup is exactly
@@ -1547,6 +1630,11 @@ class _UsageRollupColumns:
     project_id = Column(UUID(as_uuid=True))
     calling_service = Column(Text)
     tags = Column(JSONB(none_as_null=True))
+    # Where the calls ran (#388): the events' model family, cloud project
+    # and cloud account.
+    model_family = Column(Text)
+    cloud_project = Column(Text)
+    cloud_account = Column(Text)
     requests = _rollup_count("requests")
     tokens_in = _rollup_count("tokens_in")
     tokens_out = _rollup_count("tokens_out")

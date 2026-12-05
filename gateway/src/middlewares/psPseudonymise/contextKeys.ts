@@ -19,3 +19,12 @@ export const PSEUDONYMISED_KEY = 'psPseudonymised';
 export interface PseudonymisedMark {
   entities: number;
 }
+
+/**
+ * GUARDRAIL_PSEUDONYMISE_KEY (#349): set by psGuardrails, mounted above,
+ * when a central-policy guardrail rule with action `pseudonymise` found a
+ * value in the prompt: the categories of the call's pseudonymise rules
+ * (sorted). psPseudonymise then pseudonymises those categories on this
+ * call even when the `pseudonymisation` section leaves it off.
+ */
+export const GUARDRAIL_PSEUDONYMISE_KEY = 'psGuardrailPseudonymise';

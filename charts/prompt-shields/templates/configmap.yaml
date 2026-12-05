@@ -87,3 +87,21 @@ data:
   {{- if .Values.collector.embeddingsCache.enabled }}
   PS_EMBEDDINGS_CACHE_DIR: {{ .Values.collector.embeddingsCache.mountPath | quote }}
   {{- end }}
+  {{- $ps := .Values.collector.payloadStorage }}
+  {{- if and $ps (ne (default "database" $ps.backend) "database") }}
+  PS_PAYLOAD_STORAGE_BACKEND: {{ $ps.backend | quote }}
+  PS_PAYLOAD_STORAGE_BUCKET: {{ $ps.bucket | quote }}
+  PS_PAYLOAD_STORAGE_PREFIX: {{ $ps.prefix | quote }}
+  PS_PAYLOAD_STORAGE_TIMEOUT_SECONDS: {{ toString $ps.timeoutSeconds | quote }}
+  {{- if eq $ps.backend "s3" }}
+  {{- with $ps.s3.region }}
+  PS_PAYLOAD_STORAGE_S3_REGION: {{ . | quote }}
+  {{- end }}
+  {{- with $ps.s3.endpointUrl }}
+  PS_PAYLOAD_STORAGE_S3_ENDPOINT_URL: {{ . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- if eq $ps.backend "azure-blob" }}
+  PS_PAYLOAD_STORAGE_AZURE_ACCOUNT_URL: {{ $ps.azure.accountUrl | quote }}
+  {{- end }}
+  {{- end }}

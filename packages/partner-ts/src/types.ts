@@ -48,6 +48,7 @@ export type WebhookEventType = OpenString<
   | 'asset.attested'
   | 'audit.*'
   | 'spend.anomaly'
+  | 'credential.expiring'
   | 'cost.reconciliation_gap'
   | 'budget.threshold_crossed'
   | 'spend.digest'
@@ -904,6 +905,9 @@ export type UsageSeriesGroupBy = OpenString<
   | 'provider'
   | 'api_surface'
   | 'asset'
+  | 'model_family'
+  | 'cloud_project'
+  | 'cloud_account'
 >;
 export type UsageSeriesGranularity = OpenString<'hour' | 'day' | 'week'>;
 export type UsageSeriesExportFormat = OpenString<'csv' | 'jsonl'>;
@@ -982,7 +986,15 @@ export interface UsageSeries {
 // Cost showback (/partner/v1/cost/showback).
 
 /** `team`, `project`, `user`, `service`, or `tag:<key>` for a key in `settings.cost_tag_keys`. */
-export type ShowbackGroupBy = OpenString<'team' | 'project' | 'user' | 'service'>;
+export type ShowbackGroupBy = OpenString<
+  | 'team'
+  | 'project'
+  | 'user'
+  | 'service'
+  | 'model_family'
+  | 'cloud_project'
+  | 'cloud_account'
+>;
 
 export interface ShowbackParams {
   /** Default `team`. */
@@ -1586,6 +1598,13 @@ export interface TraceSpan {
   provider: string | null;
   requestModel: string | null;
   responseModel: string | null;
+  /**
+   * The provider that answered (`ps.served.provider`); differs from
+   * `provider` (the request's) after a fallback.
+   */
+  servedProvider: string | null;
+  /** The model of the attempt that answered (`ps.served.model`). */
+  servedModel: string | null;
   toolName: string | null;
   tokensIn: number | null;
   tokensOut: number | null;

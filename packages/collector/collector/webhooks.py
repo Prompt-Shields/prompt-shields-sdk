@@ -24,6 +24,15 @@ Events
                   baseline. Subscribe with `spend.anomaly`; the partner
                   needs `spend-alerts:read`. The event id is the alert id;
                   the payload is the alert (numbers only).
+  credential.expiring
+                  an inference credential (collector.credential_vault)
+                  expires within PS_CREDENTIAL_EXPIRY_NOTICE_DAYS (14 and
+                  3 days by default); one event per credential and notice
+                  day, from the scheduled `credential_vault expiry-check`.
+                  Subscribe with `credential.expiring`; the partner needs
+                  `credential-alerts:read`. The payload names the
+                  credential (id, provider, label, expires_at); never the
+                  key, its hint or fingerprint.
   budget.threshold_crossed
                   the budget alert job (collector.budget_alerts) found that
                   a budget's spend for its current window reached a
@@ -154,6 +163,10 @@ AUDIT_SCOPE = "audit:read"
 # a default: it needs its own scope.
 SPEND_ANOMALY = "spend.anomaly"
 SPEND_ALERTS_SCOPE = "spend-alerts:read"
+# Inference credentials nearing expiry (#342, collector.credential_vault).
+# Not a default either: it needs its own scope.
+CREDENTIAL_EXPIRING = "credential.expiring"
+CREDENTIAL_ALERTS_SCOPE = "credential-alerts:read"
 # Budget threshold crossings and monthly spend digests (#347,
 # collector.budget_alerts). Not defaults either.
 BUDGET_THRESHOLD_CROSSED = "budget.threshold_crossed"
@@ -167,6 +180,7 @@ SUBSCRIBABLE_EVENT_TYPES: tuple[str, ...] = (
     *EVENT_TYPES,
     AUDIT_EVENTS,
     SPEND_ANOMALY,
+    CREDENTIAL_EXPIRING,
     COST_RECONCILIATION_GAP,
     BUDGET_THRESHOLD_CROSSED,
     SPEND_DIGEST,
@@ -178,6 +192,7 @@ EventType = Literal[
     "asset.attested",
     "audit.*",
     "spend.anomaly",
+    "credential.expiring",
     "cost.reconciliation_gap",
     "budget.threshold_crossed",
     "spend.digest",
@@ -196,6 +211,7 @@ EVENT_SCOPES: dict[str, str] = {
     ASSET_RETIRED: "changes:read",
     ASSET_ATTESTED: "changes:read",
     SPEND_ANOMALY: SPEND_ALERTS_SCOPE,
+    CREDENTIAL_EXPIRING: CREDENTIAL_ALERTS_SCOPE,
     COST_RECONCILIATION_GAP: COST_RECONCILIATION_SCOPE,
     BUDGET_THRESHOLD_CROSSED: SPEND_ALERTS_SCOPE,
     SPEND_DIGEST: SPEND_DIGEST_SCOPE,
@@ -904,6 +920,23 @@ async def enqueue_tenant_event(
             )
         )
     return len(targets)
+
+
+async def enqueue_credential_expiring_event(
+    db: AsyncSession,
+    tenant_id: UUID,
+    event_id: UUID,
+    credential: dict,
+    created_at: datetime,
+) -> int:
+    """Queue one `credential.expiring` event (collector.credential_vault) to
+    every eligible subscription of the tenant that names it. Does not
+    commit. ``credential`` must hold no key material (the caller builds it
+    from metadata only).
+    """
+    return await enqueue_tenant_event(
+        db, tenant_id, CREDENTIAL_EXPIRING, event_id, {"credential": credential}, created_at
+    )
 
 
 async def enqueue_spend_anomaly_event(

@@ -33,6 +33,12 @@ Set these environment variables:
   (default 200; a 429 waits its `Retry-After`, at most 300 s);
   `PS_TELEMETRY_MAX_PENDING` — events awaiting delivery before new ones are
   dropped (default 1000)
+- Payload logging (#352, `psPayloadLogging/`; the tenant's setting arrives in
+  the central policy bundle, so it needs `PS_POLICY_PULL_ENABLED`):
+  `PS_PAYLOAD_LOGGING_MAX_PENDING` — payloads waiting or in flight before new
+  ones are dropped (default 100); `PS_PAYLOAD_LOGGING_MAX_BYTES` — size cap
+  per payload (default 1000000, at most 4000000); `PS_PAYLOAD_LOGGING_DISABLED`
+  — `true` stops this gateway posting payloads
 
 ### Event-loss accounting
 
@@ -479,7 +485,14 @@ The write is atomic, so with a shared Redis exactly one replica (or SDK
 process, through its `on_threshold` callback) reports each crossing. The
 alert rules `PromptShieldsBudgetNearLimit` and `PromptShieldsBudgetExhausted`
 (`deploy/prometheus/alerts.yaml`, also in the Helm chart) fire on the spend
-and limit gauges (USD and token budgets) at 80 % and 100 %.
+and limit gauges (USD and token budgets) at 80 % and 100 %. Each settle
+also writes the settled counter to the spend gauge, so a call that crosses
+a threshold shows on the next scrape (#387). Per-value budgets
+(`subject: "*"`) have no spend gauge; `PromptShieldsBudgetSubjectNearLimit`
+and `PromptShieldsBudgetSubjectExhausted` fire on their threshold crossings.
+`psBudget.alerts.test.ts` generates `deploy/prometheus/budget-crossing.test.yaml`
+from this middleware's metrics (a promtool test of the 80 % alert) and
+fails when it is out of date.
 
 Responses carry `x-ps-budget-state`; telemetry events carry `budget_state`
 (`ok`, `warn`, `unknown`, `exceeded`), `budget_id` and `budget_action`

@@ -39,7 +39,43 @@ curl -X PUT "$COLLECTOR/api/v1/admin/payload-logging" \
 
 `GET /api/v1/admin/payload-logging` reads the setting. Every change writes a `payload_logging.set` row (mode before and after, sample rate, route count, retention) to the tenant's [audit trail](/guides/audit-trail). The operator tenants API cannot set it.
 
-Payloads are encrypted with AES-256-GCM under a key derived per tenant from the collector's keyring `PS_WEBHOOK_SECRET_KEYS` and bound to the tenant and call id. `redacted` and `full` cannot be turned on without it (409).
+## Encryption: per-tenant data keys
+
+Payload content is encrypted with AES-256-GCM under the tenant's **payload data key**, a random 256-bit key bound (as associated data) to the tenant, the key and the call id. The data key is stored only wrapped by the key-encryption key (KEK) of the inference credential vault provider, `PS_CREDENTIAL_KEK_PROVIDER`: Azure Key Vault or Managed HSM in production (`azure-keyvault`), or the development-only `local` keyring `PS_CREDENTIAL_KEK_KEYS`. Only the 32-byte data key is sent to the KMS, never a payload. The tenant's first payload creates its key; unwrapped keys are cached in memory for `PS_PAYLOAD_DATA_KEY_CACHE_SECONDS` (default 300) so the KMS is not called per payload. If the KMS is unreachable, ingest answers `503` and stores nothing, so the sender can retry.
+
+Operator commands (each run is audited with counts only):
+
+```bash
+python -m collector.payload_keys status        --all-tenants   # keys, their KEK, legacy payloads
+python -m collector.payload_keys rewrap        --all-tenants   # after a KEK rotation (--dry-run to count)
+python -m collector.payload_keys rotate        --tenant <id>   # new data key; old payloads still open
+python -m collector.payload_keys reseal-legacy --all-tenants   # move payloads from before data keys
+```
+
+`rewrap` unwraps each data key with the KEK it names and wraps it with the current one (a new local key id, a new Key Vault key version, or local to Azure); payloads are not touched, and the old KEK must stay available until it has run. `rotate` retires the tenant's active data key; payloads sealed under it keep opening.
+
+Payloads stored before data keys were sealed under a key derived per tenant from `PS_WEBHOOK_SECRET_KEYS`. They keep opening while that keyring is set; `reseal-legacy` re-encrypts them under the tenant's data key. While no KEK is configured, new payloads are still sealed that way (with a warning in the log). `redacted` and `full` cannot be turned on with neither (409).
+
+## Object storage (S3, GCS, Azure Blob)
+
+By default the sealed content is kept in the collector database. A deployment can opt in to object storage with `PS_PAYLOAD_STORAGE_BACKEND`; the database row then keeps the metadata and the object's key, and the bucket holds only sealed tokens that do not open without the tenant's data key.
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `PS_PAYLOAD_STORAGE_BACKEND` | `database` | `database`, `s3`, `gcs` or `azure-blob` |
+| `PS_PAYLOAD_STORAGE_BUCKET` | — | The bucket (S3, GCS) or container (Azure) |
+| `PS_PAYLOAD_STORAGE_PREFIX` | `payloads/` | Objects are named `<prefix><tenant id>/<payload id>` |
+| `PS_PAYLOAD_STORAGE_TIMEOUT_SECONDS` | `10` | Per request |
+| `PS_PAYLOAD_STORAGE_S3_REGION`, `PS_PAYLOAD_STORAGE_S3_ENDPOINT_URL` | — | S3 region; endpoint of an S3-compatible store |
+| `PS_PAYLOAD_STORAGE_AZURE_ACCOUNT_URL` | — | `https://<account>.blob.core.windows.net` (or the China / US Government suffix; nothing else is accepted) |
+
+Each backend is an optional extra, imported only when selected: build the collector image with `COLLECTOR_EXTRAS=s3`, `gcs` or `azure-blob` (or `pip install "prompt-shields-collector[s3]"`). Credentials come from workload identity, never from collector settings:
+
+- **S3**: the AWS default chain: EKS IRSA or Pod Identity (service account annotation `eks.amazonaws.com/role-arn`), or the instance profile. Grant `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on the bucket and prefix.
+- **GCS**: application default credentials: GKE Workload Identity (`iam.gke.io/gcp-service-account`). Grant `roles/storage.objectUser` on the bucket.
+- **Azure Blob**: Azure workload identity (pod label `azure.workload.identity/use: "true"`, `AZURE_FEDERATED_TOKEN_FILE`) or a managed identity (`AZURE_CLIENT_ID` for a user-assigned one). Grant "Storage Blob Data Contributor" on the container.
+
+The object is written before its row commits: a failed upload stores nothing and ingest answers `503`. Reads check that a row's object key names the row's tenant. Changing the bucket leaves earlier objects where they are; they stay referenced but cannot be read or deleted until the old bucket is configured again, so move the objects first. Turn on bucket versioning only with a lifecycle rule that expires non-current versions quickly, or deleted payloads stay recoverable.
 
 ## Sending payloads
 
@@ -54,16 +90,37 @@ curl -X POST "$COLLECTOR/ingest/payloads" \
 
 The answer (`202`) says whether it was stored and, if not, why (`off`, `route_not_logged`, `not_error`, `not_sampled`, `duplicate`, `encryption_unavailable`), with the redaction counts. The setting is read on every request, so turning logging off stops writes at once. `user_id` is stored only as the tenant-salted hash, as on usage events. The route counts against the tenant's `events` ingest rate limit, apart from `/ingest/events`.
 
+## From the gateway
+
+The gateway posts payloads itself once it knows the setting, which reaches it in the [central policy](/guides/central-policy#the-gateway-pull) bundle (a top-level `payload_logging` object, present only while logging is not `off`). It needs:
+
+- `PS_API_KEY`: a tenant ingest key with `ingest:write` (the telemetry key), used for `/ingest/payloads`.
+- `PS_POLICY_PULL_ENABLED=true` and a key with `policy:read` (`PS_POLICY_PULL_API_KEY`, else `PS_API_KEY`). Without the pull the gateway never learns the setting and posts nothing.
+
+While logging is on, for every model call the gateway reports in telemetry:
+
+- **What is posted**: the request body as the gateway parsed it (for a multipart upload only its `model` field) and the JSON answer. For a streamed answer, the gateway assembles the final text as the stream passes to the client (Chat Completions, Completions, Messages and Responses streams: text, refusals, reasoning, tool calls and the finish reason) and posts it once the stream ends: `{"stream": true, "model": ..., "choices": [{"index": 0, "text": ..., "tool_calls": [...], "finish_reason": ...}]}`, with `stream_truncated` or `stream_cancelled` when the stream was cut. The call id is the one returned in `X-PS-Call-Id`; `user_id` is the OIDC subject or virtual key principal, as in telemetry.
+- **`metadata` mode** sends no content: `request` and `response` are null and only their sizes (`request_bytes`, `response_bytes`) are posted.
+- **Output guardrails**: the posted answer (JSON or the assembled stream) goes through the call's output [guardrails](/guides/central-policy) first, as the cache and OTel capture do: redacted as the client receives it, and replaced by `{"ps_guardrail_denied": true}` when a `deny` rule matched.
+- **What is not**: routes outside `routes`, calls outside the sample (the gateway uses the collector's own hash, keyed with the tenant id the bundle carries, so it posts exactly the calls the collector would keep), and with `on_error_only`, calls without an error (status 400 or more, or a stream that ended without its terminal event). Calls refused before they reach telemetry (guardrails, budgets, rate limits) are not logged. With [pseudonymisation](/guides/pseudonymisation) on, the payload holds the placeholders the provider saw, not the restored values.
+- **Never slower**: payloads are posted after the response has been handed back (for a stream, after it ended), by a bounded queue: at most `PS_PAYLOAD_LOGGING_MAX_PENDING` (default 100) waiting or in flight and 4 requests at once; past that a payload is dropped, never waited for. A failed post is retried once (network error or 5xx), a 429 pauses posting for its `Retry-After` (at most 60 s). Drops are counted in `ps_gateway_telemetry_dropped_total{sink="ps_payloads"}`. A collector that is down never affects calls.
+- **Size**: a payload over `PS_PAYLOAD_LOGGING_MAX_BYTES` (default 1000000, at most 4000000; the collector takes at most 4 MiB) has its larger side, then both, replaced by `{"ps_truncated": true, "bytes": n}`; a stream's text is kept up to the same number of characters (`capture_truncated: true` past it).
+- **Turning it off**: the collector stops storing at once. The gateway stops posting at the next pull (30 s by default), or as soon as a collector answer says the mode is now `off`, whichever comes first.
+- **`x-ps-logging: full`** is set on every gateway response while the tenant's mode is `full`.
+- `PS_PAYLOAD_LOGGING_DISABLED=true` stops a gateway posting payloads whatever the setting (the header still follows the setting).
+
+The redaction of `redacted` mode always runs in the collector: the gateway sends the payload as it saw it (after guardrails and pseudonymisation), over the same channel as telemetry (use https or an in-cluster address).
+
 ## Reading a payload
 
 `GET /partner/v1/calls/{call_id}` with a partner credential holding `logs:read` (the TypeScript SDK: `client.calls.get(callId)`). Every read, found or not, writes a `payload.read` row to the tenant's audit trail before the payload is returned; if that write fails, the read fails (503) and returns nothing.
 
 ## Retention, legal hold and erasure
 
-Payloads are purged by the retention purge after the tenant's payload retention, and are not readable past it. A tenant on legal hold (`PUT /api/v1/admin/legal-hold`) is skipped by every purge. Tenant erasure deletes the tenant's payloads; erasure by end user deletes the user's. See [Data retention](/guides/data-retention#logged-payloads-and-legal-hold).
+Payloads are purged by the retention purge after the tenant's payload retention, and are not readable past it. A tenant on legal hold (`PUT /api/v1/admin/legal-hold`) is skipped by every purge. Tenant erasure deletes the tenant's payloads; erasure by end user deletes the user's. With object storage, each payload's object is deleted before its row; if the store refuses, the row stays and the next run retries (the purge still finishes the other data and tenants, then fails; erasure answers `503` and can be repeated). Tenant erasure also deletes every object under the tenant's prefix, and the tenant's data keys, so nothing left behind can be opened. See [Data retention](/guides/data-retention#logged-payloads-and-legal-hold).
 
 ## Not yet covered
 
-- The gateway does not post payloads or set `x-ps-logging` on its own responses yet; payloads come from your own sender.
-- Payloads are stored in the collector database (encrypted); object storage (S3, GCS, Azure Blob) and keys from the credential vault are planned.
 - Per-project settings.
+- Calls refused by the gateway before telemetry (guardrails, budgets, rate limits) are not logged.
+- The SDK does not post payloads; send them yourself as above.

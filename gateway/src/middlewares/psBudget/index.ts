@@ -861,6 +861,15 @@ export function psBudget(options: PsBudgetOptions = {}) {
               value,
               m.ttlSeconds
             );
+            // Refresh the spend gauges with the settled counter (#387), so
+            // a call that crosses 80 % shows on the next scrape, not only
+            // after the next checked call.
+            for (const x of matched)
+              if (x.key === key)
+                recordSpend(
+                  { ...x, spent: after, state: 'ok' },
+                  { usd: 0, tokens: 0 }
+                );
             return thresholdCrossings(
               matched.filter((x) => x.key === key),
               m.namespace,

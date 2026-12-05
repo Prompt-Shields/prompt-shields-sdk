@@ -36,7 +36,8 @@ Credentials do not carry a team yet: when virtual keys (#343) do, their
 team, project and default tags win over the declared ones.
 
 Showback (`showback`) sums one UTC month of the daily rollups per team,
-project, user (id hash), calling service or cost tag. Spend no group
+project, user (id hash), calling service, model family, cloud project,
+cloud account (#388) or cost tag. Spend no group
 claims is reported as ``unallocated`` (never dropped), and the groups'
 cents are allocated with the largest-remainder method, so the groups plus
 unallocated add up to the tenant's total for the month to the cent.
@@ -258,7 +259,15 @@ def parse_group_by(raw: str, allowed: Sequence[str], tenant_settings: Mapping | 
 # Showback
 # ──────────────────────────────────────────────────────────────────────
 
-SHOWBACK_GROUP_BY = ("team", "project", "user", "service")
+SHOWBACK_GROUP_BY = (
+    "team",
+    "project",
+    "user",
+    "service",
+    "model_family",
+    "cloud_project",
+    "cloud_account",
+)
 PERIOD_RE = re.compile(r"(\d{4})-(0[1-9]|1[0-2])")
 
 
@@ -299,6 +308,8 @@ def _showback_key(dimension: str, tag_key: str | None):
         return t.c.user_id_hash
     if dimension == "service":
         return t.c.calling_service
+    if dimension in ("model_family", "cloud_project", "cloud_account"):
+        return t.c[dimension]
     return t.c.tags[tag_key].astext
 
 

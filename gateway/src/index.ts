@@ -17,7 +17,7 @@ import { hooks } from './middlewares/hooks';
 import { memoryCache } from './middlewares/cache';
 import { psRouter } from './middlewares/router/hono';
 import { defaultPolicy } from './middlewares/router/policy';
-import { activeRoutePolicy } from './middlewares/policyPull/state';
+import { routePolicyForCall } from './middlewares/policyPull/credentialScope';
 import { psBudget } from './middlewares/psBudget';
 import { budgetsRequested } from './middlewares/psBudget/config';
 import { psRateLimit, rateLimitHealth } from './middlewares/psRateLimit';
@@ -26,6 +26,7 @@ import { psPseudonymise } from './middlewares/psPseudonymise';
 import { psFeedbackHandler } from './middlewares/psFeedback';
 import { otelConfig, psOtel } from './middlewares/psOtel';
 import { psTraceContext } from './middlewares/psTraceContext';
+import { psPayloadLogging } from './middlewares/psPayloadLogging';
 
 // Handlers
 import { proxyHandler } from './handlers/proxyHandler';
@@ -115,6 +116,12 @@ if (runtime === 'node') {
 // propagation only with PS_OTEL_PROPAGATE_UPSTREAM=true.
 app.use('*', psTraceContext());
 
+// Payload logging (#352): `x-ps-logging: full` on every response while the
+// tenant's full payload logging is on, and the stream text ps-telemetry
+// posts for logged calls. A no-op unless the central policy (pull) carries
+// a payload_logging setting.
+app.use('*', psPayloadLogging());
+
 /**
  * GET route for the root path.
  * Returns a greeting message.
@@ -199,8 +206,10 @@ app.post('/v1/feedback', psFeedbackHandler);
 // PS_POLICY_PULL_ENABLED (#340): a central `route` section from the collector
 // replaces either while it is active; with neither and no central route
 // policy, calls pass through untouched (as without the router).
+// A virtual-key call gets its key's team or project `route` section
+// (sensitivity and data-policy stages, #349): policyPull/credentialScope.ts.
 if (process.env.PS_ROUTE_POLICY_FILE) {
-  app.use('*', psRouter(activeRoutePolicy));
+  app.use('*', psRouter(routePolicyForCall));
 } else if (
   ['true', '1', 'yes'].includes(
     (process.env.PS_POLICY_PULL_ENABLED ?? '').trim().toLowerCase()
@@ -208,10 +217,10 @@ if (process.env.PS_ROUTE_POLICY_FILE) {
 ) {
   const routerEnabled = process.env.PS_ROUTER_ENABLED === 'true';
   const router = psRouter(
-    () => activeRoutePolicy() ?? (routerEnabled ? defaultPolicy : undefined)
+    (c) => routePolicyForCall(c) ?? (routerEnabled ? defaultPolicy : undefined)
   );
   app.use('*', (c, next) =>
-    activeRoutePolicy() || routerEnabled ? router(c, next) : next()
+    routePolicyForCall(c) || routerEnabled ? router(c, next) : next()
   );
 } else if (process.env.PS_ROUTER_ENABLED === 'true') {
   app.use('*', psRouter());

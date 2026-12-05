@@ -352,6 +352,20 @@ def test_inference_credential_schema_matches_serializer():
     ]
     for name in ("CreateInferenceCredentialRequest", "RotateInferenceCredentialRequest"):
         assert SCHEMAS[name]["properties"]["api_key"]["writeOnly"] is True
+    assert SCHEMAS["InferenceCredential"]["properties"]["kek_provider"]["enum"] == list(
+        cv.kms.PROVIDERS
+    )
+
+
+def test_credential_expiring_webhook_is_documented():
+    from collector import partner_scopes
+
+    scopes = SPEC["components"]["securitySchemes"]["OAuth2"]["flows"]["clientCredentials"]["scopes"]
+    assert "credential-alerts:read" in scopes and "credential-alerts:read" in partner_scopes.SCOPES
+    assert "credential.expiring" in SCHEMAS["WebhookEventType"]["enum"]
+    description = SCHEMAS["WebhookEventType"]["description"]
+    for field in ("id", "provider", "label", "expires_at", "days_remaining", "notice_days"):
+        assert f"`{field}`" in description
 
 
 def test_virtual_key_schemas_match_serializer():
@@ -1087,7 +1101,8 @@ def test_payload_logging_schemas_match_serializers():
     out = payload_logging.call_payload_dict(row, {"request": 1, "response": 2})
     assert _props("CallPayload") == set(out) == set(SCHEMAS["CallPayload"]["required"])
     assert _props("PayloadIngestRequest") == {
-        "call_id", "route", "status_code", "error", "user_id", "request", "response"
+        "call_id", "route", "status_code", "error", "user_id", "request", "response",
+        "request_bytes", "response_bytes",
     }
     op = SPEC["paths"]["/partner/v1/calls/{call_id}"]["get"]
     assert op["security"][0] == {"OAuth2": [payload_logging.READ_SCOPE]}

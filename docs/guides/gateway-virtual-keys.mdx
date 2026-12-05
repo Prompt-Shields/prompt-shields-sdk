@@ -8,7 +8,7 @@ description: Give callers a revocable gateway key instead of provider keys; the 
 A **virtual key** (`ps-vk-...`) is what a team, project or service account
 holds instead of a provider key. The gateway resolves it with the
 collector, sends the provider a key from the virtual key's **credential
-pool** (keys stored in the [inference credential vault](/api-reference)),
+pool** (keys stored in the [inference credential vault](/guides/credential-vault)),
 and attributes the call to the key's team, project and principal. The
 provider key never leaves the gateway's memory: it is not in responses,
 errors, logs or telemetry.
@@ -140,7 +140,10 @@ endpoints work.
   headers (400), so pooled keys only go to the provider's own endpoint.
 - **Attribution.** `X-PS-Team` and `X-PS-Project` are set from the key's
   binding and replace whatever the caller sent, so team and project rate
-  limits, budgets and guardrails, and cost attribution, hold. The
+  limits, budgets and guardrails, and cost attribution, hold. The call also
+  runs under its project's, else its team's, central `route` section
+  (sensitivity and data-policy stages), which calls without a key never
+  get. The
   `virtual_key` rate-limit scope uses the key's id.
 - **Limits and budget on the key.** `rate_limits` apply as one more rate
   limit rule (`rule_id` `virtual-key`, scope `virtual_key`) and `budget` as

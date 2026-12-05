@@ -204,7 +204,8 @@ both 0 by default). Run each in exactly one place, not in every API replica:
   with status 2 when no loop is on; the chart refuses to render otherwise.
 - `cronJobs.jobs.*`: one CronJob each. `auditPurge`, `retentionPurge` and
   `spendAnomaly` are on by default (since chart 0.4.11; see
-  [Upgrading](#upgrading)), as is `budgetAlerts` (since 0.4.35); the others
+  [Upgrading](#upgrading)), `credentialExpiry` since 0.4.34 and `budgetAlerts`
+  since 0.4.38; the others
   are off:
 
 | Job | Command | Default | Default schedule |
@@ -212,6 +213,7 @@ both 0 by default). Run each in exactly one place, not in every API replica:
 | `auditPurge` | `python -m collector.audit purge` (partner audit rows older than `PS_AUDIT_RETENTION_DAYS`) | on | `17 2 * * *` |
 | `retentionPurge` | `python -m collector.retention purge` (usage events past retention, and usage rollups past `PS_USAGE_ROLLUP_RETENTION_DAYS`) | on | `37 2 * * *` |
 | `spendAnomaly` | `python -m collector.spend_anomalies --all-tenants` (spend anomaly alerts for yesterday, UTC) | on | `57 3 * * *` |
+| `credentialExpiry` | `python -m collector.credential_vault expiry-check --all-tenants` (`credential.expiring` webhooks for inference credentials 14 and 3 days before expiry; queues webhook rows only) | on | `17 4 * * *` |
 | `budgetAlerts` | `python -m collector.budget_alerts --all-tenants` (`budget.threshold_crossed` and monthly `spend.digest` webhook events, for tenants subscribed to them) | on | every 15 minutes |
 | `lifecycleSweep` | `python -m collector.lifecycle` (mark assets stale / retired) | off | `7 3 * * *` |
 | `webhooksDeliver` | `python -m collector.webhooks deliver` (alternative to the worker) | off | every minute |
@@ -279,7 +281,7 @@ keys get `429` instead of `401`.
 
 ## Upgrading
 
-### To 0.4.35: budget alert CronJob
+### To 0.4.38: budget alert CronJob
 
 The new `budgetAlerts` CronJob (every 15 minutes) is on by default. It
 checks budgets and budget alerts against the usage rollups and queues
@@ -289,6 +291,17 @@ nothing but its own notification records older than 400 days. Webhook
 delivery still needs the worker or the `webhooksDeliver` CronJob. Disable it
 with `cronJobs.jobs.budgetAlerts.enabled: false`.
 
+### To 0.4.34: credential expiry CronJob, more KEK providers
+
+The new `credentialExpiry` CronJob (daily, `17 4 * * *`) is on by default.
+It records which expiry notice each inference credential has had and
+queues `credential.expiring` webhook events for subscriptions that name
+that event; it deletes nothing and needs the migration that adds the
+notice columns (`070`, run by the migration hook). Disable it with
+`cronJobs.jobs.credentialExpiry.enabled: false`. The credential vault can
+now wrap data keys with AWS KMS, Google Cloud KMS or Vault Transit as well
+as Azure Key Vault (`PS_CREDENTIAL_KEK_PROVIDER`); nothing changes until
+you set it.
 ### To 0.4.11: purge CronJobs on by default
 
 `cronJobs.jobs.auditPurge` and `cronJobs.jobs.retentionPurge` are now
@@ -574,6 +587,7 @@ in the component's Secret. The chart itself sets the ones marked *chart*.
 | `PS_SHUTDOWN_TIMEOUT_MS` (*chart*) | Drain deadline on SIGTERM |
 | `PS_MCP_CONFIG_FILE`, `PS_MCP_TOKEN` (secret), `PS_MCP_ALLOW_UNAUTHENTICATED` | MCP proxy (`/v1/mcp/{server}`): the `mcp_servers` file (mount it from a ConfigMap with `gateway.extraVolumes` / `extraVolumeMounts`) and the client bearer token. See `gateway/docs/mcp-proxy.md` |
 | `PS_TELEMETRY_MAX_ATTEMPTS`, `PS_TELEMETRY_RETRY_BASE_MS`, `PS_TELEMETRY_MAX_PENDING`, `PS_TELEMETRY_SHUTDOWN_TIMEOUT_MS` | Telemetry delivery to the collector |
+| `PS_PAYLOAD_LOGGING_MAX_PENDING`, `PS_PAYLOAD_LOGGING_MAX_BYTES`, `PS_PAYLOAD_LOGGING_DISABLED` | Payload logging delivery to the collector, while the tenant's setting (from the policy pull) is on ([guide](../../docs/guides/payload-logging.mdx)) |
 | `PS_TELEMETRY_CREDENTIAL_FINGERPRINT` | `true` adds a stable `api_key_fingerprint` (static key hash, or client identity hash for keyless auth; never a token) to gateway telemetry. Default off |
 | `PS_OTEL_ENDPOINT`, `PS_OTEL_HEADERS`, `PS_OTEL_CAPTURE_CONTENT`, `PS_OTEL_MAX_BATCH`, `PS_OTEL_FLUSH_MS`, `PS_OTEL_MAX_QUEUE` | OpenTelemetry GenAI spans |
 | `PS_OTEL_LANGFUSE`, `LANGFUSE_HOST` (config), `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` (Secret) | Langfuse preset for the GenAI spans ([guide](../../docs/guides/otlp-langfuse.mdx)) |
@@ -633,10 +647,19 @@ in the component's Secret. The chart itself sets the ones marked *chart*.
 | `PS_EMBEDDINGS_BACKEND`, `PS_EMBEDDINGS_MODEL`, `PS_EMBEDDINGS_OPENAI_BASE_URL`, `PS_EMBEDDINGS_CACHE_DIR` | `auto`, —, `https://api.openai.com/v1`, — | Semantic search embeddings |
 | `OPENAI_API_KEY` (secret) | — | Embeddings with the `openai` / `auto` backend |
 | `PS_WEBHOOK_SECRET_KEYS`, `PS_WEBHOOK_SECRET_KEY` (secret) | — | Keyring for webhook, provider credential and SSO (OIDC) client secrets |
-| `PS_CREDENTIAL_KEK_PROVIDER` | `local` | Inference credential vault key-encryption key: `azure-keyvault` (production) or `local` (development only) |
+| `PS_CREDENTIAL_KEK_PROVIDER` | `local` | Inference credential vault key-encryption key: `azure-keyvault`, `aws-kms`, `gcp-kms` or `vault-transit` (production), or `local` (development only). See docs/guides/credential-vault.mdx; `python -m collector.credential_vault check` tests the configuration |
 | `PS_CREDENTIAL_KEK_KEYS` (secret) | — | `local` provider keyring (`kid:key,...`, separate from the webhook keyring); not for production |
 | `PS_AZURE_KEYVAULT_KEY_ID`, `PS_AZURE_KEYVAULT_WRAP_ALGORITHM`, `PS_AZURE_KEYVAULT_TIMEOUT_SECONDS` | —, `RSA-OAEP-256`, `5` | Azure Key Vault / Managed HSM key that wraps credential data keys (`https://<vault>.vault.azure.net/keys/<name>[/<version>]` or a sovereign-cloud host). Needs the image built with `COLLECTOR_EXTRAS=azure-keyvault` and workload identity (pod label `azure.workload.identity/use: "true"`, service account annotation) or a managed identity with the "Key Vault Crypto User" role on the key |
 | `PS_AZURE_KEYVAULT_UNWRAP_KEY_IDS` | — | Further Key Vault key ids (comma-separated) whose data keys may still be unwrapped, e.g. the old key while `credential_vault rewrap` moves to another vault or key; otherwise unwrap is pinned to `PS_AZURE_KEYVAULT_KEY_ID`'s vault and key name |
+| `PS_PAYLOAD_STORAGE_BACKEND` (*chart*: `collector.payloadStorage`) | `database` | Where logged payload content goes: `database`, `s3`, `gcs` or `azure-blob`. Object storage needs the image built with `COLLECTOR_EXTRAS=s3` (or `gcs`, `azure-blob`) and workload identity on the service account (`serviceAccount.annotations`, `serviceAccount.automountServiceAccountToken: true`) |
+| `PS_PAYLOAD_STORAGE_BUCKET`, `PS_PAYLOAD_STORAGE_PREFIX`, `PS_PAYLOAD_STORAGE_TIMEOUT_SECONDS` | —, `payloads/`, `10` | Bucket (or Azure container) and object prefix for logged payloads |
+| `PS_PAYLOAD_STORAGE_S3_REGION`, `PS_PAYLOAD_STORAGE_S3_ENDPOINT_URL`, `PS_PAYLOAD_STORAGE_AZURE_ACCOUNT_URL` | — | S3 region and S3-compatible endpoint; Azure `https://<account>.blob.core.windows.net` |
+| `PS_PAYLOAD_RETENTION_DAYS_DEFAULT`, `PS_PAYLOAD_DATA_KEY_CACHE_SECONDS` | `30`, `300` | Logged payload retention; seconds an unwrapped per-tenant payload data key (wrapped by the credential vault KEK) is cached |
+| `PS_AWS_KMS_KEY_ARN`, `PS_AWS_KMS_UNWRAP_KEY_ARNS`, `PS_AWS_KMS_FIPS`, `PS_AWS_KMS_TIMEOUT_SECONDS` | —, —, `false`, `5` | AWS KMS symmetric key (a key ARN, not an alias) that wraps data keys; the endpoint (`kms[-fips].<region>.amazonaws.com[.cn]`) comes from the ARN only. Further ARNs whose data keys may still be unwrapped (old key, multi-Region replica). Needs `COLLECTOR_EXTRAS=aws-kms` and IRSA / EKS Pod Identity / an instance or task role with `kms:Encrypt` and `kms:Decrypt`; static access keys are refused |
+| `PS_GCP_KMS_KEY_NAME`, `PS_GCP_KMS_UNWRAP_KEY_NAMES`, `PS_GCP_KMS_TIMEOUT_SECONDS` | —, —, `5` | Google Cloud KMS key (`projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`), called at `cloudkms.googleapis.com` only. Needs `COLLECTOR_EXTRAS=gcp-kms` and GKE Workload Identity (or the metadata server / workload identity federation) with "Cloud KMS CryptoKey Encrypter/Decrypter" and `cloudkms.cryptoKeys.get`; key files are refused |
+| `PS_VAULT_ADDR`, `PS_VAULT_TRANSIT_MOUNT`, `PS_VAULT_TRANSIT_KEY`, `PS_VAULT_TRANSIT_UNWRAP_KEYS`, `PS_VAULT_NAMESPACE`, `PS_VAULT_CA_CERT`, `PS_VAULT_TIMEOUT_SECONDS` | —, `transit`, —, —, —, —, `5` | HashiCorp Vault / OpenBao Transit key that wraps data keys; `PS_VAULT_ADDR` is `https://<host>[:<port>]` only. Further `<mount>/<key>` names (same Vault) whose data keys may still be unwrapped |
+| `PS_VAULT_AUTH_MOUNT`, `PS_VAULT_AUTH_ROLE`, `PS_VAULT_JWT_PATH` | `kubernetes`, —, the service account token path | Vault login with the pod's service account token (Kubernetes or JWT auth); set `serviceAccount.automountServiceAccountToken: true` or mount a projected token. No static Vault token |
+| `PS_CREDENTIAL_EXPIRY_NOTICE_DAYS` | `14,3` | Days before an inference credential's expiry at which `credential.expiring` webhooks go out (`credentialExpiry` CronJob) |
 | `PS_WEBHOOK_TIMEOUT_SECONDS`, `PS_WEBHOOK_MAX_ATTEMPTS`, `PS_WEBHOOK_DELIVERY_RETENTION_DAYS` | `10`, `8`, `30` | Webhook delivery |
 | `PS_WEBHOOK_WORKER_INTERVAL_SECONDS` (*chart* on the worker) | `0` | Webhook delivery loop (set by `worker.webhookIntervalSeconds`) |
 | `PS_WEBHOOK_ALLOW_HTTP`, `PS_WEBHOOK_ALLOW_PRIVATE_DESTINATIONS`, `PS_WEBHOOK_ALLOW_LOOPBACK_DESTINATIONS` | `false` | Development only (private never admits loopback, link-local or cloud metadata; loopback has its own flag) |

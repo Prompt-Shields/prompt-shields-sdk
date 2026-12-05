@@ -284,6 +284,58 @@ async def test_langgraph_nodes_as_cost_tags(env):
     assert Decimal(showback["review"]["cost_usd"]) == Decimal("0.012870")
 
 
+async def test_cloud_platform_fields_are_stored_and_grouped(env):
+    """#388: model_family, cloud_project and cloud_account (the SDK's Claude
+    on Vertex AI / Bedrock fields) are stored on the event, kept in the
+    rollups and usable as group_by in the series and showback. #350: the
+    gateway's pseudonymised_entities count is stored. Bad values are
+    dropped, never the event."""
+    vertex = {"vendor": "google-vertex-ai", "model": "claude-sonnet-4-5@20250929",
+              "source": "sdk", "model_family": "Anthropic", "cloud_project": "my-project"}
+    bedrock = {"vendor": "aws-bedrock", "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+               "source": "sdk", "model_family": "anthropic", "cloud_account": "123456789012"}
+    await _ingest([
+        _ev(**vertex, cost=0.5, tokens_in=10),
+        _ev(**vertex, cost=0.25, tokens_in=10),
+        _ev(**bedrock, cost=0.125, tokens_in=10),
+        _ev(cost=0.0625, pseudonymised_entities=3),
+        _ev(cost=0.03125, model_family="not a family", cloud_project="a b",
+            cloud_account="x" * 200, pseudonymised_entities=-1),
+    ])
+    rows = await _events(env)
+    assert [
+        (r.model_family, r.cloud_project, r.cloud_account, r.pseudonymised_entities)
+        for r in rows
+    ] == [
+        (None, None, None, None),
+        (None, None, None, 3),
+        ("anthropic", None, "123456789012", None),
+        ("anthropic", "my-project", None, None),
+        ("anthropic", "my-project", None, None),
+    ]
+    await _refresh(env)
+    async with _client() as c:
+        series = {
+            g: await c.get(SERIES, params={"group_by": g}, headers=env["h"])
+            for g in ("model_family", "cloud_project", "cloud_account")
+        }
+        showback = {
+            g: await c.get(SHOWBACK, params={"group_by": g, "period": PERIOD}, headers=env["h"])
+            for g in ("model_family", "cloud_project", "cloud_account")
+        }
+    for r in (*series.values(), *showback.values()):
+        assert r.status_code == 200, r.text
+    families = {p["key"]: p["requests"] for p in series["model_family"].json()["data"]}
+    assert families == {"anthropic": 3, None: 2}
+    projects = {p["key"]: p["requests"] for p in series["cloud_project"].json()["data"]}
+    assert projects == {"my-project": 2, None: 3}
+    sb = showback["cloud_project"].json()
+    assert [(g["key"], g["cost_usd"]) for g in sb["data"]] == [("my-project", "0.750000")]
+    accounts = showback["cloud_account"].json()
+    assert [(g["key"], g["requests"]) for g in accounts["data"]] == [("123456789012", 1)]
+    assert accounts["unallocated"]["requests"] == 4
+
+
 async def test_moving_a_project_reattributes_future_spend_only(env, monkeypatch):
     monkeypatch.setattr(settings, "admin_token", "op-secret")
     await _ingest([_ev(cost=1.0, project="checkout")])

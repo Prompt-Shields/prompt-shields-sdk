@@ -28,6 +28,10 @@
  *     PS_RATE_LIMITS / PS_RATE_LIMITS_FILE (../psRateLimit).
  *   - `guardrails` v1 (#349): checks the gateway runs on every model call
  *     (../psGuardrails).
+ * Also, outside the sections, the bundle's top-level `payload_logging`
+ * (#352): the tenant's payload logging setting, present only while it is
+ * not off (../psPayloadLogging). Malformed, it refuses the bundle like a bad
+ * section.
  * A section the central policy does not have falls back to the local
  * setting. Team and project entries are validated (so a bad one never
  * becomes active later). Their `rate_limits`, `guardrails` and `budgets`
@@ -56,6 +60,10 @@ import {
 } from '../psGuardrails/config';
 import { PriceBook, parsePricesSection } from './prices';
 import { parseRateLimitSection, RateLimitConfig } from '../psRateLimit/config';
+import {
+  parsePayloadLoggingSetting,
+  PayloadLoggingSetting,
+} from '../psPayloadLogging/config';
 
 export const BUNDLE_SCHEMA = 'ps-policy-bundle.v1';
 
@@ -109,6 +117,12 @@ export interface PolicyEntry {
   version?: string;
   /** Its effective `budgets` section, if any. */
   budgets?: BudgetsLayer;
+  /**
+   * Its effective `route` section (sensitivity, data policy), if any:
+   * applied only to calls whose team or project comes from the caller's
+   * credential (a virtual key's binding), never from a header (#349).
+   */
+  route?: RoutePolicy;
 }
 
 export interface CentralPolicy {
@@ -129,6 +143,8 @@ export interface CentralPolicy {
   prices?: PriceBook;
   /** `rate_limits` of the tenant, its teams and projects. */
   rateLimits?: CentralRateLimits;
+  /** The tenant's payload logging setting (#352), absent while off. */
+  payloadLogging?: PayloadLoggingSetting;
   /** Team id -> its entry (name, effective version, budgets). */
   teamEntries?: Record<string, PolicyEntry>;
   /** Project id -> its entry (name, team, effective version, budgets). */
@@ -267,6 +283,7 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
         name: str((eff as any).name),
         version: str((eff as any).version),
         ...(parsed.budgets ? { budgets: parsed.budgets } : {}),
+        ...(parsed.route ? { route: parsed.route } : {}),
       };
       if (label === 'team') teamEntries[id] = entry;
       else projectEntries[id] = { ...entry, teamId: str((eff as any).team_id) };
@@ -295,6 +312,16 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
       }
     }
   }
+  let payloadLogging: PayloadLoggingSetting | undefined;
+  if (raw.payload_logging !== undefined && raw.payload_logging !== null) {
+    try {
+      payloadLogging = parsePayloadLoggingSetting(raw.payload_logging);
+    } catch (err) {
+      throw new PolicyBundleError(
+        `$.payload_logging: ${(err as Error).message}`
+      );
+    }
+  }
   return {
     version: raw.tenant.version ?? undefined,
     etag,
@@ -311,6 +338,7 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
     guardrails: tenant.guardrails,
     teamGuardrails: teamGuardrails.size ? teamGuardrails : undefined,
     projectGuardrails: projectGuardrails.size ? projectGuardrails : undefined,
+    ...(payloadLogging ? { payloadLogging } : {}),
     ignored: tenant.ignored,
     teams,
     projects,
@@ -441,11 +469,42 @@ export function activeRoutePolicy(): RoutePolicy | undefined {
 }
 
 /**
+ * The central route policy (sensitivity and data-policy stages) for a call
+ * whose team and project come from its credential (#349): the project's
+ * effective `route` section when the bundle has an entry for the project,
+ * else the team's, else the tenant's. Entries are looked up by id only.
+ * An entry's sections are already effective (project > team > tenant), so
+ * an entry without `route` means no level has one.
+ *
+ * Callers pass only credential-bound ids (psVirtualKeys' binding), never
+ * X-PS-Team / X-PS-Project: a team's `route` replaces the tenant's whole,
+ * so a caller who could name the team could pick a laxer data policy.
+ */
+export function centralRoutePolicyFor(
+  team?: string,
+  project?: string
+): RoutePolicy | undefined {
+  if (!active) return undefined;
+  const own = <T>(m: Record<string, T> | undefined, k?: string) =>
+    k && m && Object.prototype.hasOwnProperty.call(m, k) ? m[k] : undefined;
+  const p = own(active.projectEntries, project) as PolicyEntry | undefined;
+  if (p) return p.route;
+  const t = own(active.teamEntries, team) as PolicyEntry | undefined;
+  if (t) return t.route;
+  return active.route;
+}
+
+/**
  * `policy_version` for telemetry: the central policy's version when one is
  * active, else the route policy file's `policy_version`.
  */
 export function activePolicyVersion(): string | undefined {
   return active?.version ?? loadedRoutePolicy()?.policyVersion;
+}
+
+/** The tenant's payload logging setting (#352), if it is on. */
+export function centralPayloadLogging(): PayloadLoggingSetting | undefined {
+  return active?.payloadLogging;
 }
 
 /**

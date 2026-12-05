@@ -78,6 +78,7 @@ TENANT_TABLES: dict[str, str] = {
     "policy_versions": "tenant_id",
     "cost_reconciliations": "tenant_id",
     "call_payloads": "tenant_id",
+    "payload_data_keys": "tenant_id",
     "credential_creators": "tenant_id",
     "trace_spans": "tenant_id",
     "budget_notifications": "tenant_id",

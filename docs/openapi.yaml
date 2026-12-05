@@ -59,9 +59,12 @@ tags:
     description: |
       Write-only inference API keys in the credential vault (#342), for
       virtual keys. Envelope encryption: each key is encrypted under its own
-      data key, wrapped by a key-encryption key in Azure Key Vault
-      (`PS_CREDENTIAL_KEK_PROVIDER=azure-keyvault`) or, for development only,
-      a local keyring (`PS_CREDENTIAL_KEK_KEYS`). Tenant admin only
+      data key, wrapped by a key-encryption key in Azure Key Vault, AWS KMS,
+      Google Cloud KMS or HashiCorp Vault Transit
+      (`PS_CREDENTIAL_KEK_PROVIDER=azure-keyvault|aws-kms|gcp-kms|vault-transit`)
+      or, for development only, a local keyring (`PS_CREDENTIAL_KEK_KEYS`).
+      Credentials nearing `expires_at` raise `credential.expiring` partner
+      webhook events (14 and 3 days ahead by default). Tenant admin only
       (`admin:inference-credentials`; GET also `admin:read`). Keys are never
       returned, logged or audited; 400 and 422 bodies never echo them.
   - name: Virtual Keys
@@ -157,6 +160,7 @@ components:
             spend-alerts:read: List spend anomaly alerts and receive them as `spend.anomaly` webhook events, and receive `budget.threshold_crossed` events (never granted by default)
             members:read: List the tenant's teams and projects (never granted by default)
             spend-alerts:acknowledge: Acknowledge spend anomaly alerts (never granted by default)
+            credential-alerts:read: Receive `credential.expiring` webhook events for inference credentials nearing their expiry (never granted by default)
             usage:export: Bulk export AI usage cost in the FinOps FOCUS format and the usage time series (never granted by default)
             usage:reconcile: Run the monthly cost reconciliation against the provider usage pull and acknowledge flagged rows (never granted by default)
             registry:read: Legacy Phase 1 scope; equals the six read scopes above
@@ -815,8 +819,9 @@ components:
           nullable: true
           description: |
             Value of `group_by`: user id hash, team id, project id, use case,
-            calling service, model, provider, API surface, asset id or the
-            value of the tag. Null for `group_by=none` and for events that
+            calling service, model, provider, API surface, asset id, model
+            family, cloud project, cloud account or the value of the tag.
+            Null for `group_by=none` and for events that
             did not report the dimension (unattributed spend for team,
             project, service and tags).
           example: gpt-4o
@@ -901,7 +906,9 @@ components:
           properties:
             key:
               type: string
-              description: Team id, project id, user id hash, calling service or tag value
+              description: |
+                Team id, project id, user id hash, calling service, model
+                family, cloud project, cloud account or tag value
             name:
               type: string
               nullable: true
@@ -1826,9 +1833,15 @@ components:
           description: '`gen_ai.operation.name` (`chat`, `execute_tool`, `invoke_agent`, ...)'
         provider:
           type: [string, 'null']
-          description: '`gen_ai.provider.name` (or `gen_ai.system`), lowercased'
+          description: '`gen_ai.provider.name` (or `gen_ai.system`; `ps.attempt.provider` on a gateway or SDK attempt span), lowercased'
         request_model: {type: [string, 'null']}
         response_model: {type: [string, 'null']}
+        served_provider:
+          type: [string, 'null']
+          description: The provider that answered (`ps.served.provider`, lowercased), set by the gateway and the SDK's ShieldsRouter. After a fallback, or with a load-balanced gateway config, it differs from `provider`, which names the request's provider
+        served_model:
+          type: [string, 'null']
+          description: The model of the attempt that answered (`ps.served.model`)
         tool_name:
           type: [string, 'null']
           description: '`gen_ai.tool.name`'
@@ -1840,7 +1853,7 @@ components:
         user_id_hash:
           type: [string, 'null']
           description: The span's user id hashed with the tenant's salt (as on usage events); cleared by user erasure
-      required: [span_id, parent_span_id, name, kind, status, error_type, start_time, end_time, duration_ms, service_name, environment, operation, provider, request_model, response_model, tool_name, tokens_in, tokens_out, session_id, user_id_hash]
+      required: [span_id, parent_span_id, name, kind, status, error_type, start_time, end_time, duration_ms, service_name, environment, operation, provider, request_model, response_model, served_provider, served_model, tool_name, tokens_in, tokens_out, session_id, user_id_hash]
 
     TraceSummary:
       type: object
@@ -2431,6 +2444,11 @@ components:
         `spend.anomaly` delivers spend anomaly alerts (see `SpendAlert`);
         the event id is the alert id and `data.alert` the alert. It needs
         `spend-alerts:read` and is not part of the default list either.
+        `credential.expiring` reports an inference credential nearing its
+        `expires_at` (by default 14 and 3 days ahead, one event per notice):
+        `data.credential` holds `id`, `provider`, `label`, `expires_at`,
+        `days_remaining` and `notice_days`, never key material. It needs
+        `credential-alerts:read` and is not a default.
         `cost.reconciliation_gap` is sent once each time a monthly cost
         reconciliation row becomes flagged; `data.reconciliation` is the
         row (see `CostReconciliation`), whose `id` acknowledges it. It
@@ -2444,7 +2462,7 @@ components:
         the same guide); it needs `usage:read`. Neither is a default.
         New values are added over time: clients should treat this as an
         open string and ignore types they do not handle.
-      enum: [asset.created, asset.changed, asset.retired, asset.attested, audit.*, spend.anomaly, cost.reconciliation_gap, budget.threshold_crossed, spend.digest]
+      enum: [asset.created, asset.changed, asset.retired, asset.attested, audit.*, spend.anomaly, credential.expiring, cost.reconciliation_gap, budget.threshold_crossed, spend.digest]
 
     CreateWebhookSubscriptionRequest:
       type: object
@@ -2457,8 +2475,9 @@ components:
             Partner credential (of this tenant) that receives the events. It
             needs `changes:read`, plus `assets:read` for `asset.attested`,
             `audit:read` for `audit.*`, `spend-alerts:read` for
-            `spend.anomaly` and `budget.threshold_crossed`, and `usage:read`
-            for `cost.reconciliation_gap` and `spend.digest`.
+            `spend.anomaly` and `budget.threshold_crossed`,
+            `credential-alerts:read` for `credential.expiring`, and
+            `usage:read` for `cost.reconciliation_gap` and `spend.digest`.
         url:
           type: string
           maxLength: 2048
@@ -2468,7 +2487,7 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/WebhookEventType'
-          description: Defaults to every asset event type (not `audit.*`, `spend.anomaly`, `cost.reconciliation_gap`, `budget.threshold_crossed` or `spend.digest`)
+          description: Defaults to every asset event type (not `audit.*`, `spend.anomaly`, `credential.expiring`, `cost.reconciliation_gap`, `budget.threshold_crossed` or `spend.digest`)
         description:
           type: string
           maxLength: 200
@@ -2642,14 +2661,18 @@ components:
           example: 0123456789abcdef
         kek_provider:
           type: string
-          enum: [local, azure-keyvault]
-          description: Key provider whose key-encryption key wraps this credential's data key
+          enum: [local, azure-keyvault, aws-kms, gcp-kms, vault-transit]
+          description: >-
+            Key provider whose key-encryption key wraps this credential's data
+            key. New values may be added: treat unknown values as opaque.
         kek_ref:
           type: string
           description: >-
-            The key-encryption key: `local:<kid>` or
-            `azure-keyvault:<algorithm>:<versioned Key Vault key id>`. Changes
-            when the data key is rewrapped (KEK rotation).
+            The key-encryption key: `local:<kid>`,
+            `azure-keyvault:<algorithm>:<versioned Key Vault key id>`,
+            `aws-kms:<key ARN>`, `gcp-kms:<crypto key version name>` or
+            `vault-transit:<mount>/<key>:v<version>`. Changes when the data
+            key is rewrapped (KEK rotation or a move between providers).
           example: azure-keyvault:RSA-OAEP-256:https://contoso-kek.vault.azure.net/keys/ps-credentials/0123456789abcdef0123456789abcdef
         expires_at:
           type: string
@@ -3397,6 +3420,14 @@ components:
           description: The request body (any JSON)
         response:
           description: The response body (any JSON)
+        request_bytes:
+          type: integer
+          minimum: 0
+          description: The request's size when `request` is left out (null), as the gateway does in `metadata` mode; otherwise measured from `request`
+        response_bytes:
+          type: integer
+          minimum: 0
+          description: The response's size when `response` is left out (null); otherwise measured from `response`
       required: [call_id]
 
     PayloadIngestResult:
@@ -3485,9 +3516,8 @@ components:
           description: |
             Rows changed per table (`ai_usage_events`; `usage_rollups`, the
             hourly and daily rollup rows, when the user's hash is known;
-            `call_feedback`; `gateway_security_events`; `trace_spans`;
-            `call_payloads`; for a `user_id` also `mcp_tool_usage`); zeros
-            on a repeat
+            `call_feedback`; `mcp_tool_usage`; `gateway_security_events`;
+            `trace_spans`; `call_payloads`); zeros on a repeat
         audit_event_id:
           type: string
           format: uuid
@@ -5447,8 +5477,9 @@ components:
       description: >-
         The credential vault's key provider is not configured
         (`PS_CREDENTIAL_KEK_PROVIDER`, `PS_CREDENTIAL_KEK_KEYS`,
-        `PS_AZURE_KEYVAULT_KEY_ID`) or failed (Key Vault unreachable or
-        refused). The message names settings and status codes, never keys.
+        `PS_AZURE_KEYVAULT_KEY_ID`, `PS_AWS_KMS_KEY_ARN`, `PS_GCP_KMS_KEY_NAME`,
+        `PS_VAULT_ADDR`, ...) or failed (KMS unreachable or refused). The
+        message names settings, status and error codes, never keys.
       content:
         application/json:
           schema:
@@ -5847,7 +5878,9 @@ paths:
         nothing while it is `off` (the default), sizes and status only in
         `metadata`, PII replaced with category placeholders before anything
         is written in `redacted`, as sent in `full`. Content is stored
-        encrypted with a per-tenant key. The setting is read on every
+        encrypted with the tenant's payload data key (wrapped by the
+        credential vault KEK), in the collector database or, when the
+        deployment opts in, in object storage. The setting is read on every
         request, so turning logging off stops writes at once. A call id
         already stored is not stored again. `user_id` is stored only as the
         tenant-salted hash. While the mode is `full` the response carries
@@ -5901,6 +5934,12 @@ paths:
               description: Seconds until the limit resets
               schema:
                 type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: The tenant's payload data key (credential vault KEK) or the object store is unavailable; nothing was stored, retry
           content:
             application/json:
               schema:
@@ -7254,16 +7293,19 @@ paths:
           schema:
             type: string
             maxLength: 80
-            pattern: '^(none|user|team|project|use_case|service|model|provider|api_surface|asset|tag:[a-z0-9][a-z0-9_.:/-]{0,62})$'
+            pattern: '^(none|user|team|project|use_case|service|model|provider|api_surface|asset|model_family|cloud_project|cloud_account|tag:[a-z0-9][a-z0-9_.:/-]{0,62})$'
             default: none
-            x-group-by-values: [none, user, team, project, use_case, service, model, provider, api_surface, asset]
+            x-group-by-values: [none, user, team, project, use_case, service, model, provider, api_surface, asset, model_family, cloud_project, cloud_account]
           description: |
             Split each bucket by this dimension (`key` in each point): `user`
             (user id hash), `team`, `project` (the tenant's projects),
             `use_case` (the asset's use case), `service` (calling service),
-            `model`, `provider`, `api_surface`, `asset`, or `tag:<key>` for a
-            cost tag key listed in the tenant's `settings.cost_tag_keys`
-            (only those keys are kept in the rollups; 400 otherwise).
+            `model`, `provider`, `api_surface`, `asset`, `model_family` (the
+            model maker, e.g. `anthropic` for Claude on Vertex AI or
+            Bedrock), `cloud_project` (the Vertex AI project),
+            `cloud_account` (the AWS account), or `tag:<key>` for a cost tag
+            key listed in the tenant's `settings.cost_tag_keys` (only those
+            keys are kept in the rollups; 400 otherwise).
         - name: granularity
           in: query
           schema:
@@ -7338,9 +7380,9 @@ paths:
           schema:
             type: string
             maxLength: 80
-            pattern: '^(none|user|team|project|use_case|service|model|provider|api_surface|asset|tag:[a-z0-9][a-z0-9_.:/-]{0,62})$'
+            pattern: '^(none|user|team|project|use_case|service|model|provider|api_surface|asset|model_family|cloud_project|cloud_account|tag:[a-z0-9][a-z0-9_.:/-]{0,62})$'
             default: none
-            x-group-by-values: [none, user, team, project, use_case, service, model, provider, api_surface, asset]
+            x-group-by-values: [none, user, team, project, use_case, service, model, provider, api_surface, asset, model_family, cloud_project, cloud_account]
         - name: granularity
           in: query
           schema:
@@ -7401,7 +7443,8 @@ paths:
       summary: Get the monthly cost showback
       description: |
         Cost and usage of one UTC month per team, project, user (salted user
-        id hash), calling service or cost tag, read from the daily usage
+        id hash), calling service, model family, cloud project, cloud
+        account or cost tag, read from the daily usage
         rollups (refreshed every `PS_USAGE_ROLLUP_INTERVAL_SECONDS`). Spend
         that no group claims (no team, project, user, service or tag) is in
         `unallocated`, never dropped. `cost_cents` are allocated so the
@@ -7414,12 +7457,14 @@ paths:
           schema:
             type: string
             maxLength: 80
-            pattern: '^(team|project|user|service|tag:[a-z0-9][a-z0-9_.:/-]{0,62})$'
+            pattern: '^(team|project|user|service|model_family|cloud_project|cloud_account|tag:[a-z0-9][a-z0-9_.:/-]{0,62})$'
             default: team
-            x-group-by-values: [team, project, user, service]
+            x-group-by-values: [team, project, user, service, model_family, cloud_project, cloud_account]
           description: |
-            `team`, `project`, `user`, `service`, or `tag:<key>` for a key
-            listed in the tenant's `settings.cost_tag_keys`
+            `team`, `project`, `user`, `service`, `model_family`,
+            `cloud_project` (Vertex AI project), `cloud_account` (AWS
+            account), or `tag:<key>` for a key listed in the tenant's
+            `settings.cost_tag_keys`
         - name: period
           in: query
           schema:
@@ -8028,7 +8073,7 @@ paths:
         '404':
           description: No payload is stored for this call (never logged, purged or past retention)
         '503':
-          description: The read could not be audited, so nothing is returned
+          description: The read could not be audited, or the payload's data key or object could not be fetched, so nothing is returned
 
   /partner/v1/security-events:
     get:
@@ -11429,6 +11474,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '503':
+          description: Logged payloads are kept in object storage and their objects could not be deleted, so the erasure stopped; repeat the request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/v1/admin/users/{user_id_hash}/data:
     delete:
@@ -11439,10 +11490,9 @@ paths:
         As `POST /api/v1/admin/users/erase`, by the stored
         `user_id_hash` (64 hex characters, the `user_id_hash` returned by
         that call or the target of a `user.erase` audit row). Reaches
-        everything the POST form does except MCP tool usage, which stores
-        only the id as sent (the hash cannot be turned back into it); call
-        feedback is reached through the call ids of the user's usage
-        events.
+        everything the POST form does: MCP tool usage through the salted
+        hash stored next to the id as sent, call feedback through the call
+        ids of the user's usage events.
       security:
         - TenantApiKey: []
         - AdminToken: []
@@ -11474,6 +11524,12 @@ paths:
               description: Seconds until the limit resets
               schema:
                 type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Logged payloads are kept in object storage and their objects could not be deleted, so the erasure stopped; repeat the request
           content:
             application/json:
               schema:
@@ -11511,7 +11567,8 @@ paths:
         (an admin token issued for a principal with the tenant-wide `owner`
         role, or an unbound token holding every admin scope); anyone with
         `admin:privacy` may turn logging down or off. `redacted` and `full`
-        need the collector's encryption keyring (`PS_WEBHOOK_SECRET_KEYS`).
+        need the credential vault KEK (`PS_CREDENTIAL_KEK_PROVIDER`) or,
+        as before payload data keys, `PS_WEBHOOK_SECRET_KEYS`.
         Every change writes a `payload_logging.set` row to the tenant's
         audit trail.
       security:
@@ -11536,7 +11593,7 @@ paths:
         '403':
           $ref: '#/components/responses/AdminForbidden'
         '409':
-          description: '`redacted` or `full` without `PS_WEBHOOK_SECRET_KEYS` on the collector'
+          description: '`redacted` or `full` with neither a credential vault KEK nor `PS_WEBHOOK_SECRET_KEYS` on the collector'
         '422':
           description: Invalid setting
 

@@ -78,6 +78,7 @@
         "guides/agent-traces",
         "guides/alert-runbooks",
         "guides/gateway-oidc",
+        "guides/credential-vault",
         "guides/gateway-virtual-keys",
         "guides/central-policy",
         "guides/guardrails",

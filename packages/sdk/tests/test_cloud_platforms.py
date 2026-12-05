@@ -5,8 +5,8 @@ The Anthropic SDK's `AnthropicVertex`, `AnthropicBedrock` and
 `fixtures/claude_platforms.json` through a mock transport, under
 `instrument()` and through the `ShieldsClient` factories. Each event must
 carry the platform vendor, the model, the tokens and the platform's price.
-The Bedrock runtime stream (AWS event stream framing) needs botocore and is
-skipped without it. No network, no cloud credentials.
+The Bedrock runtime stream (AWS event stream framing) needs botocore (in the
+SDK's dev extra, so CI runs it) and is skipped without it. No network, no cloud credentials.
 """
 
 import asyncio

@@ -74,6 +74,10 @@ SCOPES: dict[str, str] = {
         "webhook events, and receive `budget.threshold_crossed` events"
     ),
     "spend-alerts:acknowledge": "Acknowledge spend anomaly alerts",
+    "credential-alerts:read": (
+        "Receive `credential.expiring` webhook events for inference "
+        "credentials nearing their expiry (metadata only, never a key)"
+    ),
     "usage:reconcile": (
         "Run the monthly cost reconciliation against the provider usage pull "
         "(/cost-reconciliations/run) and acknowledge flagged rows; reading the "

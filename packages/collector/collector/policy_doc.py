@@ -119,8 +119,11 @@ Sections today:
     the gateway runs itself on every model call's input and output,
     whatever guardrails the caller sends (#349). Each rule is
     ``{"id", "check": "pii"|"secrets"|"injection", "action":
-    "deny"|"redact"|"log", "stages": ["input", "output"], "categories":
-    [...], "models": [...]}``; ``stages`` defaults to both, ``categories``
+    "deny"|"redact"|"pseudonymise"|"log", "stages": ["input", "output"],
+    "categories": [...], "models": [...]}``; ``pseudonymise`` (pii only,
+    input only, its default stage) replaces values with placeholders the
+    answer gets back (gateway pseudonymisation, #350); ``stages`` otherwise
+    defaults to both, ``categories``
     to every value category of the check (``health_data`` and
     ``financial_data`` only when named), ``models`` (glob patterns) to
     every model. Unlike other sections, guardrails add up across levels:
@@ -156,6 +159,24 @@ of their own (or, for a project, whose team has one). The bundle's ETag is
 the SHA-256 of its canonical JSON. ``required`` (only when not empty) lists
 the sections a gateway must enforce to apply the bundle at all (see
 ``REQUIRED_WHEN``).
+
+``payload_logging`` (#352; only while the tenant's payload logging is not
+``off``) is not a policy section: it is the tenant's payload logging setting
+(``tenants.settings``, set with ``PUT /api/v1/admin/payload-logging``;
+collector/payload_logging.py), so the gateway knows when to post payloads to
+``/ingest/payloads`` and to send ``x-ps-logging: full``::
+
+    "payload_logging": {"mode": "metadata"|"redacted"|"full",
+                        "sample_rate": 0.1, "on_error_only": false,
+                        "routes": ["/v1/chat/completions"],
+                        "sample_key": "<tenant id>"}
+
+``sample_key`` is what the collector's sampling hash is keyed with (the
+tenant id), so the gateway samples the same calls and does not post the
+ones the collector would drop. Gateways that predate it ignore the key.
+Being part of the bundle, a change of the setting changes the ETag; the
+collector still reads the setting on every ``/ingest/payloads`` request, so
+turning logging off stops writes at once whatever a gateway last pulled.
 """
 
 from __future__ import annotations
@@ -754,7 +775,7 @@ SECRET_CATEGORIES = (
 GUARDRAIL_CHECKS: dict[str, dict[str, Any]] = {
     "pii": {
         "categories": PII_VALUE_CATEGORIES + PII_CONTEXT_CATEGORIES,
-        "actions": ("deny", "redact", "log"),
+        "actions": ("deny", "redact", "pseudonymise", "log"),
     },
     "secrets": {"categories": SECRET_CATEGORIES, "actions": ("deny", "redact", "log")},
     "injection": {"categories": (), "actions": ("deny", "log")},
@@ -813,6 +834,11 @@ def _guardrails_v1(at: str, body: dict, problems: list[str]) -> None:
                 problems.append(
                     f"{where}.stages must be a non-empty subset of {list(GUARDRAIL_STAGES)}"
                 )
+            elif action == "pseudonymise" and "output" in st:
+                problems.append(
+                    f"{where}: pseudonymise applies to input only "
+                    "(the answer gets the values back)"
+                )
         if "categories" in r:
             cats = r["categories"]
             if not spec["categories"]:
@@ -825,10 +851,13 @@ def _guardrails_v1(at: str, body: dict, problems: list[str]) -> None:
                 problems.append(
                     f"{where}.categories must be a non-empty array of {list(spec['categories'])}"
                 )
-            elif action == "redact" and set(cats) & set(PII_CONTEXT_CATEGORIES):
+            elif action in ("redact", "pseudonymise") and set(cats) & set(
+                PII_CONTEXT_CATEGORIES
+            ):
+                verb = "redacted" if action == "redact" else "pseudonymised"
                 problems.append(
                     f"{where}: {sorted(set(cats) & set(PII_CONTEXT_CATEGORIES))} mark context, "
-                    "not a value, and cannot be redacted (use deny or log)"
+                    f"not a value, and cannot be {verb} (use deny or log)"
                 )
         if "models" in r:
             models = r["models"]
@@ -1015,11 +1044,14 @@ def build_bundle(
     tenant: ActivePolicy | None,
     teams: Mapping[str, tuple[str, ActivePolicy | None]],
     projects: Mapping[str, tuple[str, str, ActivePolicy | None]],
+    payload_logging: Mapping[str, Any] | None = None,
 ) -> dict:
     """The bundle: ``teams`` is team id -> (name, its active policy);
     ``projects`` is project id -> (name, team id, its active policy).
     Entries with nothing of their own (or, for a project, from its team)
-    are left out."""
+    are left out. ``payload_logging`` (the tenant's setting for gateways,
+    see the module docstring) is added only when given and not ``off``, so
+    the bundle of a tenant without payload logging is unchanged."""
     out_teams: dict[str, dict] = {}
     for team_id, (name, policy) in teams.items():
         if policy is not None:
@@ -1034,12 +1066,15 @@ def build_bundle(
             "team_id": team_id,
             **compile_effective([tenant, team_policy, policy]),
         }
-    return {
+    out: dict[str, Any] = {
         "schema": BUNDLE_SCHEMA,
         "tenant": compile_effective([tenant]),
         "teams": dict(sorted(out_teams.items())),
         "projects": dict(sorted(out_projects.items())),
     }
+    if payload_logging and payload_logging.get("mode", "off") != "off":
+        out["payload_logging"] = dict(payload_logging)
+    return out
 
 
 def section_summary(document: Mapping[str, Any] | None) -> dict[str, int]:

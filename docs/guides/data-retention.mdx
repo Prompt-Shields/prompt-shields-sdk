@@ -39,7 +39,7 @@ Hourly and daily usage aggregates (`usage_rollup_hourly`, `usage_rollup_daily`, 
 
 ## Logged payloads and legal hold
 
-Logged request/response payloads (`call_payloads`, written only when a tenant turns [payload logging](/guides/payload-logging) on) have their own, shorter retention: the tenant's `payload_logging.retention_days`, else `PS_PAYLOAD_RETENTION_DAYS_DEFAULT` (default `30`). The purge deletes payloads received before that cutoff (`payloads_deleted`), and a payload past it is no longer readable even before the purge runs. Tenant erasure deletes them; erasure by end user deletes the user's payloads.
+Logged request/response payloads (`call_payloads`, written only when a tenant turns [payload logging](/guides/payload-logging) on) have their own, shorter retention: the tenant's `payload_logging.retention_days`, else `PS_PAYLOAD_RETENTION_DAYS_DEFAULT` (default `30`). The purge deletes payloads received before that cutoff (`payloads_deleted`), and a payload past it is no longer readable even before the purge runs. Tenant erasure deletes them, the tenant's payload data keys, and, with [object storage](/guides/payload-logging#object-storage-s3-gcs-azure-blob), every object under the tenant's prefix; erasure by end user deletes the user's payloads. A payload kept in S3, GCS or Azure Blob Storage has its object deleted before its row. If the store refuses, the row is kept so the next run retries: the purge finishes the other data and tenants, writes its audit record, then fails (the operator endpoint answers `503`); erasure answers `503` and can be repeated.
 
 Retention per data class:
 
@@ -103,7 +103,7 @@ A tenant erases what the collector holds about one of its end users with the ten
 | Method | Path | Body | Reaches |
 |--------|------|------|---------|
 | `POST` | `/api/v1/admin/users/erase` | `{"user_id": "<id as the gateway or SDK sent it>"}` | usage events, usage rollups, call feedback, MCP tool usage, gateway security events, agent trace spans, logged payloads |
-| `DELETE` | `/api/v1/admin/users/{user_id_hash}/data` | none | the same except MCP tool usage |
+| `DELETE` | `/api/v1/admin/users/{user_id_hash}/data` | none | the same |
 
 Send the raw id in the POST body, not in a URL, so it never lands in an access log. The collector hashes it with the tenant's salt; it never creates or rotates the salt for an erasure. Admin tokens that held every admin scope before `admin:privacy` existed are given it by migration `038`.
 
@@ -112,12 +112,12 @@ What changes, in the caller's tenant only:
 - **Usage events** of the user (matched by `user_id_hash`; an event with `user_id_raw` always has the hash too): `user_id_hash`, `user_id_raw`, `session_id`, `prompt_hash` (a SHA-256 of the prompt text) and the free-form cost `tags` are set to null. Model, tokens, cost, team, project and routing metadata stay, so spend reports do not change; the rows no longer say whose they were.
 - **Usage rollups** (hourly and daily, kept beyond raw retention) with the user's hash: `user_id_hash` and the cost `tags` are set to null, counted as `usage_rollups`. The totals stay.
 - **Call feedback** with `user_id` equal to the id as sent, or on one of the user's calls (the `call_id` of one of the user's usage events): `user_id` is set to null. The score stays.
-- **MCP tool usage** rows for the id: merged into the row for the same tool with no user, so the counts stay.
+- **MCP tool usage** rows for the id as sent, or for its salted hash (stored next to it at ingest): merged into the row for the same tool with no user, so the counts stay. Both forms reach them; rows written before the salted hash was stored (migration `068`) are given it from the tenant's salt first.
 - **Gateway security events** whose `user.hash` is the id as sent, or whose salted hash of it (stored at ingest, never returned) is the user's `user_id_hash`: both are set to null; the event stays. Both forms reach them.
 
 - **Agent trace spans** with the user's hash: `user_id_hash` and `session_id` are set to null; the span stays.
 
-MCP usage stores only the id as the gateway sent it, so only the POST form reaches it. Call feedback is reached by both forms through the user's call ids; feedback on a call with no usage event in the collector is reached only by the POST form, through its `user_id`.
+Call feedback is reached by both forms through the user's call ids; feedback on a call with no usage event in the collector is reached only by the POST form, through its `user_id`.
 
 Both routes share a per-tenant rate limit, `PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE` (default 30 requests/minute, `0` turns it off; per process unless `PS_COLLECTOR_REDIS_URL` is set). Past it they answer `429` with `Retry-After`, before anything is erased or audited; retry after that many seconds.
 

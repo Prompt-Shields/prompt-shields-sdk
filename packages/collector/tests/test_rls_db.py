@@ -56,6 +56,7 @@ from db.models import (
     OidcLoginState,
     PartnerAuditLog,
     PartnerCredential,
+    PayloadDataKey,
     Policy,
     PolicyVersion,
     Principal,
@@ -266,6 +267,12 @@ async def _seed(factory, tenant_id, name: str, partner_key: str) -> None:
                     occurred_at=datetime.now(UTC),
                 ),
                 CallPayload(tenant_id=tenant_id, call_id=f"seed-{name}", mode="metadata"),
+                PayloadDataKey(
+                    tenant_id=tenant_id,
+                    wrapped_dek="unused",
+                    kek_ref="local:k1",
+                    retired_at=datetime(2026, 1, 1, tzinfo=UTC),
+                ),
                 UsageRollupHourly(
                     tenant_id=tenant_id,
                     bucket_start=datetime(2026, 1, 1, 12, tzinfo=UTC),
