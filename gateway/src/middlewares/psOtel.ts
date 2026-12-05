@@ -51,6 +51,10 @@
  */
 
 import {
+  PSEUDONYMISED_KEY,
+  PseudonymisedMark,
+} from './psPseudonymise/contextKeys';
+import {
   apiSurfaceOf,
   extractPSHeaders,
   providerFromHeaders,
@@ -486,6 +490,8 @@ export interface SpanInput {
   attemptCount?: number;
   /** The request's trace context (psTraceContext.ts); else from headers. */
   trace?: { traceId: string; spanId: string; parentSpanId?: string };
+  /** Distinct PII values psPseudonymise replaced (#350); a count only. */
+  pseudonymisedEntities?: number;
 }
 
 /** Attempts made for the call, including any beyond the recorded ones. */
@@ -643,6 +649,8 @@ export function buildGenAISpan(input: SpanInput): BuiltSpan | undefined {
     'ps.stream.cancelled': input.stream?.cancelled || undefined,
     // #389: whether the token counts are the provider's or estimated.
     'ps.usage_source': input.stream?.usageSource,
+    // #350: values the gateway replaced with placeholders (a count only).
+    'ps.pseudonymised.entities': input.pseudonymisedEntities,
     // Retries and fallbacks (#390), as the telemetry event's fields.
     // Only set when the call was retried or fell back (attemptTotal > 1).
     'ps.attempt.count': retried(input) ? attemptTotal(input) : undefined,
@@ -1059,6 +1067,9 @@ export function psOtel(
         attemptEndMs: [...attemptEndTimesOf(c)],
         attemptCount: attemptCountOf(c),
         trace: traceContextOf(c),
+        pseudonymisedEntities: (
+          c.get(PSEUDONYMISED_KEY as any) as PseudonymisedMark | undefined
+        )?.entities,
       };
       const emit = (input: SpanInput) => {
         const built = buildGenAISpan(input);
