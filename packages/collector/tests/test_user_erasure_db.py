@@ -12,6 +12,7 @@ import hmac
 from collector import rls, usage_rollups
 from collector.app import app
 from collector.config import settings
+from collector.partner_rate_limit import FixedWindowRateLimiter, get_user_erasure_rate_limiter
 from db.models import (
     AIUsageEvent,
     AuditEvent,
@@ -173,18 +174,21 @@ async def test_erase_user_is_tenant_scoped_audited_and_idempotent(rls_db, monkey
         resp = await c.delete(f"/api/v1/admin/users/{hash_b}/data", headers=_head(KEY_B))
         assert resp.status_code == 200, resp.text
         assert resp.json()["rows_erased"] == {
-            "ai_usage_events": 3, "usage_rollups": 0, "gateway_security_events": 1, "trace_spans": 0, "call_payloads": 0,
+            "ai_usage_events": 3, "usage_rollups": 0, "call_feedback": 1,
+            "gateway_security_events": 1, "trace_spans": 0, "call_payloads": 0,
         }
-        # The hash route reaches the security event too (salted user.hash).
-        assert (await _state(plain, b))["security"] == [
-            ("deny-0123", None), ("deny-fedc", OTHER),
-        ]
+        # The hash route reaches the security event too (salted user.hash),
+        # and the feedback on the user's calls (by call id).
+        after_b = await _state(plain, b)
+        assert after_b["security"] == [("deny-0123", None), ("deny-fedc", OTHER)]
+        assert after_b["feedback"] == [("call-0123-0", None), ("call-fedc-0", OTHER)]
+        assert after_b["mcp"] == before_b["mcp"]  # the id as sent is not known
         # a's hash means nothing in b: zero rows, the same answer as for an
         # id b never saw.
         resp = await c.delete(f"/api/v1/admin/users/{other_hash}/data", headers=_head(KEY_B))
         assert resp.json()["rows_erased"] == {
-            "ai_usage_events": 0, "usage_rollups": 0, "gateway_security_events": 0,
-            "trace_spans": 0, "call_payloads": 0,
+            "ai_usage_events": 0, "usage_rollups": 0, "call_feedback": 0,
+            "gateway_security_events": 0, "trace_spans": 0, "call_payloads": 0,
         }
 
         resp = await c.delete("/api/v1/admin/users/NOT-A-HASH/data", headers=_head(KEY_B))
@@ -263,6 +267,61 @@ async def test_erase_without_a_salt_creates_none(rls_db):  # noqa: F811
             .where(AIUsageEvent.source == "gateway")
         )).all()
     assert sorted(map(tuple, rows), key=_none_first) == [(None, None), ("s-1", None)]
+
+
+async def test_erasure_is_rate_limited_per_tenant(rls_db, monkeypatch):  # noqa: F811
+    """Both erasure routes share one per-tenant bucket
+    (PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE); past it they answer 429 with
+    Retry-After before erasing or auditing anything, and another tenant
+    keeps its own budget. 0 turns the limit off."""
+    a = rls_db["a"]
+    monkeypatch.setattr(settings, "user_erasure_rate_limit_per_minute", 2)
+    fresh = FixedWindowRateLimiter(clock=lambda: 1_800_000_000.0)
+    app.dependency_overrides[get_user_erasure_rate_limiter] = lambda: fresh
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            resp = await c.post("/api/v1/admin/users/erase", headers=_head(KEY_A),
+                                json={"user_id": USER})
+            assert resp.status_code == 200, resp.text
+            assert resp.headers["X-RateLimit-Limit"] == "2"
+            assert resp.headers["X-RateLimit-Remaining"] == "1"
+            resp = await c.delete(f"/api/v1/admin/users/{'0' * 64}/data", headers=_head(KEY_A))
+            assert resp.status_code == 200, resp.text
+            for _ in range(2):  # both routes, same bucket
+                resp = await c.post("/api/v1/admin/users/erase", headers=_head(KEY_A),
+                                    json={"user_id": USER})
+                assert resp.status_code == 429, resp.text
+                assert int(resp.headers["Retry-After"]) >= 1
+                resp = await c.delete(f"/api/v1/admin/users/{'0' * 64}/data",
+                                      headers=_head(KEY_A))
+                assert resp.status_code == 429
+            # A bad hash is refused before it counts; an unauthorised caller
+            # never reaches the limiter.
+            resp = await c.delete("/api/v1/admin/users/NOT-A-HASH/data", headers=_head(KEY_A))
+            assert resp.status_code == 400
+            resp = await c.post("/api/v1/admin/users/erase", headers=_head("ps_live_nope"),
+                                json={"user_id": USER})
+            assert resp.status_code == 401
+            # The other tenant has its own bucket.
+            resp = await c.post("/api/v1/admin/users/erase", headers=_head(KEY_B),
+                                json={"user_id": USER})
+            assert resp.status_code == 200, resp.text
+
+            monkeypatch.setattr(settings, "user_erasure_rate_limit_per_minute", 0)
+            resp = await c.post("/api/v1/admin/users/erase", headers=_head(KEY_A),
+                                json={"user_id": USER})
+            assert resp.status_code == 200, resp.text
+            assert "X-RateLimit-Limit" not in resp.headers
+    finally:
+        app.dependency_overrides.pop(get_user_erasure_rate_limiter, None)
+
+    # Only the admitted requests were audited: two for a before the limit,
+    # one after it was turned off.
+    async with rls_db["admin"]() as s:
+        chain = (await s.execute(
+            select(AuditEvent.tenant_id).where(AuditEvent.action == "user.erase")
+        )).scalars().all()
+    assert sorted(map(str, chain)).count(str(a)) == 3
 
 
 async def test_audit_api_pages_and_filters(rls_db):  # noqa: F811

@@ -3369,8 +3369,9 @@ components:
           description: |
             Rows changed per table (`ai_usage_events`; `usage_rollups`, the
             hourly and daily rollup rows, when the user's hash is known;
-            `gateway_security_events`; `trace_spans`; for a `user_id` also
-            `call_feedback` and `mcp_tool_usage`); zeros on a repeat
+            `call_feedback`; `gateway_security_events`; `trace_spans`;
+            `call_payloads`; for a `user_id` also `mcp_tool_usage`); zeros
+            on a repeat
         audit_event_id:
           type: string
           format: uuid
@@ -11147,12 +11148,18 @@ paths:
         tenant's salt. On the user's usage events `user_id_hash`,
         `user_id_raw`, `session_id`, `prompt_hash` and the cost `tags` are
         set to null (usage, cost, team, project and routing metadata are
-        kept); call feedback with this
-        `user_id` loses it; MCP tool usage rows for it are merged into the
-        no-user row of the same tool. Synchronous and idempotent: a repeat
+        kept); call feedback with this `user_id`, or on one of the user's
+        calls, loses its `user_id`; MCP tool usage rows for it are merged
+        into the no-user row of the same tool; the user's logged payloads
+        are deleted; gateway security events and agent trace spans lose
+        the user's identifiers. Synchronous and idempotent: a repeat
         reports zero rows. Every call writes a `user.erase` row to the
         tenant's audit trail (target: the user's salted hash) and to the
         retention audit log. Rows are only counted in the caller's tenant.
+        Both erasure routes share a per-tenant rate limit
+        (`PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE`, default 30
+        requests/minute); past it they answer `429` before erasing or
+        auditing anything.
       security:
         - TenantApiKey: []
         - AdminToken: []
@@ -11178,6 +11185,17 @@ paths:
           $ref: '#/components/responses/AdminForbidden'
         '422':
           description: Missing or invalid `user_id`
+        '429':
+          description: The tenant's erasure rate limit (`PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE`, both erasure routes together) is exhausted; nothing was erased or audited
+          headers:
+            Retry-After:
+              description: Seconds until the limit resets
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/v1/admin/users/{user_id_hash}/data:
     delete:
@@ -11187,9 +11205,11 @@ paths:
       description: |
         As `POST /api/v1/admin/users/erase`, by the stored
         `user_id_hash` (64 hex characters, the `user_id_hash` returned by
-        that call or the target of a `user.erase` audit row). Reaches the
-        usage events only: call feedback and MCP usage store the id as sent,
-        which the hash cannot be turned back into.
+        that call or the target of a `user.erase` audit row). Reaches
+        everything the POST form does except MCP tool usage, which stores
+        only the id as sent (the hash cannot be turned back into it); call
+        feedback is reached through the call ids of the user's usage
+        events.
       security:
         - TenantApiKey: []
         - AdminToken: []
@@ -11214,6 +11234,17 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/AdminForbidden'
+        '429':
+          description: The tenant's erasure rate limit (`PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE`, both erasure routes together) is exhausted; nothing was erased or audited
+          headers:
+            Retry-After:
+              description: Seconds until the limit resets
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/v1/admin/payload-logging:
     get:

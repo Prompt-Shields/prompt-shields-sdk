@@ -21,7 +21,8 @@ limit)``):
   request.
 
 Each limiter has a namespace (``partner``, ``ingest``, ``kong``, ``mcp``,
-``feedback``, ``security_events``, ``otel_traces``) so counters for different endpoints never share a bucket. Keys
+``feedback``, ``security_events``, ``otel_traces``, ``payloads``,
+``user_erasure``) so counters for different endpoints never share a bucket. Keys
 are hashed before they reach Redis, so no tenant id or user id is stored
 there in the clear. The minute window comes from the collector's clock;
 keep replica clocks in sync (NTP) as usual.
@@ -268,6 +269,7 @@ _FEEDBACK = _Lazy("feedback")
 _SECURITY_EVENTS = _Lazy("security_events")
 _OTEL_TRACES = _Lazy("otel_traces")
 _PAYLOADS = _Lazy("payloads")
+_USER_ERASURE = _Lazy("user_erasure")
 
 
 def get_rate_limiter() -> RateLimiter:
@@ -312,3 +314,9 @@ def get_otel_traces_rate_limiter() -> RateLimiter:
 # with the tenant's events limit (one payload per call).
 def get_payload_rate_limiter() -> RateLimiter:
     return _PAYLOADS()
+
+
+# Erasure by end user (#353): both admin routes share one per-tenant bucket
+# (PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE).
+def get_user_erasure_rate_limiter() -> RateLimiter:
+    return _USER_ERASURE()
