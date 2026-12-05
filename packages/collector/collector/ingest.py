@@ -129,6 +129,16 @@ class IngestEvent(BaseModel):
     team: str | None = None
     project: str | None = None
     tags: dict[str, str] | None = None
+    # Where the call ran (#388; the SDK's Claude on Vertex AI / Bedrock
+    # fields): the model maker, the Vertex project and the AWS account.
+    # Identifiers only (rollup and showback dimensions). Lenient like the
+    # route fields.
+    model_family: str | None = None
+    cloud_project: str | None = None
+    cloud_account: str | None = None
+    # How many values the gateway pseudonymised in the request (#350): a
+    # count, never the values. Lenient like the token counts.
+    pseudonymised_entities: int | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -210,6 +220,21 @@ class IngestEvent(BaseModel):
     @classmethod
     def _tags(cls, value: Any) -> dict[str, str] | None:
         return cost_attribution.parse_tags(value)
+
+    @field_validator("model_family", mode="before")
+    @classmethod
+    def _model_family(cls, value: Any) -> str | None:
+        value = _lenient_str(value, MAX_LABEL_LENGTH)
+        if value is None:
+            return None
+        value = value.lower()
+        return value if MODEL_FAMILY_RE.fullmatch(value) else None
+
+    @field_validator("cloud_project", "cloud_account", mode="before")
+    @classmethod
+    def _cloud_id(cls, value: Any) -> str | None:
+        value = _lenient_str(value, MAX_IDENTIFIER_LENGTH)
+        return value if value is not None and CLOUD_ID_RE.fullmatch(value) else None
 
     @field_validator("trace_id", mode="before")
     @classmethod
@@ -375,6 +400,7 @@ class IngestEvent(BaseModel):
         "tokens_cache_write_1h",
         "tokens_reasoning",
         "est_tokens_saved",
+        "pseudonymised_entities",
         mode="before",
     )
     @classmethod
@@ -413,6 +439,13 @@ MAX_USER_ID_LENGTH = 256
 USER_GROUP_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 HTTP_STATUS_MIN, HTTP_STATUS_MAX = 100, 599
 MAX_IDENTIFIER_LENGTH = 128
+# model_family (#388): a maker token such as "anthropic", "amazon" or
+# "meta" (the SDK takes it from a Bedrock model id). Stored lower-case.
+MODEL_FAMILY_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+# cloud_project / cloud_account (#388): a Vertex project id (also the legacy
+# "example.com:project" form), a 12-digit AWS account or an Azure
+# subscription GUID. Identifier characters only, so no free text is stored.
+CLOUD_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 # An attempt record's provider and model (#334): identifier characters only,
 # no spaces, so the attempts JSON cannot carry free text such as a message.
 ATTEMPT_PROVIDER_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
@@ -523,6 +556,10 @@ STORED_AS_SENT_IDENTITY_FIELDS = tuple(f for f in IDENTITY_TRACE_FIELDS if f != 
 # ingest, tags stored once validated.
 ATTRIBUTION_FIELDS = ("team", "project", "tags")
 
+# Cloud platform (#388) and pseudonymisation (#350) fields, stored as sent
+# once validated.
+PLATFORM_FIELDS = ("model_family", "cloud_project", "cloud_account", "pseudonymised_entities")
+
 # Other names emitters use for a field: the gateway sends its effective
 # sensitivity as route_sensitivity_level / route_sensitivity_source. The
 # canonical name wins when an event carries both.
@@ -574,6 +611,7 @@ LENIENT_FIELDS = (
     + LEARNER_FIELDS
     + IDENTITY_TRACE_FIELDS
     + ATTRIBUTION_FIELDS
+    + PLATFORM_FIELDS
 )
 
 
@@ -905,6 +943,7 @@ async def _store_events(db, tenant_id, events: list[IngestEvent]) -> int:
                 + BUDGET_CACHE_FIELDS
                 + LEARNER_FIELDS
                 + STORED_AS_SENT_IDENTITY_FIELDS
+                + PLATFORM_FIELDS
             },
             **(user_ids.columns(event.user_id) if user_ids else {}),
             team_id=attributed.team_id,

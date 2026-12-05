@@ -735,7 +735,8 @@ _SERIES_GROUP_BY = Query(
     max_length=80,
     description="Split each bucket by user (user id hash), team, project, use_case "
     "(the asset's use case), service (calling service), model, provider, API "
-    "surface, asset, or tag:<key> for a key in the tenant's settings.cost_tag_keys",
+    "surface, asset, model_family, cloud_project, cloud_account, or tag:<key> for a "
+    "key in the tenant's settings.cost_tag_keys",
 )
 _SERIES_GRANULARITY = Query(
     default="day", description="UTC hour, day or ISO week (Monday)"
@@ -862,8 +863,9 @@ async def get_cost_showback(
     group_by: str = Query(
         default="team",
         max_length=80,
-        description="team, project, user (user id hash), service (calling service) or "
-        "tag:<key> for a key in the tenant's settings.cost_tag_keys",
+        description="team, project, user (user id hash), service (calling service), "
+        "model_family, cloud_project, cloud_account or tag:<key> for a key in the "
+        "tenant's settings.cost_tag_keys",
     ),
     period: str | None = Query(
         default=None,

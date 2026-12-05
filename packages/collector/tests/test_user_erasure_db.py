@@ -177,20 +177,23 @@ async def test_erase_user_is_tenant_scoped_audited_and_idempotent(rls_db, monkey
         resp = await c.delete(f"/api/v1/admin/users/{hash_b}/data", headers=_head(KEY_B))
         assert resp.status_code == 200, resp.text
         assert resp.json()["rows_erased"] == {
-            "ai_usage_events": 3, "usage_rollups": 0, "call_feedback": 1,
+            "ai_usage_events": 3, "usage_rollups": 0, "call_feedback": 1, "mcp_tool_usage": 2,
             "gateway_security_events": 1, "trace_spans": 0, "call_payloads": 0,
         }
         # The hash route reaches the security event too (salted user.hash),
-        # and the feedback on the user's calls (by call id).
+        # the feedback on the user's calls (by call id) and MCP usage (by
+        # the salted hash stored next to the id as sent).
         after_b = await _state(plain, b)
         assert after_b["security"] == [("deny-0123", None), ("deny-fedc", OTHER)]
         assert after_b["feedback"] == [("call-0123-0", None), ("call-fedc-0", OTHER)]
-        assert after_b["mcp"] == before_b["mcp"]  # the id as sent is not known
+        assert after_b["mcp"] == [
+            ("create", "", 2), ("create", OTHER, 1), ("search", "", 1),
+        ]
         # a's hash means nothing in b: zero rows, the same answer as for an
         # id b never saw.
         resp = await c.delete(f"/api/v1/admin/users/{other_hash}/data", headers=_head(KEY_B))
         assert resp.json()["rows_erased"] == {
-            "ai_usage_events": 0, "usage_rollups": 0, "call_feedback": 0,
+            "ai_usage_events": 0, "usage_rollups": 0, "call_feedback": 0, "mcp_tool_usage": 0,
             "gateway_security_events": 0, "trace_spans": 0, "call_payloads": 0,
         }
 
@@ -270,6 +273,60 @@ async def test_erase_without_a_salt_creates_none(rls_db):  # noqa: F811
             .where(AIUsageEvent.source == "gateway")
         )).all()
     assert sorted(map(tuple, rows), key=_none_first) == [(None, None), ("s-1", None)]
+
+
+async def test_mcp_usage_keeps_the_salted_hash_and_older_rows_are_reached(rls_db):  # noqa: F811
+    """MCP usage stores the salted hash of the id as sent (each tenant its
+    own salt, under RLS), and an erasure by the stored hash also reaches
+    rows written before that hash was stored (filled from the salt first)."""
+    a, b = rls_db["a"], rls_db["b"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        for key in (KEY_A, KEY_B):
+            resp = await c.post("/ingest/mcp", headers=_head(key), json={"events": [
+                {"server_name": "jira", "tool_name": t, "user_id": u}
+                for t in ("create", "search") for u in (USER, OTHER)
+            ]})
+            assert resp.status_code == 200, resp.text
+
+        async def hashes(tenant) -> tuple[str, dict]:
+            async with rls_db["plain"]() as s:
+                await rls.set_tenant(s, tenant)
+                salt = (await s.execute(select(TenantSecret.user_id_salt))).scalar_one()
+                rows = (await s.execute(
+                    select(McpToolUsage.tool_name, McpToolUsage.user_hash,
+                           McpToolUsage.user_id_hash)
+                )).all()
+            return salt, {(r[0], r[1]): r[2] for r in rows}
+
+        salt_a, rows_a = await hashes(a)
+        salt_b, rows_b = await hashes(b)
+        hash_a = hmac.new(salt_a.encode(), USER.encode(), hashlib.sha256).hexdigest()
+        hash_b = hmac.new(salt_b.encode(), USER.encode(), hashlib.sha256).hexdigest()
+        assert rows_a[("create", USER)] == rows_a[("search", USER)] == hash_a
+        assert rows_b[("create", USER)] == hash_b != hash_a  # one salt per tenant
+
+        # Tenant a's rows from before migration 068: no salted hash yet.
+        async with rls_db["admin"]() as s:
+            await s.execute(
+                update(McpToolUsage)
+                .where(McpToolUsage.tenant_id == a)
+                .values(user_id_hash=None)
+            )
+            await s.commit()
+        # b's hash finds nothing in a.
+        resp = await c.delete(f"/api/v1/admin/users/{hash_b}/data", headers=_head(KEY_A))
+        assert resp.json()["rows_erased"]["mcp_tool_usage"] == 0
+        resp = await c.delete(f"/api/v1/admin/users/{hash_a}/data", headers=_head(KEY_A))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["rows_erased"]["mcp_tool_usage"] == 2
+
+    _, after_a = await hashes(a)
+    other_a = hmac.new(salt_a.encode(), OTHER.encode(), hashlib.sha256).hexdigest()
+    assert after_a == {
+        ("create", ""): None, ("search", ""): None,
+        ("create", OTHER): other_a, ("search", OTHER): other_a,  # filled, kept
+    }
+    assert (await hashes(b))[1] == rows_b  # the other tenant untouched
 
 
 async def test_erasure_is_rate_limited_per_tenant(rls_db, monkeypatch):  # noqa: F811

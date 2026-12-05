@@ -56,7 +56,7 @@ So a tag with an unbounded set of values (a request id) never multiplies the rol
 
 `GET /partner/v1/cost/showback?group_by=team&period=2026-11` (scope `usage:read`) returns one UTC month of cost and usage per group, from the daily rollups:
 
-- `group_by`: `team` (default), `project` (with each project's current team), `user` (the salted user id hash), `service`, or `tag:<key>`.
+- `group_by`: `team` (default), `project` (with each project's current team), `user` (the salted user id hash), `service`, `model_family`, `cloud_project` (Vertex AI project), `cloud_account` (AWS account), or `tag:<key>`.
 - `data`: one entry per group, most expensive first, with `key`, `name` (team or project), `cost_usd` (exact, 6 decimals), `cost_cents`, request and token counts.
 - `unallocated`: spend no group claims (no team, project, service, user or tag). It is reported, never dropped.
 - `total`: the tenant's total for the month.
@@ -65,7 +65,7 @@ So a tag with an unbounded set of values (a request id) never multiplies the rol
 
 ## Usage time series
 
-`GET /partner/v1/usage/series` accepts `group_by=team`, `project`, `service` and `tag:<key>` alongside the existing dimensions; points for teams and projects carry their `name`. `group_by=use_case` is the asset's use case (what `project` meant before projects existed).
+`GET /partner/v1/usage/series` accepts `group_by=team`, `project`, `service`, `model_family`, `cloud_project`, `cloud_account` and `tag:<key>` alongside the existing dimensions; points for teams and projects carry their `name`. `group_by=use_case` is the asset's use case (what `project` meant before projects existed).
 
 ## FOCUS export
 

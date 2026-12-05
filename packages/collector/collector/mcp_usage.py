@@ -28,7 +28,9 @@ and headers are never accepted or stored: an event has no field for them,
 and unknown fields are ignored. The caller is attributed by a pseudonym
 only: ``user_id`` must be a hex hash (the gateway's OIDC subject hash) and
 ``user_group`` an operator-chosen policy group name, so a raw subject or an
-email address is never stored. Every string comes from an MCP server or an
+email address is never stored. Next to the id as sent (``user_hash``), the
+row keeps its HMAC with the tenant's salt (``user_id_hash``, as on usage
+events, #353), so erasure by the stored hash reaches MCP usage too. Every string comes from an MCP server or an
 app, so it is treated as attacker-controlled data: control characters are
 removed, and a value that is too long is refused rather than cut (half a
 name is wrong data). A URL-shaped server identity is reduced to its host.
@@ -55,7 +57,7 @@ from sqlalchemy import and_, func, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from collector import tenant_keys, tenant_limits
+from collector import tenant_keys, tenant_limits, user_identity
 from collector.audit import record_read
 from collector.auth import resolve_tenant
 from collector.dedup import AssetKey, find_or_create_asset, lock_asset_keys
@@ -229,9 +231,12 @@ def parse_event(raw: Any) -> McpCall | None:
 # ──────────────────────────────────────────────────────────────────────
 
 
-def aggregate(tenant_id: UUID, calls: Iterable[McpCall], now: datetime) -> list[dict]:
+def aggregate(
+    tenant_id: UUID, calls: Iterable[McpCall], now: datetime, salt: str | None = None
+) -> list[dict]:
     """One upsert row per key, sorted so concurrent upserts lock rows in the
-    same order."""
+    same order. With the tenant's ``salt``, a row with a ``user_hash`` also
+    gets its salted ``user_id_hash`` (collector/user_identity.py)."""
     rows: dict[tuple, dict] = {}
     for c in calls:
         key = (
@@ -248,6 +253,11 @@ def aggregate(tenant_id: UUID, calls: Iterable[McpCall], now: datetime) -> list[
         if row is None:
             row = rows[key] = {
                 **dict(zip(_KEY, key, strict=True)),
+                "user_id_hash": (
+                    user_identity.hash_user_id(salt, c.user_hash)
+                    if salt and c.user_hash
+                    else None
+                ),
                 "transport": None,
                 "call_count": 0,
                 "error_count": 0,
@@ -381,7 +391,15 @@ async def record_calls(
     the number of aggregate rows upserted."""
     calls = list(calls)
     now = now or datetime.now(UTC)
-    rows = aggregate(tenant_id, calls, now)
+    # The salted hash of each user_hash (#353), so erasure by the stored
+    # hash reaches these rows. Only a batch with a user reads (and on first
+    # use creates) the tenant's salt.
+    salt = (
+        await user_identity.tenant_salt(db, tenant_id)
+        if any(c.user_hash for c in calls)
+        else None
+    )
+    rows = aggregate(tenant_id, calls, now, salt)
     await _record_daily(db, aggregate_daily(tenant_id, calls, now))
     if register:
         await register_assets(db, tenant_id, calls)
@@ -401,6 +419,8 @@ async def record_calls(
                 "latency_ms_total": table.c.latency_ms_total + ex.latency_ms_total,
                 "latency_count": table.c.latency_count + ex.latency_count,
                 "transport": func.coalesce(ex.transport, table.c.transport),
+                # Fills the hash of a row written before it was stored.
+                "user_id_hash": func.coalesce(ex.user_id_hash, table.c.user_id_hash),
                 "first_seen": literal_column(
                     "LEAST(mcp_tool_usage.first_seen, excluded.first_seen)"
                 ),

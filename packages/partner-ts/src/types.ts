@@ -883,6 +883,9 @@ export type UsageSeriesGroupBy = OpenString<
   | 'provider'
   | 'api_surface'
   | 'asset'
+  | 'model_family'
+  | 'cloud_project'
+  | 'cloud_account'
 >;
 export type UsageSeriesGranularity = OpenString<'hour' | 'day' | 'week'>;
 export type UsageSeriesExportFormat = OpenString<'csv' | 'jsonl'>;
@@ -961,7 +964,15 @@ export interface UsageSeries {
 // Cost showback (/partner/v1/cost/showback).
 
 /** `team`, `project`, `user`, `service`, or `tag:<key>` for a key in `settings.cost_tag_keys`. */
-export type ShowbackGroupBy = OpenString<'team' | 'project' | 'user' | 'service'>;
+export type ShowbackGroupBy = OpenString<
+  | 'team'
+  | 'project'
+  | 'user'
+  | 'service'
+  | 'model_family'
+  | 'cloud_project'
+  | 'cloud_account'
+>;
 
 export interface ShowbackParams {
   /** Default `team`. */
