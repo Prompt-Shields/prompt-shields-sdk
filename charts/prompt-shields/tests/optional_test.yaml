@@ -410,3 +410,77 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "gateway.budgets.onStoreError"
+
+  - it: keeps logged payloads in the database by default
+    template: templates/configmap.yaml
+    documentIndex: 1
+    asserts:
+      - notExists:
+          path: data.PS_PAYLOAD_STORAGE_BACKEND
+
+  - it: renders S3 payload storage
+    template: templates/configmap.yaml
+    documentIndex: 1
+    set:
+      collector.payloadStorage.backend: s3
+      collector.payloadStorage.bucket: ps-payloads
+      collector.payloadStorage.s3.region: eu-west-1
+    asserts:
+      - equal:
+          path: data.PS_PAYLOAD_STORAGE_BACKEND
+          value: s3
+      - equal:
+          path: data.PS_PAYLOAD_STORAGE_BUCKET
+          value: ps-payloads
+      - equal:
+          path: data.PS_PAYLOAD_STORAGE_PREFIX
+          value: payloads/
+      - equal:
+          path: data.PS_PAYLOAD_STORAGE_TIMEOUT_SECONDS
+          value: "10"
+      - equal:
+          path: data.PS_PAYLOAD_STORAGE_S3_REGION
+          value: eu-west-1
+      - notExists:
+          path: data.PS_PAYLOAD_STORAGE_S3_ENDPOINT_URL
+      - notExists:
+          path: data.PS_PAYLOAD_STORAGE_AZURE_ACCOUNT_URL
+
+  - it: renders Azure Blob payload storage
+    template: templates/configmap.yaml
+    documentIndex: 1
+    set:
+      collector.payloadStorage.backend: azure-blob
+      collector.payloadStorage.bucket: payloads
+      collector.payloadStorage.azure.accountUrl: https://psacct.blob.core.windows.net
+    asserts:
+      - equal:
+          path: data.PS_PAYLOAD_STORAGE_AZURE_ACCOUNT_URL
+          value: https://psacct.blob.core.windows.net
+      - notExists:
+          path: data.PS_PAYLOAD_STORAGE_S3_REGION
+
+  - it: refuses an unknown payload storage backend
+    template: templates/configmap.yaml
+    set:
+      collector.payloadStorage.backend: ftp
+    asserts:
+      - failedTemplate:
+          errorPattern: "collector.payloadStorage.backend must be"
+
+  - it: refuses object payload storage without a bucket
+    template: templates/configmap.yaml
+    set:
+      collector.payloadStorage.backend: gcs
+    asserts:
+      - failedTemplate:
+          errorPattern: "collector.payloadStorage.bucket"
+
+  - it: refuses Azure Blob payload storage without an account URL
+    template: templates/configmap.yaml
+    set:
+      collector.payloadStorage.backend: azure-blob
+      collector.payloadStorage.bucket: payloads
+    asserts:
+      - failedTemplate:
+          errorPattern: "collector.payloadStorage.azure.accountUrl"

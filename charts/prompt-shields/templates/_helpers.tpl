@@ -257,6 +257,18 @@ lifecycle:
 {{- fail "The provider usage pull is enabled in both the worker (providerUsagePullIntervalSeconds) and cronJobs.jobs.providerUsage; enable one" -}}
 {{- end -}}
 {{- end -}}
+{{- with .Values.collector.payloadStorage -}}
+{{- $backend := default "database" .backend -}}
+{{- if not (has $backend (list "database" "s3" "gcs" "azure-blob")) -}}
+{{- fail "collector.payloadStorage.backend must be database, s3, gcs or azure-blob" -}}
+{{- end -}}
+{{- if and (ne $backend "database") (not .bucket) -}}
+{{- fail "collector.payloadStorage.backend needs collector.payloadStorage.bucket (the bucket, or the Azure container)" -}}
+{{- end -}}
+{{- if and (eq $backend "azure-blob") (not .azure.accountUrl) -}}
+{{- fail "collector.payloadStorage.backend azure-blob needs collector.payloadStorage.azure.accountUrl" -}}
+{{- end -}}
+{{- end -}}
 {{- $oidc := .Values.gateway.oidc -}}
 {{- if and .Values.gateway.enabled $oidc.enabled -}}
 {{- if not $oidc.issuer -}}

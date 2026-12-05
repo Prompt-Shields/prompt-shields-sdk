@@ -117,6 +117,24 @@ class Settings(BaseSettings):
     # settings["payload_logging"]["retention_days"] says otherwise. Payload
     # logging itself is off until a tenant admin turns it on.
     payload_retention_days_default: int = 30
+    # Where logged payload content goes (collector/payload_storage.py):
+    # "database" (default; call_payloads.ciphertext), "s3", "gcs" or
+    # "azure-blob" (opt-in, optional extras of the same names, workload
+    # identity). PS_PAYLOAD_STORAGE_BUCKET is the bucket (S3, GCS) or the
+    # container (Azure); objects go under PS_PAYLOAD_STORAGE_PREFIX.
+    payload_storage_backend: str = "database"
+    payload_storage_bucket: str = ""
+    payload_storage_prefix: str = "payloads/"
+    payload_storage_timeout_seconds: float = 10.0
+    # S3: region, and an endpoint for an S3-compatible store (e.g. MinIO).
+    payload_storage_s3_region: str = ""
+    payload_storage_s3_endpoint_url: str = ""
+    # Azure Blob Storage: https://<account>.blob.core.windows.net
+    payload_storage_azure_account_url: str = ""
+    # Seconds an unwrapped payload data key (collector/payload_keys.py) is
+    # kept in memory, so the KEK provider is not called on every payload.
+    # 0 unwraps on every use.
+    payload_data_key_cache_seconds: int = 300
     # Operator token for /api/v1/operator/*. Empty disables those endpoints.
     admin_token: str = ""
     # Tenant admin routes (/api/v1/admin/*): refuse tenant ingest keys and

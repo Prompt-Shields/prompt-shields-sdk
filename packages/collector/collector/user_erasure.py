@@ -44,7 +44,9 @@ What is erased, in the caller's tenant only:
 
 * ``call_payloads`` (logged request/response payloads, #352) of the user:
   deleted, found by the stored hash and by the call ids of the user's
-  usage events (looked up before those events lose the user's hash).
+  usage events (looked up before those events lose the user's hash). A
+  payload kept in object storage has its object deleted first; if the
+  store refuses, the request fails (503) and can be repeated.
 
 The MCP table stores the id as the gateway sent it (a hex hash), not the
 collector's salted hash, and has no call id, so only the POST form, which
@@ -97,7 +99,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from collector import audit_trail, usage_rollups, user_identity
+from collector import audit_trail, payload_storage, usage_rollups, user_identity
 from collector.admin_auth import AdminPrincipal, admin_actor, require_admin
 from collector.config import settings
 from collector.ingest import _enforce_rate_limit
@@ -315,8 +317,9 @@ async def erase_user(
     cp_match = [cp.call_id.in_(user_calls)]
     if user_id_hash is not None:
         cp_match.append(cp.user_id_hash == user_id_hash)
-    rows[cp.__tablename__] = await _delete_in_batches(
-        db, cp, [cp.tenant_id == tenant_id, or_(*cp_match)], size
+    # Objects in object storage (collector.payload_storage) before rows.
+    rows[cp.__tablename__] = await payload_storage.delete_rows(
+        db, [cp.tenant_id == tenant_id, or_(*cp_match)], size
     )
     # Call feedback, also before the events lose the user's hash: by the id
     # as sent and by the call ids of the user's events, so the hash form
@@ -438,6 +441,24 @@ def _problem(status: int, title: str, detail: str) -> HTTPException:
     )
 
 
+async def _erase_or_503(request: Request, principal: AdminPrincipal, **who: str) -> dict:
+    try:
+        result = await erase_user(
+            request.state.db, principal.tenant_id, actor=admin_actor(request, principal), **who
+        )
+    except (
+        payload_storage.PayloadStorageError,
+        payload_storage.PayloadStorageNotConfigured,
+    ) as exc:
+        logger.error("user erasure stopped tenant=%s: %s", principal.tenant_id, exc)
+        raise _problem(
+            503,
+            "Service Unavailable",
+            "Logged payload objects could not be deleted, so the erasure stopped; try again",
+        ) from None
+    return result.as_dict()
+
+
 class EraseUserBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -459,13 +480,9 @@ async def erase_by_user_id(
     if "\x00" in body.user_id:
         raise _problem(400, "Bad Request", "user_id must not contain NUL")
     await _rate_limit(limiter, principal, response)
-    result = await erase_user(
-        request.state.db,
-        principal.tenant_id,
-        user_id=body.user_id,
-        actor=admin_actor(request, principal),
+    return await _erase_or_503(
+        request, principal, user_id=body.user_id
     )
-    return result.as_dict()
 
 
 @router.delete("/{user_id_hash}/data", summary="Erase an end user's data by the stored user id hash")
@@ -479,11 +496,7 @@ async def erase_by_user_id_hash(
     if not USER_ID_HASH_RE.fullmatch(user_id_hash):
         raise _problem(400, "Bad Request", "user_id_hash must be 64 lowercase hex characters")
     await _rate_limit(limiter, principal, response)
-    result = await erase_user(
-        request.state.db,
-        principal.tenant_id,
-        user_id_hash=user_id_hash,
-        actor=admin_actor(request, principal),
+    return await _erase_or_503(
+        request, principal, user_id_hash=user_id_hash
     )
-    return result.as_dict()
 
