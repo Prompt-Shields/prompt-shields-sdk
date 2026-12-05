@@ -38,7 +38,11 @@ from prompt_shields.feedback import (
     send_feedback,
 )
 from prompt_shields.instrumentation import suppress_instrumentation
-from prompt_shields.outcome_signals import attach_outcome_signals, record_failure
+from prompt_shields.outcome_signals import (
+    attach_outcome_signals,
+    finish_reasons,
+    record_failure,
+)
 from prompt_shields.pii import scan_messages
 from prompt_shields.pricing import (
     add_usage_detail_fields,
@@ -424,6 +428,7 @@ class _CompletionsNamespace:
         max_tokens: int | None = None,
         _event_hook: Callable[[dict], None] | None = None,
         _stream_lazy_start: bool = False,
+        _span: tracing.ChatSpan | None = None,
         **kwargs,
     ):
         """`create`, plus `_event_hook(event)` called on the telemetry event
@@ -453,6 +458,7 @@ class _CompletionsNamespace:
                 model=model, messages=messages, ps_metadata=ps_metadata,
                 max_tokens=max_tokens, call_id=call_id, pseudo=pseudo,
                 _event_hook=_event_hook, _stream_lazy_start=_stream_lazy_start,
+                _span=_span,
                 **kwargs,
             )
         except BaseException:
@@ -471,6 +477,7 @@ class _CompletionsNamespace:
         pseudo: ClientCall | None,
         _event_hook: Callable[[dict], None] | None,
         _stream_lazy_start: bool = False,
+        _span: tracing.ChatSpan | None = None,
         **kwargs,
     ):
         streaming = kwargs.get("stream") is True
@@ -514,7 +521,8 @@ class _CompletionsNamespace:
 
         # OpenTelemetry chat span (#385): current while the provider call
         # runs; its traceparent goes to a gateway.
-        span = tracing.start_chat_span(
+        # ShieldsRouter (#390) passes its call span's view for this attempt.
+        span = _span if _span is not None else tracing.start_chat_span(
             self._parent._vendor, model,
             session_id=(ps_metadata or {}).get("session_id"),
         )
@@ -566,7 +574,10 @@ class _CompletionsNamespace:
         # attributes on that span instead of exporting a second one. No I/O.
         otlp.export_event(event, messages, sdk_span=span)
         if span is not None:
-            span.finish(event)
+            span.finish({**event, "finish_reasons": finish_reasons(response)},
+                        messages=messages,
+                        outputs=tracing.response_texts(response)
+                        if tracing.capture_content() else None)
         attach_outcome_signals(event, model=model, messages=messages,
                                response=response, request=kwargs)
         self._send(event, messages)
@@ -623,7 +634,8 @@ class _CompletionsNamespace:
             # attributes on that span instead of exporting a second one. No I/O.
             otlp.export_event(event, messages, sdk_span=span)
             if span is not None:
-                span.finish({**event, "finish_reasons": adapter_fields.get("finish_reasons")})
+                span.finish({**event, "finish_reasons": adapter_fields.get("finish_reasons")},
+                            messages=messages)
             attach_outcome_signals(
                 event, model=model, messages=messages,
                 reasons=adapter_fields.get("finish_reasons") or [])

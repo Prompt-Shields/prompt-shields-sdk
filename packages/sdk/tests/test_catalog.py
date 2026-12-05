@@ -243,6 +243,40 @@ def test_seeded_providers_and_sovereign_supply():
     assert {"berget", "mistral", "regolo", "ionos", "stackit", "scaleway", "ovhcloud"} <= eu_models
 
 
+#: Gateway providers added from the enterprise changelog (#74).
+ISSUE_74_PROVIDERS = (
+    "bedrock-mantle",
+    "claude-platform-aws",
+    "meta",
+    "meta-model-api",
+    "minimax",
+    "byteplus",
+    "lightning-ai",
+    "scx-ai",
+    "fal-ai",
+)
+SOVEREIGNTY_FIELDS = (
+    "jurisdiction",
+    "hosting_countries",
+    "provider_hq_country",
+    "us_cloud_act_exposure",
+    "zdr",
+    "certifications",
+)
+
+
+@pytest.mark.parametrize("pid", ISSUE_74_PROVIDERS)
+def test_issue_74_providers_carry_sovereignty_fields(pid):
+    entry = catalog.load_catalog()["providers"][pid]
+    # Every field is present; null means "not verified" (non-compliant).
+    assert set(SOVEREIGNTY_FIELDS) <= set(entry), pid
+    assert entry["provider_hq_country"], pid
+    assert isinstance(entry["certifications"], list), pid
+    gateway_dir = Path(__file__).resolve().parents[3] / "gateway" / "src" / "providers" / pid
+    if gateway_dir.parent.is_dir():
+        assert gateway_dir.is_dir(), f"{pid} has no gateway provider"
+
+
 @pytest.mark.parametrize(
     "provider, model",
     [
@@ -346,6 +380,9 @@ def test_check_mode_fails_on_drift_and_regenerates(tmp_path, monkeypatch, capsys
     collector_prices = tmp_path / "list_prices.json"
     collector_prices.write_text(build_catalog.COLLECTOR_PRICES.read_text())
     monkeypatch.setattr(build_catalog, "COLLECTOR_PRICES", collector_prices)
+    gateway_models = tmp_path / "modelCatalog.json"
+    gateway_models.write_text(build_catalog.GATEWAY_MODELS.read_text())
+    monkeypatch.setattr(build_catalog, "GATEWAY_MODELS", gateway_models)
 
     assert build_catalog.main(["--check"]) == 1
     assert "defaultPolicy.json is out of date" in capsys.readouterr().err
@@ -354,6 +391,23 @@ def test_check_mode_fails_on_drift_and_regenerates(tmp_path, monkeypatch, capsys
     assert build_catalog.main([]) == 0
     assert build_catalog.main(["--check"]) == 0
     assert json.loads(gateway.read_text())["defaultGroup"] == "balanced"
+
+
+def test_gateway_model_catalog_lists_every_catalog_model():
+    """gateway modelCatalog.json (served by GET /v1/models without a
+    provider) has one entry per catalog model, in catalog order, with its
+    provider, mode and deprecation date."""
+    served = json.loads(build_catalog.GATEWAY_MODELS.read_text())
+    assert served["catalogVersion"] == catalog.catalog_version()
+    source = json.loads(build_catalog.SOURCE.read_text())
+    expected = [key.partition("/") for key in source["models"]]
+    assert [(m["provider"], m["id"]) for m in served["models"]] == [
+        (pid, model) for pid, _, model in expected
+    ]
+    for m, entry in zip(served["models"], source["models"].values()):
+        assert m["mode"] == entry["mode"]
+        assert m.get("deprecationDate") == entry.get("deprecation_date")
+        assert not any("cost" in k for k in m)
 
 
 def test_gateway_pricing_tables_match_sdk_pricing():

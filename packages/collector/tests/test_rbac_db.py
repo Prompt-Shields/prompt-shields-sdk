@@ -214,11 +214,12 @@ def test_migration_revision_chain():
     # Full-admin tokens stay full admin (like 038 did for admin:privacy).
     assert m.NEW_SCOPE == "admin:members"
     # admin:policies (043, #340), admin:inference-credentials (044, #342)
-    # and admin:virtual-keys (059, #343) came later.
+    # admin:virtual-keys (059, #343) and admin:costs (063, #348) came later.
     assert set(m.PREVIOUS_SCOPES) | {m.NEW_SCOPE} == set(ADMIN_SCOPES) - {
         "admin:policies",
         "admin:inference-credentials",
         "admin:virtual-keys",
+        "admin:costs",
     }
 
 

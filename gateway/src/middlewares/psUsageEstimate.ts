@@ -8,12 +8,14 @@
  * vectors in `schemas/stream-usage/vectors/`. It approximates a byte-pair
  * tokenizer without its vocabulary: the text is split the way a GPT-style
  * pre-tokenizer would split it and each piece is costed with per-family
- * parameters fitted to OpenAI's `o200k_base` and `cl100k_base`. All
+ * parameters: fitted to OpenAI's `o200k_base` and `cl100k_base`, to
+ * Anthropic's published tokenizer (`claude`) and to the Gemma 3 tokenizer,
+ * which Google states Gemini 2.0 shares (`gemini`). All
  * arithmetic is in integer hundredths of a token, so both implementations
  * return the same number for the same text.
  */
 
-export type TokenFamily = 'o200k' | 'cl100k';
+export type TokenFamily = 'o200k' | 'cl100k' | 'claude' | 'gemini';
 
 interface FamilyParams {
   wordFree: number;
@@ -27,6 +29,12 @@ interface FamilyParams {
   punctRun: number;
   digitRun: number;
   glued: number;
+  /** Extra for a line break followed by indentation. */
+  nlSplit: number;
+  /** Extra for an ASCII word part of 4+ letters ending in a, i or o. */
+  vowelEnd: number;
+  /** 1 if a space joins the digits after it. */
+  digitSpace: number;
 }
 
 /** Per-family costs, in hundredths of a token (see the README). */
@@ -43,6 +51,9 @@ export const FAMILY_PARAMS: Record<TokenFamily, FamilyParams> = {
     punctRun: 3,
     digitRun: 3,
     glued: 50,
+    nlSplit: 0,
+    vowelEnd: 0,
+    digitSpace: 0,
   },
   cl100k: {
     wordFree: 8,
@@ -56,6 +67,41 @@ export const FAMILY_PARAMS: Record<TokenFamily, FamilyParams> = {
     punctRun: 3,
     digitRun: 3,
     glued: 50,
+    nlSplit: 0,
+    vowelEnd: 0,
+    digitSpace: 0,
+  },
+  claude: {
+    wordFree: 9,
+    wordStep: 3,
+    latin: 64,
+    alpha: 51,
+    cjk: 95,
+    hangul: 135,
+    cjkPunct: 75,
+    symbol: 200,
+    punctRun: 3,
+    digitRun: 3,
+    glued: 100,
+    nlSplit: 0,
+    vowelEnd: 150,
+    digitSpace: 1,
+  },
+  gemini: {
+    wordFree: 10,
+    wordStep: 2,
+    latin: 21,
+    alpha: 18,
+    cjk: 50,
+    hangul: 65,
+    cjkPunct: 75,
+    symbol: 75,
+    punctRun: 3,
+    digitRun: 1,
+    glued: 100,
+    nlSplit: 100,
+    vowelEnd: 50,
+    digitSpace: 0,
   },
 };
 
@@ -78,14 +124,26 @@ const O200K_PREFIXES = [
   'gpt-oss',
 ];
 
-/** The estimate family for a model. */
+const GEMINI_VENDORS = ['google', 'vertex-ai', 'gemini'];
+
+/**
+ * The estimate family for a model: by model name (Bedrock's
+ * `anthropic.claude-…` and Vertex's `claude-…@date` included), then by
+ * vendor (gateway provider id): Claude on Vertex AI is `claude`, other
+ * Vertex AI and Google models `gemini`.
+ */
 export function tokenFamily(model?: string, vendor?: string): TokenFamily {
   let m = (model || '').toLowerCase();
   if (m.includes('/')) m = m.slice(m.lastIndexOf('/') + 1);
-  if (O200K_PREFIXES.some((p) => m.startsWith(p))) return 'o200k';
   const v = (vendor || '').toLowerCase();
-  if (m.startsWith('gemini') || v === 'google' || v === 'vertex-ai')
-    return 'o200k';
+  if (O200K_PREFIXES.some((p) => m.startsWith(p))) return 'o200k';
+  if (m.includes('claude') || v === 'anthropic') return 'claude';
+  if (
+    m.startsWith('gemini') ||
+    m.startsWith('gemma') ||
+    GEMINI_VENDORS.includes(v)
+  )
+    return 'gemini';
   return 'cl100k';
 }
 
@@ -172,6 +230,8 @@ const NL = 10;
 const CR = 13;
 const SPACE = 32;
 const TAB = 9;
+// a, i, o
+const VOWEL_END = new Set([97, 105, 111]);
 
 /** Estimated tokens of `text`, in hundredths of a token. */
 export function textHundredths(
@@ -198,11 +258,14 @@ export function textHundredths(
           }
         }
         parts.push(n - start);
+        let end = 0;
         for (const k of parts) {
+          end += k;
           total +=
             k <= p.wordFree
               ? 100
               : 100 + 100 * ceilDiv(k - p.wordFree, p.wordStep);
+          if (k >= 4 && VOWEL_END.has(cps[end - 1])) total += p.vowelEnd;
         }
       } else if (kinds.has('alp')) {
         total += Math.max(100, n * p.alpha);
@@ -227,7 +290,9 @@ export function textHundredths(
       let r = cps;
       const lastCp = r[r.length - 1];
       if (
-        (next !== undefined && next !== 'dig' && lastCp === SPACE) ||
+        (next !== undefined &&
+          (next !== 'dig' || p.digitSpace) &&
+          lastCp === SPACE) ||
         (next === 'word' && lastCp === TAB)
       ) {
         r = r.slice(0, -1); // the last space joins the next piece
@@ -247,6 +312,9 @@ export function textHundredths(
         }
       }
       total += 100;
+      const end = r[r.length - 1];
+      if (end !== NL && end !== CR && (r.includes(NL) || r.includes(CR)))
+        total += p.nlSplit; // a line break, then indentation
     }
   }
   return total;
@@ -281,7 +349,7 @@ function safeCut(buf: string): number {
   return -1;
 }
 
-const FAMILIES: TokenFamily[] = ['o200k', 'cl100k'];
+const FAMILIES: TokenFamily[] = ['o200k', 'cl100k', 'claude', 'gemini'];
 
 /**
  * Estimates the tokens of text that arrives in pieces (stream deltas),
@@ -290,7 +358,12 @@ const FAMILIES: TokenFamily[] = ['o200k', 'cl100k'];
  * past 64K characters with no space in it.
  */
 export class TokenCounter {
-  private done: Record<TokenFamily, number> = { o200k: 0, cl100k: 0 };
+  private done: Record<TokenFamily, number> = {
+    o200k: 0,
+    cl100k: 0,
+    claude: 0,
+    gemini: 0,
+  };
   private buf = '';
 
   feed(text: unknown): void {
@@ -308,6 +381,7 @@ export class TokenCounter {
   }
 
   tokens(family: TokenFamily): number {
+    if (!(family in this.done)) family = 'cl100k';
     return round(this.done[family] + textHundredths(this.buf, family));
   }
 }

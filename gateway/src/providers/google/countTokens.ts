@@ -31,7 +31,12 @@ function geminiBody(
   params: Params,
   providerOptions?: Options
 ): GeminiBody {
-  const chatParams = transformMessagesToChatCompletions(params);
+  // tool_choice does not change the count, and one naming a server tool
+  // (dropped by the adapter) would be refused.
+  const chatParams = transformMessagesToChatCompletions({
+    ...params,
+    tool_choice: undefined,
+  });
   const body = transformUsingProviderConfig(
     chatConfig,
     chatParams,

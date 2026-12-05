@@ -253,6 +253,7 @@ describe('withCost', () => {
   test('list price without a central prices section', () => {
     const out = withCost({ ...event });
     expect(out.cost_source).toBe('pricing_table');
+    expect(out.list_cost).toBeUndefined();
   });
 
   test('negotiated price from the central policy', () => {
@@ -267,6 +268,13 @@ describe('withCost', () => {
     const out = withCost({ ...event }, 'gpt-4o-2024-08-06');
     expect(out.cost).toBe(0.01);
     expect(out.cost_source).toBe('negotiated');
+    // The list price it replaced, for FOCUS ListCost (#348).
+    const list = costFields('openai', 'gpt-4o', 'gpt-4o-2024-08-06', {
+      tokens_in: 1000,
+      tokens_out: 1000,
+    });
+    expect(list.cost).toBeGreaterThan(0.01);
+    expect(out.list_cost).toBe(list.cost);
   });
 });
 

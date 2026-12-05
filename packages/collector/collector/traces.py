@@ -36,7 +36,10 @@ Storing
     ``deployment.environment(.name)`` and an allowlist of GenAI attributes:
     ``gen_ai.operation.name``, ``gen_ai.provider.name`` (or
     ``gen_ai.system``), ``gen_ai.request.model``, ``gen_ai.response.model``,
-    ``gen_ai.tool.name``, input and output token counts,
+    ``gen_ai.tool.name``, ``ps.served.provider`` / ``ps.served.model``
+    (the provider and model that answered, #390; ``provider`` stays the
+    request's), the ``ps.attempt.provider`` / ``ps.attempt.model`` of an
+    attempt span as its provider and request model, input and output token counts,
     ``gen_ai.conversation.id`` (as ``session_id``) and the user id
     (``ps.user.hash``, ``user.id`` or ``enduser.id``) hashed with the
     tenant's salt as ``user_id_hash`` (collector.user_identity; the id as
@@ -200,6 +203,7 @@ def map_trace_span(
         or _label(attrs.get("gen_ai.system"))
         or _label(attrs.get("ps.attempt.provider"))
     )
+    served = _label(attrs.get("ps.served.provider"))
     user_id = next(
         (v for v in (_str(attrs.get(k)) for k in USER_ID_ATTRIBUTES) if v is not None),
         None,
@@ -225,6 +229,10 @@ def map_trace_span(
         "request_model": _label(attrs.get("gen_ai.request.model"))
         or _label(attrs.get("ps.attempt.model")),
         "response_model": _label(attrs.get("gen_ai.response.model")),
+        # The provider and model that answered (#390), when the span names
+        # them: they differ from provider (the request's) after a fallback.
+        "served_provider": served.lower() if served else None,
+        "served_model": _label(attrs.get("ps.served.model")),
         "tool_name": _label(attrs.get("gen_ai.tool.name")),
         "tokens_in": tokens_in,
         "tokens_out": tokens_out,
@@ -390,6 +398,8 @@ SPAN_FIELDS = (
     "provider",
     "request_model",
     "response_model",
+    "served_provider",
+    "served_model",
     "tool_name",
     "tokens_in",
     "tokens_out",

@@ -12,11 +12,11 @@ release:
 set:
   secrets.collector.existingSecret: ps-collector
 tests:
-  - it: renders the purge and spend anomaly CronJobs by default
+  - it: renders the purge, spend anomaly and credential expiry CronJobs by default
     template: templates/cronjobs.yaml
     asserts:
       - hasDocuments:
-          count: 3
+          count: 4
       - equal:
           path: metadata.name
           value: ps-prompt-shields-audit-purge
@@ -27,20 +27,32 @@ tests:
         documentIndex: 0
       - equal:
           path: metadata.name
-          value: ps-prompt-shields-retention-purge
+          value: ps-prompt-shields-credential-expiry
+        documentIndex: 1
+      - equal:
+          path: spec.schedule
+          value: "17 4 * * *"
+        documentIndex: 1
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].command
+          value: ["python", "-m", "collector.credential_vault", "expiry-check", "--all-tenants"]
         documentIndex: 1
       - equal:
           path: metadata.name
-          value: ps-prompt-shields-spend-anomaly
+          value: ps-prompt-shields-retention-purge
         documentIndex: 2
+      - equal:
+          path: metadata.name
+          value: ps-prompt-shields-spend-anomaly
+        documentIndex: 3
       - equal:
           path: spec.schedule
           value: "57 3 * * *"
-        documentIndex: 2
+        documentIndex: 3
       - equal:
           path: spec.jobTemplate.spec.template.spec.containers[0].command
           value: ["python", "-m", "collector.spend_anomalies", "--all-tenants"]
-        documentIndex: 2
+        documentIndex: 3
 
   - it: renders no CronJobs when the default ones are disabled
     template: templates/cronjobs.yaml
@@ -48,6 +60,7 @@ tests:
       cronJobs.jobs.auditPurge.enabled: false
       cronJobs.jobs.retentionPurge.enabled: false
       cronJobs.jobs.spendAnomaly.enabled: false
+      cronJobs.jobs.credentialExpiry.enabled: false
     asserts:
       - hasDocuments:
           count: 0
@@ -57,6 +70,7 @@ tests:
     set:
       cronJobs.jobs.auditPurge.enabled: false
       cronJobs.jobs.spendAnomaly.enabled: false
+      cronJobs.jobs.credentialExpiry.enabled: false
     asserts:
       - hasDocuments:
           count: 1
@@ -74,6 +88,27 @@ tests:
           content:
             secretRef:
               name: ps-collector
+
+  - it: runs the monthly cost reconciliation when enabled
+    template: templates/cronjobs.yaml
+    set:
+      cronJobs.jobs.auditPurge.enabled: false
+      cronJobs.jobs.retentionPurge.enabled: false
+      cronJobs.jobs.spendAnomaly.enabled: false
+      cronJobs.jobs.credentialExpiry.enabled: false
+      cronJobs.jobs.costReconciliation.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: ps-prompt-shields-cost-reconciliation
+      - equal:
+          path: spec.schedule
+          value: "47 5 3 * *"
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].command
+          value: ["python", "-m", "collector.cost_reconciliation", "--all-tenants"]
 
   - it: refuses webhook delivery in both the worker and a CronJob
     template: templates/worker-deployment.yaml
@@ -372,6 +407,52 @@ tests:
       - equal:
           path: data.PS_RATELIMIT_REDIS_URL
           value: redis://redis:6379/1
+
+  - it: renders no virtual key settings by default
+    template: templates/configmap.yaml
+    documentIndex: 0
+    asserts:
+      - notExists:
+          path: data.PS_VIRTUAL_KEYS_ENABLED
+
+  - it: renders virtual key settings
+    template: templates/configmap.yaml
+    documentIndex: 0
+    set:
+      gateway.virtualKeys.enabled: true
+      gateway.virtualKeys.cacheSeconds: 10
+      gateway.virtualKeys.redis.url: redis://redis:6379/2
+    asserts:
+      - equal:
+          path: data.PS_VIRTUAL_KEYS_ENABLED
+          value: "true"
+      - equal:
+          path: data.PS_VIRTUAL_KEYS_CACHE_SECONDS
+          value: "10"
+      - equal:
+          path: data.PS_VIRTUAL_KEYS_ALLOW_HTTP
+          value: "false"
+      - equal:
+          path: data.PS_VIRTUAL_KEYS_REDIS_URL
+          value: redis://redis:6379/2
+
+  - it: refuses a virtual key cache longer than 30 s
+    template: templates/configmap.yaml
+    set:
+      gateway.virtualKeys.enabled: true
+      gateway.virtualKeys.cacheSeconds: 60
+    asserts:
+      - failedTemplate:
+          errorPattern: "gateway.virtualKeys.cacheSeconds"
+
+  - it: refuses a virtual key Redis URL with credentials in plain values
+    template: templates/configmap.yaml
+    set:
+      gateway.virtualKeys.enabled: true
+      gateway.virtualKeys.redis.url: redis://:hunter2@redis:6379/2
+    asserts:
+      - failedTemplate:
+          errorPattern: "must not hold credentials"
 
   - it: refuses rate limits without rules
     template: templates/configmap.yaml

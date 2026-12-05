@@ -24,6 +24,25 @@ Events
                   baseline. Subscribe with `spend.anomaly`; the partner
                   needs `spend-alerts:read`. The event id is the alert id;
                   the payload is the alert (numbers only).
+  credential.expiring
+                  an inference credential (collector.credential_vault)
+                  expires within PS_CREDENTIAL_EXPIRY_NOTICE_DAYS (14 and
+                  3 days by default); one event per credential and notice
+                  day, from the scheduled `credential_vault expiry-check`.
+                  Subscribe with `credential.expiring`; the partner needs
+                  `credential-alerts:read`. The payload names the
+                  credential (id, provider, label, expires_at); never the
+                  key, its hint or fingerprint.
+  cost.reconciliation_gap
+                  the monthly cost reconciliation
+                  (collector.cost_reconciliation) flagged a gap between the
+                  usage the SDK and gateway reported and the provider's own
+                  usage report for one month, provider and model. Sent once
+                  each time a row becomes flagged (re-running a month whose
+                  row stays flagged sends nothing). Subscribe with
+                  `cost.reconciliation_gap`; the partner needs `usage:read`.
+                  The payload is the reconciliation row (numbers only); its
+                  `id` acknowledges it through the Partner or admin API.
   audit.*         one per row of the tenant's hash-chained admin audit
                   trail (collector.audit_trail), typed `audit.<action>`,
                   e.g. `audit.provider_credential.rotate`. Subscribe with
@@ -131,7 +150,21 @@ AUDIT_SCOPE = "audit:read"
 # a default: it needs its own scope.
 SPEND_ANOMALY = "spend.anomaly"
 SPEND_ALERTS_SCOPE = "spend-alerts:read"
-SUBSCRIBABLE_EVENT_TYPES: tuple[str, ...] = (*EVENT_TYPES, AUDIT_EVENTS, SPEND_ANOMALY)
+# Inference credentials nearing expiry (#342, collector.credential_vault).
+# Not a default either: it needs its own scope.
+CREDENTIAL_EXPIRING = "credential.expiring"
+CREDENTIAL_ALERTS_SCOPE = "credential-alerts:read"
+# Cost reconciliation gaps (#348, collector.cost_reconciliation). Not a
+# default either; the partner needs the scope that lists the rows.
+COST_RECONCILIATION_GAP = "cost.reconciliation_gap"
+COST_RECONCILIATION_SCOPE = "usage:read"
+SUBSCRIBABLE_EVENT_TYPES: tuple[str, ...] = (
+    *EVENT_TYPES,
+    AUDIT_EVENTS,
+    SPEND_ANOMALY,
+    CREDENTIAL_EXPIRING,
+    COST_RECONCILIATION_GAP,
+)
 EventType = Literal[
     "asset.created",
     "asset.changed",
@@ -139,6 +172,8 @@ EventType = Literal[
     "asset.attested",
     "audit.*",
     "spend.anomaly",
+    "credential.expiring",
+    "cost.reconciliation_gap",
 ]
 
 # Scope a partner must hold to receive each event type. Asset events carry
@@ -154,6 +189,8 @@ EVENT_SCOPES: dict[str, str] = {
     ASSET_RETIRED: "changes:read",
     ASSET_ATTESTED: "changes:read",
     SPEND_ANOMALY: SPEND_ALERTS_SCOPE,
+    CREDENTIAL_EXPIRING: CREDENTIAL_ALERTS_SCOPE,
+    COST_RECONCILIATION_GAP: COST_RECONCILIATION_SCOPE,
 }
 
 
@@ -800,19 +837,17 @@ async def enqueue_audit_event(
     return len(targets)
 
 
-async def enqueue_spend_anomaly_event(
+async def _enqueue_tenant_event(
     db: AsyncSession,
     tenant_id: UUID,
-    alert_id: UUID,
-    alert: dict,
+    event_type: str,
+    event_id: UUID,
+    data: dict,
     created_at: datetime,
 ) -> int:
-    """Queue one `spend.anomaly` event (collector.spend_anomalies) to every
-    eligible subscription of the tenant that names it. Does not commit.
-
-    The event id is the alert id, so a receiver can de-duplicate retries
-    and acknowledge the alert through the Partner API with it.
-    """
+    """Queue one event of ``event_type`` to every eligible subscription of
+    the tenant that names it, if its partner holds the event's scope
+    (EVENT_SCOPES). Does not commit."""
     subs = (
         await db.execute(
             select(
@@ -829,28 +864,28 @@ async def enqueue_spend_anomaly_event(
             )
         )
     ).all()
+    scope = EVENT_SCOPES[event_type]
     targets = [
         s.id
         for s in subs
-        if SPEND_ANOMALY in s.event_types
-        and SPEND_ALERTS_SCOPE in expand_scopes(s.scopes)
+        if event_type in s.event_types and scope in expand_scopes(s.scopes)
     ]
     if not targets:
         return 0
     payload = {
-        "id": str(alert_id),
-        "type": SPEND_ANOMALY,
+        "id": str(event_id),
+        "type": event_type,
         "created_at": created_at.isoformat(),
         "tenant_id": str(tenant_id),
-        "data": {"alert": alert},
+        "data": data,
     }
     for sub_id in targets:
         db.add(
             WebhookDelivery(
                 tenant_id=tenant_id,
                 subscription_id=sub_id,
-                event_id=alert_id,
-                event_type=SPEND_ANOMALY,
+                event_id=event_id,
+                event_type=event_type,
                 asset_id=None,
                 payload=payload,
                 next_attempt_at=created_at,
@@ -858,6 +893,64 @@ async def enqueue_spend_anomaly_event(
             )
         )
     return len(targets)
+
+
+async def enqueue_credential_expiring_event(
+    db: AsyncSession,
+    tenant_id: UUID,
+    event_id: UUID,
+    credential: dict,
+    created_at: datetime,
+) -> int:
+    """Queue one `credential.expiring` event (collector.credential_vault) to
+    every eligible subscription of the tenant that names it. Does not
+    commit. ``credential`` must hold no key material (the caller builds it
+    from metadata only).
+    """
+    return await _enqueue_tenant_event(
+        db, tenant_id, CREDENTIAL_EXPIRING, event_id, {"credential": credential}, created_at
+    )
+
+
+async def enqueue_spend_anomaly_event(
+    db: AsyncSession,
+    tenant_id: UUID,
+    alert_id: UUID,
+    alert: dict,
+    created_at: datetime,
+) -> int:
+    """Queue one `spend.anomaly` event (collector.spend_anomalies) to every
+    eligible subscription of the tenant that names it. Does not commit.
+
+    The event id is the alert id, so a receiver can de-duplicate retries
+    and acknowledge the alert through the Partner API with it.
+    """
+    return await _enqueue_tenant_event(
+        db, tenant_id, SPEND_ANOMALY, alert_id, {"alert": alert}, created_at
+    )
+
+
+async def enqueue_cost_reconciliation_gap_event(
+    db: AsyncSession,
+    tenant_id: UUID,
+    event_id: UUID,
+    reconciliation: dict,
+    created_at: datetime,
+) -> int:
+    """Queue one `cost.reconciliation_gap` event
+    (collector.cost_reconciliation) to every eligible subscription of the
+    tenant that names it. Does not commit. ``event_id`` is stable for one
+    flagging of one row (cost_reconciliation.gap_event_id), so retries and
+    re-runs de-duplicate; ``data.reconciliation.id`` is the row to
+    acknowledge."""
+    return await _enqueue_tenant_event(
+        db,
+        tenant_id,
+        COST_RECONCILIATION_GAP,
+        event_id,
+        {"reconciliation": reconciliation},
+        created_at,
+    )
 
 
 async def enqueue_lifecycle_events(

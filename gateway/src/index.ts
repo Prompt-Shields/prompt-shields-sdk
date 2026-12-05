@@ -26,6 +26,7 @@ import { psPseudonymise } from './middlewares/psPseudonymise';
 import { psFeedbackHandler } from './middlewares/psFeedback';
 import { otelConfig, psOtel } from './middlewares/psOtel';
 import { psTraceContext } from './middlewares/psTraceContext';
+import { psPayloadLogging } from './middlewares/psPayloadLogging';
 
 // Handlers
 import { proxyHandler } from './handlers/proxyHandler';
@@ -51,6 +52,7 @@ import { modelsHandler } from './handlers/modelsHandler';
 import {
   unifiedModelHandler,
   unifiedModelsHandler,
+  catalogModelsGate,
 } from './handlers/unifiedModelsHandler';
 import { realTimeHandler } from './handlers/realtimeHandler';
 import filesHandler from './handlers/filesHandler';
@@ -113,6 +115,12 @@ if (runtime === 'node') {
 // caller's inbound traceparent; `traceparent` on every response. Upstream
 // propagation only with PS_OTEL_PROPAGATE_UPSTREAM=true.
 app.use('*', psTraceContext());
+
+// Payload logging (#352): `x-ps-logging: full` on every response while the
+// tenant's full payload logging is on, and the stream text ps-telemetry
+// posts for logged calls. A no-op unless the central policy (pull) carries
+// a payload_logging setting.
+app.use('*', psPayloadLogging());
 
 /**
  * GET route for the root path.
@@ -480,9 +488,20 @@ app.post('/v1/proxy/*', proxyHandler);
 app.post('/v1/*', requestValidator, proxyHandler);
 
 // Provider-backed /v1/models, Anthropic-shaped for anthropic-version callers (#79).
-app.get('/v1/models', requestValidator, unifiedModelsHandler);
+// catalogModelsGate answers from the model catalog when no provider is named.
+app.get(
+  '/v1/models',
+  catalogModelsGate,
+  requestValidator,
+  unifiedModelsHandler
+);
 // One model, same shape rules. Ids can contain slashes.
-app.get('/v1/models/:id{.+}', requestValidator, unifiedModelHandler);
+app.get(
+  '/v1/models/:id{.+}',
+  catalogModelsGate,
+  requestValidator,
+  unifiedModelHandler
+);
 
 // Support the /v1 proxy endpoint after all defined endpoints so this does not interfere.
 app.get('/v1/:path{(?!realtime).*}', requestValidator, proxyHandler);

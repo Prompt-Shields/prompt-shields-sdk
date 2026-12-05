@@ -17,6 +17,7 @@ from prompt_shields.streaming import (
     upstream_accepts_stream_options,
 )
 from prompt_shields.usage_estimate import (
+    FAMILIES,
     TokenCounter,
     estimate_messages_tokens,
     estimate_text_tokens,
@@ -32,15 +33,20 @@ def test_shared_vectors(vector):
     assert estimate_text_tokens(vector["text"], vector["family"]) == vector["expected"]
 
 
-@pytest.mark.parametrize("family", ["o200k", "cl100k"])
+# Worst single-fixture error per family (README: "Accuracy").
+WORST_TEXT_ERROR = {"o200k": 0.15, "cl100k": 0.30, "claude": 0.25, "gemini": 0.15}
+
+
+@pytest.mark.parametrize("family", sorted(WORST_TEXT_ERROR))
 def test_within_ten_percent_of_the_reference_tokenizer(family):
     ref = [v for v in VECTORS if v["family"] == family and "reference" in v]
-    assert len(ref) >= 20
+    assert len(ref) >= 26
     est = sum(v["expected"] for v in ref)
     real = sum(v["reference"]["tokens"] for v in ref)
     assert abs(est - real) / real <= 0.10
     for v in ref:
-        assert abs(v["expected"] - v["reference"]["tokens"]) / v["reference"]["tokens"] <= 0.30
+        err = abs(v["expected"] - v["reference"]["tokens"]) / v["reference"]["tokens"]
+        assert err <= WORST_TEXT_ERROR[family], v["name"]
 
 
 def test_counter_pieces_add_up_to_the_whole_text():
@@ -52,7 +58,7 @@ def test_counter_pieces_add_up_to_the_whole_text():
         n = rng.randint(1, 9)
         counter.feed(text[i:i + n])
         i += n
-    for family in ("o200k", "cl100k"):
+    for family in FAMILIES:
         assert counter.tokens(family) == estimate_text_tokens(text, family)
 
 
@@ -60,9 +66,17 @@ def test_counter_pieces_add_up_to_the_whole_text():
     ("gpt-4o-2024-08-06", None, "o200k"),
     ("openai/gpt-5-mini", None, "o200k"),
     ("o3-mini", None, "o200k"),
-    ("gemini-2.5-flash", None, "o200k"),
+    ("gemini-2.5-flash", None, "gemini"),
+    ("models/gemini-2.0-flash", None, "gemini"),
+    ("gemma-3-27b-it", None, "gemini"),
+    (None, "vertex-ai", "gemini"),
     ("gpt-4-turbo", None, "cl100k"),
-    ("claude-sonnet-4-20250514", "anthropic", "cl100k"),
+    ("claude-sonnet-4-20250514", "anthropic", "claude"),
+    ("claude-3-5-haiku-latest", None, "claude"),
+    ("anthropic.claude-sonnet-4@20250514", "vertex-ai", "claude"),
+    ("us.anthropic.claude-3-7-sonnet-20250219-v1:0", "bedrock", "claude"),
+    (None, "anthropic", "claude"),
+    ("llama-3", None, "cl100k"),
     (None, None, "cl100k"),
 ])
 def test_token_family(model, vendor, family):
@@ -153,7 +167,7 @@ def test_cut_anthropic_stream_tops_up_the_placeholder_output_count():
     acc.observe(_anthropic("content_block_delta", delta=NS(text=text)))
     fields = acc.adapter_fields(cut=True)
     assert fields["tokens_in"] == 20
-    assert fields["tokens_out"] == estimate_text_tokens(text, "cl100k") > 1
+    assert fields["tokens_out"] == estimate_text_tokens(text, "claude") > 1
     assert fields["usage_source"] == "estimated"
 
 

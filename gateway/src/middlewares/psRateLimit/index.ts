@@ -42,6 +42,10 @@
  * by it, except on a call made with a Prompt Shields virtual key, whose
  * binding sets them (psVirtualKeys). Subjects are hashed before they reach
  * the store.
+ *
+ * A virtual key's own `rate_limits` (set on the key in the collector, #343)
+ * apply as one more rule, `virtual-key`, of scope `virtual_key`, whether or
+ * not any policy rules exist (virtualKeyLayer).
  */
 import { Context, Next } from 'hono';
 import { env } from 'hono/adapter';
@@ -217,6 +221,34 @@ export function layersFor(
   };
 }
 
+/** The rule id (and metric label) of a virtual key's own limits. */
+export const VIRTUAL_KEY_RULE_ID = 'virtual-key';
+
+/**
+ * PS fork (#343): the limits set on the Prompt Shields virtual key the call
+ * was resolved with, as one rule of scope `virtual_key` in a layer of its
+ * own (origin `virtual_key`, so its counters never share a key with a
+ * policy rule's), counted on the resolved key id. They add to the policy's
+ * rules: the strictest applies. on_store_error is open (as a policy's
+ * default): with Redis down the replica counts in memory.
+ */
+export function virtualKeyLayer(c: {
+  get: (key: string) => unknown;
+}): Layer | undefined {
+  const limits = virtualKeyOfContext(c)?.virtualKey.rate_limits;
+  if (!limits) return undefined;
+  const rule: RateLimitRule = {
+    id: VIRTUAL_KEY_RULE_ID,
+    scope: 'virtual_key',
+    match: {},
+    ...limits,
+  };
+  return {
+    origin: 'virtual_key',
+    config: { onStoreError: 'open', rules: [rule] },
+  };
+}
+
 const hex = (buf: ArrayBuffer) =>
   [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -345,6 +377,8 @@ export function psRateLimit(options: PsRateLimitOptions = {}) {
       string
     >;
     const { layers, team, project } = layersFor(headers, vars);
+    const keyLayer = virtualKeyLayer(c);
+    if (keyLayer) layers.push(keyLayer);
     if (!layers.some((l) => l.config.rules.length)) return next();
 
     let body: any;

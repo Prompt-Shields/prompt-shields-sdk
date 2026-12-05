@@ -8,12 +8,14 @@ Through RBAC (#338) the owner and admin roles hold it.
   GET    /virtual-keys                list
   POST   /virtual-keys                issue {name, credential_ids, team_id?,
                                       project_id?, principal_id?,
-                                      allowed_models?, strategy?, expires_at?};
+                                      allowed_models?, strategy?, expires_at?,
+                                      rate_limits?, budget?};
                                       the key is in this response only
   GET    /virtual-keys/{id}           read
   PATCH  /virtual-keys/{id}           {name?, credential_ids?, allowed_models?,
-                                      strategy?, expires_at?} (the binding is
-                                      fixed: issue a new key to change it)
+                                      strategy?, expires_at?, rate_limits?,
+                                      budget?} (the binding is fixed: issue a
+                                      new key to change it)
   POST   /virtual-keys/{id}/revoke    revoke (gateways stop accepting it
                                       within their 30 s cache)
   DELETE /virtual-keys/{id}           delete
@@ -60,6 +62,33 @@ class _ResolveRoute(_RedactedValidationRoute):
 
 gateway_router = APIRouter(prefix="/api/v1", tags=["Virtual keys"], route_class=_ResolveRoute)
 
+class VirtualKeyRateLimitsBody(BaseModel):
+    """The key's own limits (at least one), enforced by the gateway."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rpm: int | None = Field(default=None, ge=1, le=vk.MAX_LIMIT, strict=True)
+    tpm: int | None = Field(default=None, ge=1, le=vk.MAX_LIMIT, strict=True)
+    tpd: int | None = Field(default=None, ge=1, le=vk.MAX_LIMIT, strict=True)
+    concurrency: int | None = Field(default=None, ge=1, le=vk.MAX_LIMIT, strict=True)
+
+
+class VirtualKeyBudgetBody(BaseModel):
+    """The key's own budget: a budget.v1 entry without id, scope, subject."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    window: str = Field(max_length=16)
+    limit_usd: float | None = Field(default=None, ge=0, le=vk.MAX_BUDGET_USD, allow_inf_nan=False)
+    limit_tokens: int | None = Field(default=None, ge=0, le=vk.MAX_LIMIT, strict=True)
+    mode: str = Field(max_length=16)
+    warn_at: float | None = Field(default=None, gt=0, le=1, allow_inf_nan=False)
+
+
+def _limits(body: BaseModel | None) -> dict | None:
+    return None if body is None else body.model_dump(exclude_none=True)
+
+
 class CreateVirtualKeyBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -71,6 +100,8 @@ class CreateVirtualKeyBody(BaseModel):
     allowed_models: list[str] | None = Field(default=None, max_length=vk.MAX_ALLOWED_MODELS * 5)
     strategy: str = vk.ROUND_ROBIN
     expires_at: datetime | None = None
+    rate_limits: VirtualKeyRateLimitsBody | None = None
+    budget: VirtualKeyBudgetBody | None = None
 
 
 class UpdateVirtualKeyBody(BaseModel):
@@ -81,6 +112,8 @@ class UpdateVirtualKeyBody(BaseModel):
     allowed_models: list[str] | None = Field(default=None, max_length=vk.MAX_ALLOWED_MODELS * 5)
     strategy: str | None = None
     expires_at: datetime | None = None
+    rate_limits: VirtualKeyRateLimitsBody | None = None
+    budget: VirtualKeyBudgetBody | None = None
 
 
 class ResolveVirtualKeyBody(BaseModel):
@@ -195,6 +228,8 @@ async def create_virtual_key(
             strategy = vk.validate_strategy(body.strategy)
             allowed = vk.validate_allowed_models(body.allowed_models)
             expires_at = vk.validate_expires_at(body.expires_at)
+            rate_limits = vk.validate_rate_limits(_limits(body.rate_limits))
+            budget = vk.validate_budget(_limits(body.budget))
             binding = await vk.check_binding(
                 db, tenant_id, body.team_id, body.project_id, body.principal_id
             )
@@ -217,6 +252,8 @@ async def create_virtual_key(
             strategy=strategy,
             expires_at=expires_at,
             created_by=created_by(request, principal),
+            rate_limits=rate_limits,
+            budget=budget,
         )
         await db.flush()
         out = await _view(db, tenant_id, row)
@@ -229,6 +266,8 @@ async def create_virtual_key(
         "project_id": str(body.project_id) if body.project_id else None,
         "principal_id": str(body.principal_id) if body.principal_id else None,
         "credential_ids": sorted({str(i) for i in body.credential_ids}),
+        "rate_limits": _limits(body.rate_limits),
+        "budget": _limits(body.budget),
     }
     status, out = await _audited(request, principal, "virtual_key.create", None, details, work)
     response.status_code = status
@@ -249,7 +288,10 @@ async def get_virtual_key(key_id: UUID, request: Request, principal: AdminPrinci
     return out
 
 
-@router.patch(_ONE, summary="Rename a virtual key or change its pool, models, strategy or expiry")
+@router.patch(
+    _ONE,
+    summary="Change a virtual key's name, pool, models, strategy, expiry, limits or budget",
+)
 async def update_virtual_key(
     key_id: UUID,
     body: UpdateVirtualKeyBody,
@@ -278,6 +320,10 @@ async def update_virtual_key(
                 row.allowed_models = vk.validate_allowed_models(body.allowed_models)
             if "expires_at" in fields:
                 row.expires_at = vk.validate_expires_at(body.expires_at)
+            if "rate_limits" in fields:
+                row.rate_limits = vk.validate_rate_limits(_limits(body.rate_limits))
+            if "budget" in fields:
+                row.budget = vk.validate_budget(_limits(body.budget))
             if "credential_ids" in fields:
                 if body.credential_ids is None:
                     raise ValueError("credential_ids cannot be null")
@@ -289,9 +335,14 @@ async def update_virtual_key(
         await db.flush()
         return 200, await _view(db, tenant_id, row), row.id
 
-    _, out = await _audited(
-        request, principal, "virtual_key.update", key_id, {"fields": sorted(fields)}, work
-    )
+    details: dict = {"fields": sorted(fields)}
+    # The new limits are not secret: record them, so the trail shows who
+    # raised a key's budget or limits and to what.
+    if "rate_limits" in fields:
+        details["rate_limits"] = _limits(body.rate_limits)
+    if "budget" in fields:
+        details["budget"] = _limits(body.budget)
+    _, out = await _audited(request, principal, "virtual_key.update", key_id, details, work)
     return out
 
 

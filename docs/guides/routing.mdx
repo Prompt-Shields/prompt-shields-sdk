@@ -365,6 +365,16 @@ succeeded). After a failed attempt the event also has `retry_count` and
 `attempts`, in the same shape as the gateway's events. The collector does not
 store those two fields. A call that fails sends no event.
 
+With the `opentelemetry` extra (see [Agent Traces](/guides/agent-traces)),
+each routed call is one `chat {model}` span naming the provider and model
+that answered (`ps.served.provider`, `ps.served.model`) with its usage. When
+the call took more than one attempt, the span also has `ps.attempt.count` and
+`ps.fallback_chain`, and each attempt is an `attempt <n>` child span with its
+provider, model, status and error class, as on the gateway (see
+[Fallbacks and Retries](/guides/fallbacks-and-retries#what-each-attempt-records)).
+The attempt spans have no `gen_ai.*` attributes, so a backend billing GenAI
+spans counts one call.
+
 Settings (local mode only):
 
 ```python
