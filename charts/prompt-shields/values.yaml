@@ -201,7 +201,8 @@ gateway:
   # hash) hold against a caller that changes its headers. Threshold
   # crossings count in ps_gateway_budget_threshold_crossings_total (the
   # PromptShieldsBudgetNearLimit / PromptShieldsBudgetExhausted rules alert
-  # on the spend gauges); set PS_BUDGET_WEBHOOK_URL in
+  # on the spend gauges; PromptShieldsBudgetSubject* on the crossings of
+  # per-value budgets, subject "*"); set PS_BUDGET_WEBHOOK_URL in
   # gateway.extraEnv (and PS_BUDGET_WEBHOOK_SECRET in the gateway Secret)
   # for a signed webhook per crossing. Rendered into
   # PS_BUDGETS as a budget.v1 document (schemas/budget/, shared with the
@@ -744,6 +745,9 @@ prometheusRule:
   #   PromptShieldsBudgetNearLimit         threshold 0.8 (of the limit)              for 0    warning
   #   PromptShieldsBudgetExhausted         threshold 1   (of the limit)              for 0    critical
   #   PromptShieldsCostSpike               threshold 3 (x 7-day hourly average)  minimum 1 (USD/h)  for 10m  warning
+  # PromptShieldsBudgetSubjectNearLimit (warning) and
+  # PromptShieldsBudgetSubjectExhausted (critical) fire at the budget's own
+  # warn_at share and limit (no threshold line).
   # The other alerts take enabled, for, severity and labels. Example:
   #   rules:
   #     PromptShieldsRouteLatencyP95High:
