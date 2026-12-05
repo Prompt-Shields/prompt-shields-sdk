@@ -6,22 +6,32 @@
  * part of the Portkey config (`x-portkey-config`, `input_guardrails`), so a
  * caller cannot remove or weaken them; guardrails the caller adds still
  * run on top. Which rules apply: the tenant's, plus those of the team and
- * project the call names in X-PS-Team / X-PS-Project (policyPull/state.ts
- * centralGuardrails), for the call's models (config.ts rulesFor).
+ * project the call's credential binds it to (a virtual key's team and
+ * project, policyPull/credentialScope.ts; the caller's headers are then
+ * ignored), else that the call names in X-PS-Team / X-PS-Project
+ * (policyPull/state.ts centralGuardrails), for the call's models
+ * (config.ts rulesFor).
  *
  *   input   JSON request text (messages, prompts, tool arguments, ...):
  *           `deny` refuses the call with 446 before any upstream request;
  *           `redact` replaces the finding with a placeholder (`[EMAIL]`)
  *           in the body every later middleware and the provider see;
- *           `log` records it.
+ *           `pseudonymise` (PII) leaves it for psPseudonymise (#350),
+ *           mounted below, to replace with a typed placeholder the answer
+ *           gets back (GUARDRAIL_PSEUDONYMISE_KEY); a request it could not
+ *           pseudonymise (endpoint, non-JSON body, provider-side state,
+ *           token ids, prompt fields in override_params) is redacted
+ *           instead; `log` records it.
  *   output  the response's model text, JSON or streamed (./stream.ts):
  *           `deny` replaces a JSON response with a 446 error (a stream
  *           ends with an SSE error event), `redact` rewrites it, `log`
  *           records it.
  *
  * Findings are recorded as security events (rule id, category, count and
- * the policy version, never content) and the input's PII categories go to
- * telemetry as `detected_pii_types`.
+ * the policy version, never content). The input's PII categories go to
+ * telemetry as `detected_pii_types`, the output's as
+ * `detected_output_pii_types` (GUARDRAIL_OUTPUT_PII_KEY: ps-telemetry,
+ * mounted below, waits for the output scan before it sends the event).
  *
  * With no guardrails in the central policy this middleware does nothing:
  * it does not read the body or touch the response.
@@ -45,13 +55,23 @@
 import { Context, Next } from 'hono';
 import { mapRequestText } from '../router/pii';
 import { centralGuardrails, hasCentralGuardrails } from '../policyPull/state';
+import { credentialScope } from '../policyPull/credentialScope';
+import { GUARDRAIL_PSEUDONYMISE_KEY } from '../psPseudonymise/contextKeys';
+import { configOverridesPrompt, surfaceOf } from '../psPseudonymise';
+import { hasTokenInput } from '../psPseudonymise/core';
 import {
   PolicyGuardrailFinding,
   recordPolicyGuardrailFindings,
 } from '../psSecurityEvents';
-import { configModels, GuardrailsSection, rulesFor } from './config';
+import {
+  configModels,
+  GuardrailRule,
+  GuardrailsSection,
+  rulesFor,
+} from './config';
 import {
   evaluate,
+  Hit,
   mapOutputText,
   prepareStage,
   redact,
@@ -65,6 +85,15 @@ export { GUARDRAIL_SCRUB_KEY } from './scrub';
 
 /** Context key: the PII categories input guardrails found (sorted). */
 export const GUARDRAIL_PII_KEY = 'psGuardrailPii';
+/**
+ * Context key: an OutputPii, set before the call when output rules apply.
+ * Its `done` resolves, once the output has been scanned (the whole stream
+ * for SSE), to the PII categories the output rules found (sorted).
+ */
+export const GUARDRAIL_OUTPUT_PII_KEY = 'psGuardrailOutputPii';
+export interface OutputPii {
+  done: Promise<string[]>;
+}
 /** JSON responses larger than this are passed through unscanned. */
 export const MAX_SCAN_BYTES = 16 * 1024 * 1024;
 /** As Portkey's guardrail denials. */
@@ -137,13 +166,55 @@ function findingsOf(tally: Tally): PolicyGuardrailFinding[] {
   }));
 }
 
-/** Scans one text with `stage`, tallying hits; returns the redacted text. */
-function scanText(text: string, stage: StageRules, tally: Tally): string {
-  const hits = evaluate(text, stage);
+/**
+ * Scans one text with `stage`, tallying hits; returns the redacted text.
+ * `pseudonymiseAsRedact`: the request cannot be pseudonymised, so
+ * pseudonymise hits are redacted (and recorded as such).
+ */
+function scanText(
+  text: string,
+  stage: StageRules,
+  tally: Tally,
+  pseudonymiseAsRedact = true
+): string {
+  let hits: Hit[] = evaluate(text, stage);
   if (!hits.length) return text;
+  if (pseudonymiseAsRedact)
+    hits = hits.map((h) =>
+      h.action === 'pseudonymise' ? { ...h, action: 'redact' } : h
+    );
   for (const h of hits) tally.add(stage.stage, h);
   return redact(text, hits);
 }
+
+/**
+ * Whether psPseudonymise (mounted below) will pseudonymise this request
+ * rather than refuse it (psPseudonymise/index.ts, on_unsupported refuse).
+ */
+function canPseudonymise(c: Context, body: any): boolean {
+  const surface = surfaceOf(c.req.method, c.req.path);
+  if (!surface || !body || typeof body !== 'object' || Array.isArray(body))
+    return false;
+  const type = (c.req.header('content-type') || '').toLowerCase();
+  if (!type.includes('application/json')) return false;
+  if (configOverridesPrompt(c.req.header('x-portkey-config'))) return false;
+  if (
+    surface === 'responses' &&
+    (body.previous_response_id != null || body.conversation != null)
+  )
+    return false;
+  return !hasTokenInput(surface, body);
+}
+
+/** Categories of the stage's pseudonymise rules (sorted). */
+const pseudonymiseCategories = (rules: GuardrailRule[]) =>
+  [
+    ...new Set(
+      rules
+        .filter((r) => r.action === 'pseudonymise')
+        .flatMap((r) => [...r.categories])
+    ),
+  ].sort();
 
 const replaceResponse = (
   c: Context,
@@ -176,10 +247,14 @@ export function psGuardrails(
 ) {
   return async (c: Context, next: Next) => {
     if (!active() || !inScope(c)) return next();
-    const set = guardrails(
-      c.req.header('x-ps-team') || undefined,
-      c.req.header('x-ps-project') || undefined
-    );
+    // A credential's binding decides the team, never the caller's header.
+    const scope = credentialScope(c);
+    const set = scope
+      ? guardrails(scope.team, scope.project)
+      : guardrails(
+          c.req.header('x-ps-team') || undefined,
+          c.req.header('x-ps-project') || undefined
+        );
     if (!set || !set.rules.length) return next();
 
     const tally = new Tally();
@@ -190,22 +265,39 @@ export function psGuardrails(
       if (body && typeof body.model === 'string') model = body.model;
     }
     const models = [model, ...configModels(c.req.header('x-portkey-config'))];
-    const record = () =>
+    let reportOutput: ((pii: string[]) => void) | undefined;
+    let recorded = false;
+    const record = () => {
+      if (recorded) return;
+      recorded = true;
       recordPolicyGuardrailFindings(c, findingsOf(tally), {
         provider: c.req.header('x-portkey-provider') || undefined,
         model,
       });
+      reportOutput?.(tally.piiCategories('output'));
+    };
 
     // Input.
     const input = prepareStage('input', rulesFor(set.rules, 'input', models));
     if (input && body && typeof body === 'object') {
-      const changed = mapRequestText(body, (t) => scanText(t, input, tally));
+      const pseudoCats = pseudonymiseCategories(input.rules);
+      const pseudonymise = !!pseudoCats.length && canPseudonymise(c, body);
+      const changed = mapRequestText(body, (t) =>
+        scanText(t, input, tally, !pseudonymise)
+      );
       if (tally.denied) {
         record();
         return c.json(deniedBody('input'), GUARDRAIL_DENIED_STATUS as any);
       }
       // json() re-reads the cache on every call: point it at the redacted body.
       if (changed) (c.req as any).bodyCache = { json: Promise.resolve(body) };
+      if (
+        pseudonymise &&
+        [...tally.entries.values()].some(
+          (e) => e.stage === 'input' && e.action === 'pseudonymise'
+        )
+      )
+        c.set(GUARDRAIL_PSEUDONYMISE_KEY as any, pseudoCats);
     }
     const pii = tally.piiCategories('input');
     if (pii.length) c.set(GUARDRAIL_PII_KEY as any, pii);
@@ -227,9 +319,18 @@ export function psGuardrails(
         return !!scratch.denied;
       };
       c.set(GUARDRAIL_SCRUB_KEY as any, scrub);
+      const outputPii: OutputPii = {
+        done: new Promise<string[]>((resolve) => (reportOutput = resolve)),
+      };
+      c.set(GUARDRAIL_OUTPUT_PII_KEY as any, outputPii);
     }
 
-    await next();
+    try {
+      await next();
+    } catch (err) {
+      record();
+      throw err;
+    }
 
     // Output.
     const output = outputStage();

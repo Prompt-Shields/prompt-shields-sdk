@@ -99,8 +99,11 @@ Sections today:
     the gateway runs itself on every model call's input and output,
     whatever guardrails the caller sends (#349). Each rule is
     ``{"id", "check": "pii"|"secrets"|"injection", "action":
-    "deny"|"redact"|"log", "stages": ["input", "output"], "categories":
-    [...], "models": [...]}``; ``stages`` defaults to both, ``categories``
+    "deny"|"redact"|"pseudonymise"|"log", "stages": ["input", "output"],
+    "categories": [...], "models": [...]}``; ``pseudonymise`` (pii only,
+    input only, its default stage) replaces values with placeholders the
+    answer gets back (gateway pseudonymisation, #350); ``stages`` otherwise
+    defaults to both, ``categories``
     to every value category of the check (``health_data`` and
     ``financial_data`` only when named), ``models`` (glob patterns) to
     every model. Unlike other sections, guardrails add up across levels:
@@ -635,7 +638,7 @@ SECRET_CATEGORIES = (
 GUARDRAIL_CHECKS: dict[str, dict[str, Any]] = {
     "pii": {
         "categories": PII_VALUE_CATEGORIES + PII_CONTEXT_CATEGORIES,
-        "actions": ("deny", "redact", "log"),
+        "actions": ("deny", "redact", "pseudonymise", "log"),
     },
     "secrets": {"categories": SECRET_CATEGORIES, "actions": ("deny", "redact", "log")},
     "injection": {"categories": (), "actions": ("deny", "log")},
@@ -694,6 +697,11 @@ def _guardrails_v1(at: str, body: dict, problems: list[str]) -> None:
                 problems.append(
                     f"{where}.stages must be a non-empty subset of {list(GUARDRAIL_STAGES)}"
                 )
+            elif action == "pseudonymise" and "output" in st:
+                problems.append(
+                    f"{where}: pseudonymise applies to input only "
+                    "(the answer gets the values back)"
+                )
         if "categories" in r:
             cats = r["categories"]
             if not spec["categories"]:
@@ -706,10 +714,13 @@ def _guardrails_v1(at: str, body: dict, problems: list[str]) -> None:
                 problems.append(
                     f"{where}.categories must be a non-empty array of {list(spec['categories'])}"
                 )
-            elif action == "redact" and set(cats) & set(PII_CONTEXT_CATEGORIES):
+            elif action in ("redact", "pseudonymise") and set(cats) & set(
+                PII_CONTEXT_CATEGORIES
+            ):
+                verb = "redacted" if action == "redact" else "pseudonymised"
                 problems.append(
                     f"{where}: {sorted(set(cats) & set(PII_CONTEXT_CATEGORIES))} mark context, "
-                    "not a value, and cannot be redacted (use deny or log)"
+                    f"not a value, and cannot be {verb} (use deny or log)"
                 )
         if "models" in r:
             models = r["models"]

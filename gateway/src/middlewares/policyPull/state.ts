@@ -109,6 +109,12 @@ export interface PolicyEntry {
   version?: string;
   /** Its effective `budgets` section, if any. */
   budgets?: BudgetsLayer;
+  /**
+   * Its effective `route` section (sensitivity, data policy), if any:
+   * applied only to calls whose team or project comes from the caller's
+   * credential (a virtual key's binding), never from a header (#349).
+   */
+  route?: RoutePolicy;
 }
 
 export interface CentralPolicy {
@@ -267,6 +273,7 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
         name: str((eff as any).name),
         version: str((eff as any).version),
         ...(parsed.budgets ? { budgets: parsed.budgets } : {}),
+        ...(parsed.route ? { route: parsed.route } : {}),
       };
       if (label === 'team') teamEntries[id] = entry;
       else projectEntries[id] = { ...entry, teamId: str((eff as any).team_id) };
@@ -438,6 +445,32 @@ export function hasCentralGuardrails(): boolean {
  */
 export function activeRoutePolicy(): RoutePolicy | undefined {
   return active?.route ?? loadedRoutePolicy();
+}
+
+/**
+ * The central route policy (sensitivity and data-policy stages) for a call
+ * whose team and project come from its credential (#349): the project's
+ * effective `route` section when the bundle has an entry for the project,
+ * else the team's, else the tenant's. Entries are looked up by id only.
+ * An entry's sections are already effective (project > team > tenant), so
+ * an entry without `route` means no level has one.
+ *
+ * Callers pass only credential-bound ids (psVirtualKeys' binding), never
+ * X-PS-Team / X-PS-Project: a team's `route` replaces the tenant's whole,
+ * so a caller who could name the team could pick a laxer data policy.
+ */
+export function centralRoutePolicyFor(
+  team?: string,
+  project?: string
+): RoutePolicy | undefined {
+  if (!active) return undefined;
+  const own = <T>(m: Record<string, T> | undefined, k?: string) =>
+    k && m && Object.prototype.hasOwnProperty.call(m, k) ? m[k] : undefined;
+  const p = own(active.projectEntries, project) as PolicyEntry | undefined;
+  if (p) return p.route;
+  const t = own(active.teamEntries, team) as PolicyEntry | undefined;
+  if (t) return t.route;
+  return active.route;
 }
 
 /**

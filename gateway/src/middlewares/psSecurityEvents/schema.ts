@@ -88,7 +88,7 @@ export interface GuardrailFields {
   /** Central-policy guardrails (#349, hook_id `ps.policy`): the rule that applied. */
   'ps.guardrail.rule_id'?: string;
   /** Central-policy guardrails: what the rule did with the findings. */
-  'ps.guardrail.action'?: 'deny' | 'redact' | 'log';
+  'ps.guardrail.action'?: 'deny' | 'redact' | 'pseudonymise' | 'log';
   /** Central-policy guardrails: PII category, secret kind or `prompt_injection`. */
   'ps.guardrail.category'?: string;
   /** Central-policy guardrails: findings of this rule and category. */

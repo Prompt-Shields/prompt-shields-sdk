@@ -31,6 +31,12 @@
  * `refuse`). The header can only turn it on: `false` never turns off what
  * the policy enables.
  *
+ * A central-policy guardrail rule with action `pseudonymise` (#349,
+ * psGuardrails) turns it on for one call the same way, for the rule's
+ * categories (added to the policy's when that is on too), with
+ * on_unsupported `refuse`; psGuardrails redacts instead when it can see
+ * the call would be refused.
+ *
  * Each call it sees is counted (ps_gateway_pseudonymisation_requests_total,
  * ps_gateway_pseudonymised_entities_total), a pseudonymised call writes a
  * `pii.pseudonymised` security event and a refusal a `payload.rejected`
@@ -47,6 +53,7 @@ import type {
 } from '../psSecurityEvents/schema';
 import { PseudonymisationSettings, pseudonymisationFromEnv } from './config';
 import {
+  GUARDRAIL_PSEUDONYMISE_KEY,
   PSEUDONYMISED_KEY,
   PseudonymisedMark,
   UNRESTORED_RESPONSE_KEY,
@@ -193,8 +200,12 @@ export function psPseudonymise(
   return async (c: Context, next: Next) => {
     const policy = settingsOf();
     const header = c.req.header(PSEUDONYMISE_REQUEST_HEADER);
+    const fromGuardrail = c.get(GUARDRAIL_PSEUDONYMISE_KEY as any) as
+      | string[]
+      | undefined;
     // Off and not asked for: nothing else runs (byte-identical).
-    if (!policy?.enabled && header === undefined) return next();
+    if (!policy?.enabled && header === undefined && !fromGuardrail?.length)
+      return next();
 
     const method = c.req.method;
     const path = c.req.path;
@@ -221,7 +232,20 @@ export function psPseudonymise(
         onUnsupported: policy?.onUnsupported ?? 'refuse',
       };
       source = 'header';
+    } else if (fromGuardrail?.length) {
+      settings = {
+        enabled: true,
+        categories: fromGuardrail,
+        onUnsupported: 'refuse',
+      };
     } else return next();
+    // A guardrail's categories are pseudonymised whatever else is on
+    // (undefined categories already means all of them).
+    if (fromGuardrail?.length && settings.categories)
+      settings = {
+        ...settings,
+        categories: [...new Set([...settings.categories, ...fromGuardrail])],
+      };
 
     const strict = settings.onUnsupported === 'refuse';
     const passthrough = () => {

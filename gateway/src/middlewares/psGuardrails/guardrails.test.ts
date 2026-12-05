@@ -15,6 +15,7 @@ import { evaluate, prepareStage, redact, Tally } from './scan';
 import { guardEventStream } from './stream';
 import {
   centralGuardrails,
+  centralRoutePolicyFor,
   hasCentralGuardrails,
   parsePolicyBundle,
   PolicyBundleError,
@@ -23,6 +24,40 @@ import {
 
 const section = (rules: any[], extra: Record<string, any> = {}) =>
   parseGuardrailsSection({ version: 1, rules, ...extra }, 'default@1');
+
+describe('the pseudonymise action', () => {
+  it('is a pii action for input only, input by default', () => {
+    const s = section([{ id: 'p', check: 'pii', action: 'pseudonymise' }]);
+    expect(s.rules[0].stages).toEqual(['input']);
+    expect(s.rules[0].action).toBe('pseudonymise');
+    for (const [rule, msg] of [
+      [{ stages: ['output'] }, 'input only'],
+      [{ stages: ['input', 'output'] }, 'input only'],
+      [{ categories: ['health_data'] }, 'cannot be pseudonymised'],
+      [{ check: 'secrets' }, 'action must be one of'],
+    ] as const)
+      expect(() =>
+        section([{ id: 'p', check: 'pii', action: 'pseudonymise', ...rule }])
+      ).toThrow(msg);
+  });
+
+  it('gives way to redact and deny on the same finding', () => {
+    const stage = prepareStage(
+      'input',
+      section([
+        { id: 'p', check: 'pii', action: 'pseudonymise' },
+        { id: 'r', check: 'pii', categories: ['email'], action: 'redact' },
+      ]).rules
+    )!;
+    const hits = evaluate('a@example.com and +46 70 123 45 67', stage);
+    expect(hits.map((h) => [h.category, h.action])).toEqual([
+      ['email', 'redact'],
+      ['phone', 'pseudonymise'],
+    ]);
+    // redact() replaces only the redact hits.
+    expect(redact('a@example.com', hits.slice(0, 1))).toBe('[EMAIL]');
+  });
+});
 
 describe('parseGuardrailsSection', () => {
   it('parses rules with defaults', () => {
@@ -708,6 +743,59 @@ describe('central policy guardrails', () => {
         )
       )
     ).toThrow(PolicyBundleError);
+  });
+
+  it("picks a credential's project, team or tenant route section", () => {
+    const route = (group: string) => ({
+      version: 1,
+      policy: {
+        schema_version: 'route-policy.v1',
+        default_group: group,
+        quality_to_group: { draft: group, balanced: group, critical: group },
+        groups: {
+          [group]: [
+            {
+              model: 'mistral-small',
+              provider: 'mistral',
+              input_cost_per_1k: 0.0002,
+              output_cost_per_1k: 0.0006,
+            },
+          ],
+        },
+      },
+    });
+    setCentralPolicy(
+      parsePolicyBundle(
+        bundle(
+          { route: route('tenant') },
+          {
+            't-1': {
+              name: 'payments',
+              version: 'v+t',
+              sections: { route: route('team') },
+            },
+          },
+          {
+            'p-1': {
+              name: 'checkout',
+              team_id: 't-1',
+              version: 'v+t+p',
+              sections: { route: route('project') },
+            },
+          }
+        )
+      )
+    );
+    const group = (t?: string, p?: string) =>
+      centralRoutePolicyFor(t, p)?.defaultGroup;
+    expect(group()).toBe('tenant');
+    expect(group('t-1')).toBe('team');
+    expect(group('t-1', 'p-1')).toBe('project');
+    expect(group('t-1', 'p-unknown')).toBe('team');
+    // Ids only: a name is what a header would carry.
+    expect(group('payments')).toBe('tenant');
+    expect(group('__proto__')).toBe('tenant');
+    expect(centralRoutePolicyFor('t-1')?.policyVersion).toBe('v+t');
   });
 
   it('has no guardrails without a section', () => {

@@ -214,6 +214,13 @@ in brackets):
   redacted value is never pseudonymised or restored); on the way out the
   answer is restored first and the output checks then scan the restored text
   the client gets.
+- **From a guardrail rule:** a guardrail rule with action `pseudonymise`
+  turns pseudonymisation on for a call in which it found a value, for the
+  categories of the call's `pseudonymise` rules (added to the section's when
+  it is on), with `on_unsupported: refuse`; where the call would be refused,
+  the guardrail redacts the value instead
+  ([Policy Guardrails](/guides/guardrails#pseudonymise)). Counted with
+  `source` `policy`.
 - **Mapping:** in the request's memory only, never logged or stored, and
   dropped when the response or stream ends. No key is involved because
   nothing is persisted.
