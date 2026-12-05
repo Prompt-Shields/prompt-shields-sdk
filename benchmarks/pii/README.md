@@ -11,12 +11,16 @@ A labelled benchmark and recall gate for the pattern PII detector in
 | `dataset.optin.v1.jsonl` | 141 hand-written held-out examples for the opt-in categories (#351): 102 positive, 39 hard negatives, the same 11 locales. |
 | `score.py` | Scorer for the SDK detector: per-category precision/recall/F1 plus recall by locale. `--gate` applies the thresholds, `--misses CAT` lists the misses and false positives. `--extended` scores the opt-in detector, `--holdout` scores it on the held-out set. |
 | `thresholds.json` | The recall gate: per category, or `category@locale`. The `opt_in` section gates the opt-in detector. |
+| `gen_extended_vectors.py` | Writes `schemas/pii-extended/vectors.v1.json` from the SDK's opt-in detector: its word lists, hand-written cases, and its output on both datasets. `--check` fails if the file is stale. |
 
 The gate runs in CI through the existing test jobs:
 `packages/sdk/tests/test_pii_benchmark.py` covers the SDK,
-`packages/sdk/tests/test_pii_extended.py` covers the opt-in detector, and
-`gateway/src/middlewares/router/piiBenchmark.test.ts` covers the gateway (set
-`PS_PII_BENCH_REPORT=1` to print its report).
+`packages/sdk/tests/test_pii_extended.py` covers the opt-in detector,
+`gateway/src/middlewares/router/piiBenchmark.test.ts` covers the gateway, and
+`gateway/src/middlewares/router/piiExtended.test.ts` covers the gateway port of
+the opt-in detector (set `PS_PII_BENCH_REPORT=1` to print their reports). The
+shared vectors are checked by `packages/sdk/tests/test_pii_extended_vectors.py`
+and by `piiExtended.test.ts`.
 
 ## Synthetic data only
 
@@ -81,12 +85,13 @@ The other categories did not change. The fixes, made in both the SDK and the gat
 
 ## Opt-in detector: names, addresses, multilingual vocabulary (#351)
 
-`prompt_shields.pii_extended.detect_pii_categories_extended` (SDK only) returns
+`prompt_shields.pii_extended.detect_pii_categories_extended` (SDK; rule-based
+part ported to the gateway as `detectPiiCategoriesExtended`) returns
 what the default detector returns, plus `person_name` and `postal_address`, and
 matches `health_data` and `financial_data` with multilingual keyword lists
 (and counts a checksum-valid IBAN as `financial_data`). It is opt-in: nothing
 calls it, and the default detector, `find_pii_spans`, telemetry, the router,
-the pseudonymiser and the gateway port are unchanged. **These categories are
+the pseudonymiser and the gateway's default detector are unchanged. **These categories are
 for detection and telemetry only. They must not be used for blocking until
 security signs off their thresholds (#35).**
 
@@ -160,17 +165,32 @@ The multilingual model finds names the rules miss, but it tags many
 capitalised words in short prompts as people. That is too noisy for blocking,
 and noisy for telemetry.
 
-### Latency (SDK, per prompt, one CPU, benchmark prompts)
+### Gateway port (rule-based)
 
-| detector | p50 | p95 |
-|---|---:|---:|
-| default `detect_pii_categories` | 0.02 ms | 0.05 ms |
-| opt-in, rules | 0.05 ms | 0.10 ms |
-| opt-in, rules + spaCy | 1.5 ms | 2.4 ms |
+`gateway/src/middlewares/router/piiExtended.ts` ports the rule-based detector
+to TypeScript. The spaCy backend is not ported (no Node runtime). Nothing in
+the gateway calls the port yet. It reports exactly what the SDK reports on
+every example of both datasets and on the hand-written cases in
+`schemas/pii-extended/vectors.v1.json`, and its word lists are checked against
+the SDK's word for word, so its recall and precision are the SDK's (the table
+above) and it runs the same `opt_in` gate.
 
-The issue allows a gateway port only if the p95 overhead is under 10 ms. Both
-backends are under that in the SDK, but there is no gateway port yet (the
-rules would need porting to TypeScript, and spaCy has no Node runtime).
+### Latency (per prompt, one CPU, the 857 prompts of both datasets)
+
+| detector | p50 | p95 | 1 MB input |
+|---|---:|---:|---:|
+| SDK default `detect_pii_categories` | 0.017 ms | 0.039 ms | 0.18 s |
+| SDK opt-in, rules | 0.038 ms | 0.066 ms | 0.5 to 0.7 s |
+| SDK opt-in, rules + spaCy | 1.5 ms | 2.4 ms | not measured |
+| gateway default `detectPiiCategories` | 0.004 ms | 0.011 ms | 30 to 40 ms |
+| gateway opt-in `detectPiiCategoriesExtended` | 0.008 ms | 0.024 ms | 120 to 145 ms |
+
+Measured on a 4-CPU development container (Python 3, Node via jest), median of
+a few runs; the 1 MB inputs are repeated prose, capitalised words, and given
+names with hyphens. The issue allows a gateway detector only if its p95
+overhead is under 10 ms; the port adds about 0.013 ms at p95 on benchmark
+prompts. `piiExtended.test.ts` asserts p95 under 10 ms and a 500 KB input under
+5 s, as loose guards against regressions.
 
 ## Known gaps (not fixed here)
 
@@ -180,4 +200,4 @@ rules would need porting to TypeScript, and spaCy has no Node runtime).
 - **EU national IDs:** NL BSN, PL PESEL, ES DNI and FR NIR are not detected (`national_id` recall for those locales is 0).
 - **DK CPR false positives:** a hyphenated CPR only needs a valid date, so invoice numbers like `YYMMDD-NNNN` are flagged. SE, NO and FI IDs pass their checksum about 1 time in 10 by chance.
 - **IP addresses:** IPv6 is not detected, and dotted firmware versions are flagged as IPv4.
-- **Names and postal addresses:** only the opt-in SDK detector reports them, with the gaps listed above. The gateway has no detector for them.
+- **Names and postal addresses:** only the opt-in detectors report them, with the gaps listed above. The gateway has a port of the rule-based one, but nothing in the gateway calls it yet.
