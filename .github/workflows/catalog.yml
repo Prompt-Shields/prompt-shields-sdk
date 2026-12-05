@@ -3,6 +3,7 @@ name: Catalog
 # Fails when the generated model catalog (packages/sdk/prompt_shields/catalog.json)
 # or the gateway's default route policy (gateway/src/middlewares/router/defaultPolicy.json)
 # and pricing tables (gateway/src/middlewares/psPricingTables.json)
+# and /v1/models catalog (gateway/src/handlers/modelCatalog.json)
 # drift from their source, schemas/catalog/source.v1.json. Fix by running
 # `python scripts/build_catalog.py` and committing the result. The same check
 # also runs in the SDK test suite (packages/sdk/tests/test_catalog.py).
@@ -19,6 +20,7 @@ on:
       - 'gateway/src/middlewares/router/policy.ts'
       - 'gateway/src/middlewares/psPricingTables.json'
       - 'packages/collector/collector/list_prices.json'
+      - 'gateway/src/handlers/modelCatalog.json'
       - '.github/workflows/catalog.yml'
   push:
     branches: [main]
@@ -32,6 +34,7 @@ on:
       - 'gateway/src/middlewares/router/policy.ts'
       - 'gateway/src/middlewares/psPricingTables.json'
       - 'packages/collector/collector/list_prices.json'
+      - 'gateway/src/handlers/modelCatalog.json'
       - '.github/workflows/catalog.yml'
 
 permissions:

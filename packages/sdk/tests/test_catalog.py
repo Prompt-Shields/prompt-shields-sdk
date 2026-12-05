@@ -380,6 +380,9 @@ def test_check_mode_fails_on_drift_and_regenerates(tmp_path, monkeypatch, capsys
     collector_prices = tmp_path / "list_prices.json"
     collector_prices.write_text(build_catalog.COLLECTOR_PRICES.read_text())
     monkeypatch.setattr(build_catalog, "COLLECTOR_PRICES", collector_prices)
+    gateway_models = tmp_path / "modelCatalog.json"
+    gateway_models.write_text(build_catalog.GATEWAY_MODELS.read_text())
+    monkeypatch.setattr(build_catalog, "GATEWAY_MODELS", gateway_models)
 
     assert build_catalog.main(["--check"]) == 1
     assert "defaultPolicy.json is out of date" in capsys.readouterr().err
@@ -388,6 +391,23 @@ def test_check_mode_fails_on_drift_and_regenerates(tmp_path, monkeypatch, capsys
     assert build_catalog.main([]) == 0
     assert build_catalog.main(["--check"]) == 0
     assert json.loads(gateway.read_text())["defaultGroup"] == "balanced"
+
+
+def test_gateway_model_catalog_lists_every_catalog_model():
+    """gateway modelCatalog.json (served by GET /v1/models without a
+    provider) has one entry per catalog model, in catalog order, with its
+    provider, mode and deprecation date."""
+    served = json.loads(build_catalog.GATEWAY_MODELS.read_text())
+    assert served["catalogVersion"] == catalog.catalog_version()
+    source = json.loads(build_catalog.SOURCE.read_text())
+    expected = [key.partition("/") for key in source["models"]]
+    assert [(m["provider"], m["id"]) for m in served["models"]] == [
+        (pid, model) for pid, _, model in expected
+    ]
+    for m, entry in zip(served["models"], source["models"].values()):
+        assert m["mode"] == entry["mode"]
+        assert m.get("deprecationDate") == entry.get("deprecation_date")
+        assert not any("cost" in k for k in m)
 
 
 def test_gateway_pricing_tables_match_sdk_pricing():

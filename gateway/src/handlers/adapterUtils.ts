@@ -19,6 +19,7 @@ import {
   transformStreamChunk as messagesTransformStreamChunk,
   createStreamState as messagesCreateStreamState,
   supportsMessagesApiNatively,
+  MessagesAdapterRequestError,
 } from '../adapters/messages';
 import {
   transformResponsesToChatCompletions,
@@ -152,10 +153,24 @@ export function applyAdapterRequestTransform(
       requestBody instanceof ReadableStream || requestBody instanceof FormData
         ? {}
         : { ...(requestBody as Params) };
-    const transformedParams = normalizeTokenLimitForProvider(
-      transformMessagesToChatCompletions(params),
-      provider
-    );
+    // PS fork (#73): a tool_choice the adapter cannot honour is a 400 in
+    // Anthropic's error shape, as on the Responses route.
+    let transformedParams: Params;
+    try {
+      transformedParams = normalizeTokenLimitForProvider(
+        transformMessagesToChatCompletions(params, provider),
+        provider
+      );
+    } catch (err) {
+      if (!(err instanceof MessagesAdapterRequestError)) throw err;
+      return new Response(
+        JSON.stringify({
+          type: 'error',
+          error: { type: 'invalid_request_error', message: err.message },
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } }
+      );
+    }
 
     return {
       adapterCtx: {
@@ -523,7 +538,8 @@ async function adaptNonStreamingResponse(
     transformedJson = transformChatCompletionsToMessages(
       json,
       status,
-      adapterCtx.provider
+      adapterCtx.provider,
+      adapterCtx.originalRequest?.model
     );
   } else {
     if (status === 200 && !isPlainObject(json)) outStatus = 502;

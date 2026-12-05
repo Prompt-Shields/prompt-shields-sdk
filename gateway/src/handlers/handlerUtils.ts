@@ -57,6 +57,7 @@ import {
 } from '../middlewares/psStreamUsage';
 import { recordCredentialFingerprint } from '../utils/credentialFingerprint';
 import {
+  recordUpstreamStatus,
   virtualKeyOfContext,
   virtualKeyTargetDenied,
   withPoolCredentials,
@@ -1691,6 +1692,9 @@ export async function recursiveAfterRequestHookHandler(
         attempt
       )
   ));
+  // PS fork (#343): what the provider answered, for the virtual key pool's
+  // failover (psVirtualKeys withPoolCredentials).
+  recordUpstreamStatus(c, response?.status);
   // PS fork (#76): stable credential fingerprint for ps-telemetry (opt-in).
   await recordCredentialFingerprint(c, providerOption, env(c));
   // PS fork (#20): the target that served the call (the last successful

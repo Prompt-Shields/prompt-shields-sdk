@@ -516,6 +516,8 @@ const UNMAPPED_SCHEMAS = new Set([
   'UpdateVirtualKeyRequest',
   'ResolveVirtualKeyRequest',
   'VirtualKeyResolution',
+  'VirtualKeyRateLimits',
+  'VirtualKeyBudget',
 ]);
 
 interface Operation {
