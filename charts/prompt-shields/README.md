@@ -217,6 +217,7 @@ both 0 by default). Run each in exactly one place, not in every API replica:
 | `webhooksDeliver` | `python -m collector.webhooks deliver` (alternative to the worker) | off | every minute |
 | `webhooksPurge` | `python -m collector.webhooks purge` | off | `47 3 * * *` |
 | `providerUsage` | `python -m collector.provider_usage_admin --all-tenants` | off | `27 4 * * *` |
+| `costReconciliation` | `python -m collector.cost_reconciliation --all-tenants` (last month's cost reconciliation against the provider usage pull; flags gaps and queues `cost.reconciliation_gap` webhook events). Needs the provider usage pull for the month | off | `47 5 3 * *` (the 3rd) |
 
 The usage rollups (hourly and daily aggregates behind
 `/partner/v1/usage/series`) are refreshed by a third loop that is on by

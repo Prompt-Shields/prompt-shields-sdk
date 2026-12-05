@@ -57,7 +57,10 @@ Where it applies
   events (whose ``pricing_table=`` is per process) end up at the tenant's
   negotiated price too, and so do gateway events sent before the gateway
   pulled the latest policy.
-* Rollups, showback and FOCUS read the stored cost, so they follow.
+* Rollups, showback and FOCUS read the stored cost, so they follow. The
+  list price a negotiated cost replaced is kept in ``list_cost`` (from the
+  gateway's telemetry, or set here when the collector re-prices), so the
+  FOCUS export reports it as ``ListCost``.
 
 History: overrides apply going forward, at ingest. Events already stored
 keep the cost they were stored with; a contract signed retroactively is
@@ -338,6 +341,9 @@ def reprice(
     )
     if new is None:
         return False
+    # Keep the list price it replaces (FOCUS ListCost); an unpriced call
+    # has none.
+    event.list_cost = cost
     event.cost = new
     event.cost_source = COST_SOURCE_NEGOTIATED
     return True

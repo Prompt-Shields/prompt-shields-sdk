@@ -53,6 +53,7 @@ import type {
   ListProjectsParams,
   ListRiskReviewsParams,
   ListSpendAlertsParams,
+  CostReconciliation,
   CostReconciliationList,
   CostReconciliationRun,
   ListCostReconciliationsParams,
@@ -873,6 +874,20 @@ export class CostReconciliationsResource {
       body: params,
       retrySafe: true,
     });
+  }
+
+  /**
+   * Acknowledge a flagged row. Acknowledging it again changes nothing, so it
+   * is retried after a network error or 5xx. A row that is not flagged
+   * throws (409). Needs `usage:reconcile`.
+   */
+  async acknowledge(reconciliationId: string): Promise<CostReconciliation> {
+    const res = await this.client.send<{ data: CostReconciliation }>(
+      'POST',
+      `/partner/v1/cost-reconciliations/${requireId(reconciliationId, 'reconciliationId')}/acknowledge`,
+      { retrySafe: true },
+    );
+    return res.data;
   }
 }
 
