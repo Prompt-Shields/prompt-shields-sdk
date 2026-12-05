@@ -89,6 +89,12 @@ class IngestEvent(BaseModel):
     fallback_chain: list[str] | None = None
     counterfactual_cost: float | None = None
     baseline_id: str | None = None
+    # The remaining §7.12 per-call fields (#25), lenient like the route
+    # fields: price catalog version, cost by component (numbers only) and
+    # the shadow evaluation's score in [0, 1].
+    price_catalog_version: str | None = None
+    cost_breakdown: dict[str, float] | None = None
+    shadow_eval_score: float | None = None
     # Per-call id (#43) that /ingest/feedback names. Anything that is not a
     # short token is dropped (counted as call_id:invalid).
     call_id: str | None = None
@@ -275,7 +281,7 @@ class IngestEvent(BaseModel):
     def _reason(cls, value: Any) -> str | None:
         return _lenient_str(value, MAX_REASON_LENGTH)
 
-    @field_validator("policy_version", "baseline_id", mode="before")
+    @field_validator("policy_version", "baseline_id", "price_catalog_version", mode="before")
     @classmethod
     def _identifier(cls, value: Any) -> str | None:
         return _lenient_str(value, MAX_IDENTIFIER_LENGTH)
@@ -301,6 +307,29 @@ class IngestEvent(BaseModel):
         if not all(isinstance(v, str) and ERROR_CLASS_RE.fullmatch(v) for v in value):
             return None
         return value
+
+    @field_validator("cost_breakdown", mode="before")
+    @classmethod
+    def _cost_breakdown(cls, value: Any) -> dict[str, float] | None:
+        # {component: USD}: short snake_case names and amounts only. Any
+        # other key or value drops the whole field (cost_breakdown:invalid),
+        # so nothing but numbers under short labels can be stored here.
+        if not isinstance(value, dict) or not value or len(value) > MAX_COST_COMPONENTS:
+            return None
+        out = {}
+        for key, amount in value.items():
+            if not isinstance(key, str) or not ERROR_CLASS_RE.fullmatch(key):
+                return None
+            amount = _lenient_amount(amount, MAX_COST)
+            if amount is None:
+                return None
+            out[key] = amount
+        return out
+
+    @field_validator("shadow_eval_score", mode="before")
+    @classmethod
+    def _shadow_eval_score(cls, value: Any) -> float | None:
+        return _lenient_amount(value, 1.0)
 
     @field_validator("budget_state", mode="before")
     @classmethod
@@ -422,6 +451,9 @@ ATTEMPT_PROVIDER_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 ATTEMPT_MODEL_RE = re.compile(r"[A-Za-z0-9_.:/@+=-]{1,256}")
 # The gateway keeps at most MAX_ATTEMPT_RECORDS (32) attempts per request.
 MAX_FALLBACK_CHAIN = 32
+# cost_breakdown components (#25): input, output, cache_read, cache_write,
+# reasoning, audio, web_search, ... with room to spare.
+MAX_COST_COMPONENTS = 32
 ERROR_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 # Outcome signal classes (#44), as packages/sdk/prompt_shields/outcome_signals.py
 # SIGNAL_CLASSES defines them (a test keeps the two in step). Version 1.
@@ -488,6 +520,14 @@ ROUTE_FIELDS = (
     "fallback_chain",
     "counterfactual_cost",
     "baseline_id",
+)
+
+# The remaining PRD 0001 §7.12 per-call fields (#25, migration 069),
+# stored as sent once validated.
+COST_EVAL_FIELDS = (
+    "price_catalog_version",
+    "cost_breakdown",
+    "shadow_eval_score",
 )
 
 # Budget and cache fields (#28, #29, #33), stored as sent once validated.
@@ -574,6 +614,7 @@ LENIENT_FIELDS = (
     "usage_source",
 ) + (
     ROUTE_FIELDS
+    + COST_EVAL_FIELDS
     + BUDGET_CACHE_FIELDS
     + LEARNER_FIELDS
     + IDENTITY_TRACE_FIELDS
@@ -912,6 +953,7 @@ async def _store_events(db, tenant_id, events: list[IngestEvent]) -> int:
             **{
                 name: getattr(event, name)
                 for name in ROUTE_FIELDS
+                + COST_EVAL_FIELDS
                 + BUDGET_CACHE_FIELDS
                 + LEARNER_FIELDS
                 + STORED_AS_SENT_IDENTITY_FIELDS
