@@ -43,8 +43,8 @@ Redis calls.
 | Field | Meaning |
 |---|---|
 | `id` | 1-64 characters of `[A-Za-z0-9_.:-]`, unique in the section. Named in 429s, metrics and security events |
-| `scope` | What the rule counts per: `global` (all calls together), `virtual_key` (`x-portkey-virtual-key`, else a SHA-256 fingerprint of the caller's provider key), `team` / `project` (`X-PS-Team` / `X-PS-Project`), `user` (the verified OIDC subject; needs `PS_OIDC_ENABLED`) |
-| `subjects` | Optional: only these scope values (not with `global`). For `user`, the OIDC `sub` claim; for `virtual_key`, the `x-portkey-virtual-key` id (a provider key is `key:` plus the first 16 hex characters of its SHA-256) |
+| `scope` | What the rule counts per: `global` (all calls together), `virtual_key` (the id of the Prompt Shields [virtual key](/guides/gateway-virtual-keys) the call was made with; else `x-portkey-virtual-key`, else a SHA-256 fingerprint of the caller's provider key), `team` / `project` (`X-PS-Team` / `X-PS-Project`), `user` (the verified OIDC subject; needs `PS_OIDC_ENABLED`) |
+| `subjects` | Optional: only these scope values (not with `global`). For `user`, the OIDC `sub` claim; for `virtual_key`, the Prompt Shields virtual key id or the `x-portkey-virtual-key` id (a provider key is `key:` plus the first 16 hex characters of its SHA-256) |
 | `match` | Optional `model`, `provider` and `route`, each a string or array, `*` as a wildcard. The model is the routed model when the router changed it |
 | `rpm`, `tpm`, `tpd`, `concurrency` | At least one, positive integers |
 | `on_store_error` | `open` (default) or `closed`, see below |
@@ -56,6 +56,12 @@ declared by the caller, not authenticated: rules on them are attribution, as
 with [budgets](/guides/routing#spend-budgets); `global`, `virtual_key` and (with OIDC)
 `user` are enforcement against the caller. Scope values are hashed before
 they reach Redis.
+
+
+Limits can also be set on a Prompt Shields virtual key itself (`rate_limits`
+on the key, see [Virtual Keys](/guides/gateway-virtual-keys)): they apply as
+one more rule, `virtual-key`, of scope `virtual_key` on that key's id,
+alongside these rules, also when no rules are configured.
 
 ## How calls are counted
 

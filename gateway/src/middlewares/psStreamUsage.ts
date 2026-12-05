@@ -27,12 +27,18 @@ export const STREAM_USAGE_INJECTED_KEY = 'psStreamUsageInjected';
 export const STREAM_USAGE_SIDEBAND_KEY = 'psStreamUsageSideband';
 
 /**
- * Gateway providers that forward `stream_options` verbatim and return the
- * OpenAI chunk stream unchanged. Providers that send usage on every stream
- * anyway (Anthropic, Vertex, Bedrock, Groq, Together, Fireworks) need no
- * injection.
+ * Gateway providers that only send stream usage when asked, and whose
+ * client stream is the OpenAI chunk stream (as sent, or rebuilt by the
+ * provider's stream transform with `usage` last), so stripping restores
+ * the bytes the client would have got: OpenAI, Azure OpenAI, DeepSeek and
+ * xAI. Providers that send usage on every stream anyway need no injection,
+ * and get none: asking could move their usage to an extra chunk and change
+ * the client's stream. Those are Anthropic, Vertex AI, Bedrock, Groq
+ * (`x_groq.usage`), Together and Fireworks (usage on the last chunk) and
+ * OpenRouter (always sends usage; a client's own `include_usage` is mapped
+ * to its `usage` parameter).
  */
-export const DEFAULT_PROVIDERS = ['openai', 'azure-openai'];
+export const DEFAULT_PROVIDERS = ['openai', 'azure-openai', 'deepseek', 'x-ai'];
 
 /**
  * Azure OpenAI accepts `stream_options` from this API version on (and on

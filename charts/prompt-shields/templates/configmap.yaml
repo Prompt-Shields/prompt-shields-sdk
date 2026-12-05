@@ -51,6 +51,15 @@ data:
   PS_RATELIMIT_REDIS_URL: {{ . | quote }}
   {{- end }}
   {{- end }}
+  {{- $vk := .Values.gateway.virtualKeys }}
+  {{- if $vk.enabled }}
+  PS_VIRTUAL_KEYS_ENABLED: "true"
+  PS_VIRTUAL_KEYS_CACHE_SECONDS: {{ toString (int64 $vk.cacheSeconds) | quote }}
+  PS_VIRTUAL_KEYS_ALLOW_HTTP: {{ ternary "true" "false" $vk.allowHttp | quote }}
+  {{- with $vk.redis.url }}
+  PS_VIRTUAL_KEYS_REDIS_URL: {{ . | quote }}
+  {{- end }}
+  {{- end }}
   {{- if .Values.gateway.routePolicy }}
   PS_ROUTE_POLICY_FILE: /etc/prompt-shields/route-policy/route-policy.json
   PS_ROUTE_POLICY_RELOAD_SECONDS: {{ toString (int64 .Values.gateway.routePolicyReloadSeconds) | quote }}

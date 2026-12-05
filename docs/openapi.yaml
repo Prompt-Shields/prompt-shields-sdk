@@ -2789,6 +2789,14 @@ components:
           type: string
           enum: [round_robin, least_recently_limited]
           description: How the gateway picks among a provider's credentials in the pool
+        rate_limits:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyRateLimits'
+          nullable: true
+        budget:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyBudget'
+          nullable: true
         credentials:
           type: array
           description: The pool, in order (masked)
@@ -2841,6 +2849,8 @@ components:
         - principal_id
         - allowed_models
         - strategy
+        - rate_limits
+        - budget
         - credentials
         - created_by
         - expires_at
@@ -2848,6 +2858,70 @@ components:
         - created_at
         - updated_at
         - last_resolved_at
+
+    VirtualKeyRateLimits:
+      type: object
+      additionalProperties: false
+      description: >-
+        Limits on the key itself, enforced by the gateway on the key id (rule
+        `virtual-key`, scope `virtual_key`) on top of the central policy's
+        `rate_limits`; the strictest applies. At least one; positive integers.
+      minProperties: 1
+      properties:
+        rpm:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Requests per minute
+        tpm:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Tokens per minute (estimated, corrected to reported usage)
+        tpd:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Tokens per UTC day
+        concurrency:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Calls in flight
+
+    VirtualKeyBudget:
+      type: object
+      additionalProperties: false
+      description: >-
+        The key's own budget, enforced by the gateway on the key id (budget
+        `virtual-key`, scope `virtual_key`) on top of the central policy's
+        budgets: a budget.v1 entry (schemas/budget/) without id, scope and
+        subject.
+      required: [window, mode]
+      properties:
+        window:
+          type: string
+          enum: [day, week, month]
+          description: UTC day, ISO week or calendar month
+        limit_usd:
+          type: number
+          minimum: 0
+          nullable: true
+          description: Exactly one of limit_usd and limit_tokens
+        limit_tokens:
+          type: integer
+          minimum: 0
+          nullable: true
+        mode:
+          type: string
+          enum: [warn, downgrade, block]
+          description: "`downgrade` needs limit_usd"
+        warn_at:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+          nullable: true
+          description: Share of the limit that counts as `warn` (default 0.8)
 
     VirtualKeyWithSecret:
       allOf:
@@ -2903,6 +2977,16 @@ components:
           type: string
           format: date-time
           nullable: true
+        rate_limits:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyRateLimits'
+          nullable: true
+          description: Omitted or `null` = no limits of its own
+        budget:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyBudget'
+          nullable: true
+          description: Omitted or `null` = no budget of its own
 
     UpdateVirtualKeyRequest:
       type: object
@@ -2930,6 +3014,16 @@ components:
           format: date-time
           nullable: true
           description: New expiry; `null` clears it
+        rate_limits:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyRateLimits'
+          nullable: true
+          description: Replaces the key's limits; `null` removes them (within the gateways' 30 s cache)
+        budget:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyBudget'
+          nullable: true
+          description: Replaces the key's budget (spend already counted this period is kept); `null` removes it
 
     ResolveVirtualKeyRequest:
       type: object
@@ -2958,7 +3052,7 @@ components:
           description: How long the gateway may cache this answer (30)
         virtual_key:
           type: object
-          required: [id, name, team_id, project_id, principal_id, user_id, allowed_models, strategy, expires_at]
+          required: [id, name, team_id, project_id, principal_id, user_id, allowed_models, strategy, expires_at, rate_limits, budget]
           properties:
             id:
               type: string
@@ -2992,6 +3086,14 @@ components:
             expires_at:
               type: string
               format: date-time
+              nullable: true
+            rate_limits:
+              allOf:
+                - $ref: '#/components/schemas/VirtualKeyRateLimits'
+              nullable: true
+            budget:
+              allOf:
+                - $ref: '#/components/schemas/VirtualKeyBudget'
               nullable: true
         credentials:
           type: array
