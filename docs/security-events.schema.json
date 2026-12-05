@@ -24,6 +24,9 @@
     },
     {
       "$ref": "#/$defs/policy_denied"
+    },
+    {
+      "$ref": "#/$defs/pii_pseudonymised"
     }
   ],
   "$defs": {
@@ -896,8 +899,25 @@
           "enum": [
             "payload_too_large",
             "length_required",
-            "unsupported_guardrail"
+            "unsupported_guardrail",
+            "pseudonymisation_unsupported"
           ]
+        },
+        "ps.pseudonymisation.reason": {
+          "enum": [
+            "unsupported_endpoint",
+            "config_override",
+            "non_json_body",
+            "provider_state",
+            "token_input",
+            "pseudonymisation_failed",
+            "invalid_header"
+          ],
+          "description": "With pseudonymisation_unsupported (#350): what could not be pseudonymised."
+        },
+        "ps.pseudonymisation.source": {
+          "enum": ["policy", "header"],
+          "description": "policy: the central pseudonymisation section or PS_PSEUDONYMISE; header: the caller's X-PS-Pseudonymise opt-in."
         },
         "http.response.status_code": {
           "type": "integer"
@@ -1076,6 +1096,148 @@
         "http.request.method",
         "http.response.status_code",
         "ps.policy.reason"
+      ],
+      "additionalProperties": false
+    },
+    "pii_pseudonymised": {
+      "type": "object",
+      "description": "The gateway replaced PII values in a call's prompt with placeholders before it went upstream (#350). Counts and category names only.",
+      "properties": {
+        "@timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 UTC time the event was recorded."
+        },
+        "ps.schema_version": {
+          "const": "1.0.0"
+        },
+        "event.id": {
+          "type": "string",
+          "description": "Random id of this event."
+        },
+        "event.name": {
+          "const": "pii.pseudonymised"
+        },
+        "event.kind": {
+          "enum": ["alert", "event"],
+          "description": "ECS event.kind."
+        },
+        "event.category": {
+          "type": "array",
+          "items": {
+            "enum": ["intrusion_detection", "authentication", "network"]
+          },
+          "description": "ECS event.category."
+        },
+        "event.outcome": {
+          "enum": ["success", "failure", "unknown"],
+          "description": "ECS event.outcome."
+        },
+        "log.logger": {
+          "const": "ps.security",
+          "description": "Filter on this to route security events."
+        },
+        "service.name": {
+          "const": "prompt-shields-gateway"
+        },
+        "vendor_product": {
+          "const": "Prompt Shields Gateway",
+          "description": "Splunk CIM vendor_product."
+        },
+        "severity": {
+          "enum": ["informational", "low", "medium", "high"],
+          "description": "Splunk CIM severity."
+        },
+        "action": {
+          "enum": ["allowed", "blocked", "failure"],
+          "description": "Splunk CIM action."
+        },
+        "signature": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Splunk CIM signature: check id, PII category or rejection reason."
+        },
+        "ps.request_id": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "x-portkey-trace-id when it is a short token, else generated once per request."
+        },
+        "http.route": {
+          "type": "string",
+          "description": "Matched route pattern, e.g. /v1/chat/completions."
+        },
+        "http.request.method": {
+          "type": "string"
+        },
+        "ps.tenant": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "PS_SECURITY_EVENTS_TENANT, when set."
+        },
+        "ps.business_unit": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Workspace: the X-PS-Business-Unit header."
+        },
+        "ps.environment": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "The X-PS-Environment header."
+        },
+        "gen_ai.provider.name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "gen_ai.request.model": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "ps.pseudonymisation.surface": {
+          "enum": [
+            "chat",
+            "messages",
+            "responses",
+            "completions",
+            "embeddings"
+          ],
+          "description": "The request shape pseudonymised."
+        },
+        "ps.pseudonymisation.source": {
+          "enum": ["policy", "header"],
+          "description": "policy: the central pseudonymisation section or PS_PSEUDONYMISE; header: the caller's X-PS-Pseudonymise opt-in."
+        },
+        "ps.pii.count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Distinct values replaced, all categories."
+        },
+        "ps.pseudonymisation.categories": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Categories replaced, sorted and comma separated (e.g. email,phone). Never values."
+        }
+      },
+      "required": [
+        "@timestamp",
+        "ps.schema_version",
+        "event.id",
+        "event.name",
+        "event.kind",
+        "event.category",
+        "event.outcome",
+        "log.logger",
+        "service.name",
+        "vendor_product",
+        "severity",
+        "action",
+        "signature",
+        "ps.request_id",
+        "http.route",
+        "http.request.method",
+        "ps.pseudonymisation.surface",
+        "ps.pseudonymisation.source",
+        "ps.pii.count",
+        "ps.pseudonymisation.categories"
       ],
       "additionalProperties": false
     }

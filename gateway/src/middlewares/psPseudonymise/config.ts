@@ -13,9 +13,10 @@
  *
  * `on_unsupported: refuse` (the default) refuses, with a 400 and before any
  * upstream call, model calls the gateway cannot pseudonymise: endpoints
- * other than Chat Completions, Messages and Responses (embeddings,
- * completions, files, batches, realtime, proxied paths ...), non-JSON
- * bodies, and Responses calls that continue provider-side state
+ * other than Chat Completions, Messages, Responses, completions and
+ * embeddings (images, audio, files, batches, realtime, proxied paths ...),
+ * non-JSON bodies, completions and embeddings sent as token ids, and
+ * Responses calls that continue provider-side state
  * (`previous_response_id`, `conversation`: the provider would hold
  * placeholders minted by an earlier request, so a placeholder could be
  * restored to another request's value). `passthrough` sends those as they

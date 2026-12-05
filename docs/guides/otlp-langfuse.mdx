@@ -64,14 +64,14 @@ X-PS-Session-Id: chat-123
 X-PS-User-Id: alice@example.com
 ```
 
-The gateway sends only the SHA-256 hash of `X-PS-User-Id` (with gateway OIDC,
-the subject hash instead; nothing with `PS_OIDC_TELEMETRY_SUBJECT=off`).
+The gateway sends only a hash of `X-PS-User-Id` (with gateway OIDC, the
+subject hash instead, keyed with `PS_OIDC_SUBJECT_SALT`; nothing with
+`PS_OIDC_TELEMETRY_SUBJECT=off`). See [User hash salt](#user-hash-salt).
 `X-PS-User-Id` is caller-declared: the gateway does not verify it, so any
 caller can put any value there. It only labels spans for grouping in the
 backend; budgets, rate limits and access policy never read it. When a
 request carries a verified OIDC identity, the header is ignored and cannot
-replace the subject hash. The SHA-256 of a guessable id (an email address)
-can be reversed by guessing, so prefer an opaque id. The
+replace the subject hash. The
 endpoint must pass the gateway's egress check: a self-hosted Langfuse on a
 private address needs its host in `TRUSTED_CUSTOM_HOSTS`. On Kubernetes, put
 `LANGFUSE_SECRET_KEY` in the gateway's secret, not in `values.yaml`.
@@ -85,7 +85,7 @@ private address needs its host in `TRUSTED_CUSTOM_HOSTS`. On Kubernetes, put
 | Usage | `langfuse.observation.usage_details` (`{"input", "output"}`), `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` |
 | Cost | `langfuse.observation.cost_details` (`{"total"}`), `gen_ai.usage.cost` (USD) |
 | Session | `langfuse.session.id`, `session.id`, `gen_ai.conversation.id` |
-| User | `langfuse.user.id`, `user.id` (a SHA-256 hash, never the raw id) |
+| User | `langfuse.user.id`, `user.id` (HMAC-SHA-256 with `PS_USER_HASH_SALT`, else SHA-256; never the raw id) |
 | Environment | `langfuse.environment` (`environment=` / `X-PS-Environment`) |
 | Trace name | `langfuse.trace.name` (`chat <model>`) |
 | Where it ran (SDK, Claude on Vertex AI / Bedrock) | `cloud.region`, `cloud.provider`, `ps.served_jurisdiction`, `ps.endpoint_scope`, `ps.cloud_project` / `cloud.account.id` (metadata) |
@@ -119,6 +119,49 @@ Langfuse computes its own cost for models it knows; the span's
 `cost_details` carries the Prompt Shields price, so Langfuse shows the same
 cost as the Prompt Shields dashboards.
 
+## User hash salt
+
+Spans carry a hash of the user id, never the id itself. Set
+**`PS_USER_HASH_SALT`** to a long random secret (for example
+`openssl rand -hex 32`) on the gateway and on every SDK app of a deployment:
+the hash is then HMAC-SHA-256 of the id keyed with it (64 hex characters),
+which nobody without the secret can match to a guessed id. Gateway and SDK use
+the same algorithm, so one user id hashes to the same `user.id` from both
+sides and Langfuse shows one user. Keep it in a secret store (the gateway's
+Kubernetes secret, not `values.yaml`) and keep it stable: changing it changes
+every user's hash, so the backend then sees new users.
+
+**Without a salt** (the default, for backwards compatibility) the hash stays
+the plain SHA-256 of the id, as before this setting existed. The SHA-256 of a
+guessable id (an email address, an employee number) can be reversed by
+hashing candidates, so the gateway (`[PS OTel] PS_USER_HASH_SALT is not set`)
+and the SDK (logger `prompt_shields.otlp`) log a warning once per process
+the first time they hash a user id without one. Nothing is refused: spans
+keep flowing, and setting the salt later only changes hashes from then on.
+
+The gateway's OIDC subject hash is unchanged: it is keyed with
+`PS_OIDC_SUBJECT_SALT` and covers verified identities; `PS_USER_HASH_SALT`
+covers the caller-declared `X-PS-User-Id` and the SDK's `user_id`.
+
+The collector, when it receives these spans (`/ingest/otel/v1/traces`),
+hashes the span's user hash again with the tenant's own salt
+([Agent traces](/guides/agent-traces)), as it does for any user id it is
+sent. To erase such a user's spans with
+`POST /api/v1/admin/users/erase`, send the id as the span carried it, the
+salted hash:
+
+```python
+import os
+
+from prompt_shields.otlp import user_hash
+
+user_hash("alice@example.com", salt=os.environ["PS_USER_HASH_SALT"])
+```
+
+Usage events the SDK sends to the collector carry the raw `user_id`, so they
+are erased with the raw id as before. Spans already in an external backend
+(Langfuse) must be erased there.
+
 ## Any OTLP backend (SDK)
 
 `prompt_shields.configure_otlp()` (or `PS_OTLP_EXPORT=true`) reads the
@@ -138,7 +181,7 @@ standard variables:
 | `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | | resource attributes |
 | `OTEL_SDK_DISABLED` | | `true` turns the export off |
 | `PS_OTLP_CAPTURE_CONTENT` / `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | off | see below |
-| `PS_OTLP_USER_HASH_SALT` | | key for an HMAC-SHA-256 user hash |
+| `PS_USER_HASH_SALT` | | key for the HMAC-SHA-256 user hash, the same as the gateway's (see [User hash salt](#user-hash-salt)); `PS_OTLP_USER_HASH_SALT` still works and wins when both are set |
 | `PS_OTLP_SDK_SPANS` | `attach` | `export`: send a span even when the call has a recording SDK span (see above) |
 
 Keyword arguments override the environment:
