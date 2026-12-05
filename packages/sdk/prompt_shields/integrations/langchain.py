@@ -25,6 +25,8 @@ run tree and joined to the active context. Call
 `prompt_shields.tracing.instrument_http()` once so a model's request to the
 gateway carries its `traceparent` and HTTP calls inside tools become child
 spans.
+Chat spans carry the (redacted) messages only with content capture on
+(`prompt_shields.tracing.capture_content()`).
 
 To attach a handler to every run without passing `callbacks`, call
 `register()` (once, after `instrument()`); `unregister()` detaches it. Runs
@@ -40,6 +42,7 @@ from uuid import UUID
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.tracers.context import register_configure_hook
 
+from prompt_shields import tracing
 from prompt_shields.instrumentation import (
     _FRAMEWORK_CALL,
     FrameworkCall,
@@ -230,7 +233,10 @@ class PromptShieldsCallbackHandler(BaseCallbackHandler):
                                    sdk_span=self._spans.span_of(run_id),
                                    flush=False)
             finally:
-                self._spans.end(run_id, fields=fields)
+                self._spans.end(
+                    run_id, fields=fields,
+                    messages=run.messages if run is not None else None,
+                    outputs=_outputs(response) if tracing.capture_content() else None)
             if emitted:
                 flush_telemetry()
         except Exception as e:  # noqa: BLE001 - fail-open
@@ -273,6 +279,17 @@ def _name(serialized: Any) -> str | None:
     if isinstance(ids, list) and ids and isinstance(ids[-1], str):
         return ids[-1]
     return None
+
+
+def _outputs(result: Any) -> list[str]:
+    """The answer texts of an `LLMResult` (content capture only)."""
+    texts = []
+    for batch in getattr(result, "generations", None) or []:
+        for gen in batch or []:
+            text = getattr(gen, "text", None)
+            if isinstance(text, str) and text:
+                texts.append(text)
+    return texts
 
 
 def _extract(result: Any) -> dict:
