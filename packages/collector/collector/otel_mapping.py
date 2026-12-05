@@ -70,6 +70,10 @@ class GenAISpan:
     trace_id: str | None = None
     # ps.usage_source (#389): "provider" or "estimated" (Prompt Shields spans).
     usage_source: str | None = None
+    # ps.served.provider (#390): the provider that answered, set by the
+    # gateway and the SDK router; differs from vendor after a fallback.
+    # Stored as the event's served_provider; vendor (pricing) is unchanged.
+    served_provider: str | None = None
 
     @property
     def model(self) -> str | None:
@@ -231,11 +235,17 @@ def map_span(span: dict, resource_attrs: dict[str, Any]) -> GenAISpan | None:
         session_id=_str(attrs.get("gen_ai.conversation.id")),
         trace_id=normalize_id(span.get("traceId"), 16),
         usage_source=_usage_source(attrs.get("ps.usage_source")),
+        served_provider=_served_provider(attrs.get("ps.served.provider")),
     )
 
 
 def _usage_source(value: Any) -> str | None:
     return value if value in ("provider", "estimated") else None
+
+
+def _served_provider(value: Any) -> str | None:
+    text = _str(value)
+    return text.lower() if text is not None else None
 
 
 _COUNT_ATTRIBUTES = (
@@ -254,6 +264,7 @@ _STRING_ATTRIBUTES = (
     "gen_ai.response.model",
     "gen_ai.operation.name",
     "gen_ai.conversation.id",
+    "ps.served.provider",
 )
 
 
