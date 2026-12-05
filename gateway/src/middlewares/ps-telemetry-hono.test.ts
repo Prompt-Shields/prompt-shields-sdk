@@ -8,6 +8,7 @@ process.env.PS_TELEMETRY_MAX_ATTEMPTS = '1';
 
 import { Hono } from 'hono';
 import { psTelemetry } from './ps-telemetry';
+import { psPseudonymise } from './psPseudonymise';
 
 function makeApp(handler: (c: any) => any, seedRoute?: any) {
   const app = new Hono();
@@ -159,6 +160,30 @@ describe('psTelemetry (Hono adapter)', () => {
       budget_action: 'downgraded',
       budget_id: 'mkt-monthly',
     });
+  });
+
+  test('counts the values psPseudonymise replaced (#350), never the values', async () => {
+    const app = new Hono();
+    app.use(
+      '/v1/chat/completions',
+      psPseudonymise(() => ({ enabled: true, onUnsupported: 'refuse' }), {})
+    );
+    app.use('/v1/chat/completions', psTelemetry());
+    app.post('/v1/chat/completions', (c) => c.json({ model: 'gpt-4o-mini' }));
+    await post(app, {
+      model: 'gpt-4o-mini',
+      messages: [
+        { role: 'user', content: 'mail kari@example.no, 555-123-4567' },
+      ],
+    });
+    await flush();
+    expect(sent.events[0].pseudonymised_entities).toBe(2);
+    expect(JSON.stringify(sent)).not.toContain('kari@example.no');
+
+    // Nothing replaced: no field.
+    await post(app, { model: 'gpt-4o-mini', messages: [] });
+    await flush();
+    expect(sent.events[0]).not.toHaveProperty('pseudonymised_entities');
   });
 
   test('never includes provider credentials in the event', async () => {

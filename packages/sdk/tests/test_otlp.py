@@ -6,6 +6,7 @@ capture off by default, and dual export next to the collector."""
 import base64
 import gzip
 import json
+import logging
 import struct
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -37,7 +38,8 @@ def _clean_registry(monkeypatch):
                  "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
                  "OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
                  "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST",
-                 "LANGFUSE_BASE_URL", "PS_OTLP_USER_HASH_SALT"):
+                 "LANGFUSE_BASE_URL", "PS_OTLP_USER_HASH_SALT",
+                 "PS_USER_HASH_SALT"):
         monkeypatch.delenv(name, raising=False)
     otlp.shutdown_otlp(timeout=0)
     otlp._env_checked = True  # tests configure explicitly
@@ -262,6 +264,47 @@ def test_user_hash_salt_is_hmac():
     assert user_hash("u", "salt") != user_hash("u")
     span = build_span(EVENT, [], _cfg(user_hash_salt="s3"))
     assert _attrs(span)["ps.user.hash"] == user_hash("alice@example.com", "s3")
+
+
+# Shared vector: gateway/src/middlewares/psOtel.langfuse.test.ts checks the same
+# value, so the gateway and SDK hash a user alike under one PS_USER_HASH_SALT.
+SALTED_CAROL = "ba75d52c29b2f4d7e07c94de80142eb6bfe215bc7cf11b63d985075069575e43"
+
+
+def test_user_hash_matches_gateway_vector():
+    assert user_hash("carol@corp.example", "deployment-secret") == SALTED_CAROL
+    span = build_span({**EVENT, "user_id": "carol@corp.example"}, [],
+                      _cfg(user_hash_salt="deployment-secret"))
+    attrs = _attrs(span)
+    assert attrs["ps.user.hash"] == attrs["user.id"] == SALTED_CAROL
+
+
+def test_user_hash_salt_from_env():
+    base = {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://c"}
+    assert OTLPConfig.from_env(base).user_hash_salt is None
+    assert OTLPConfig.from_env({**base, "PS_USER_HASH_SALT": " "}).user_hash_salt is None
+    assert OTLPConfig.from_env(
+        {**base, "PS_USER_HASH_SALT": "shared"}).user_hash_salt == "shared"
+    # The older SDK-only name keeps working and wins when both are set.
+    assert OTLPConfig.from_env(
+        {**base, "PS_OTLP_USER_HASH_SALT": "sdk"}).user_hash_salt == "sdk"
+    assert OTLPConfig.from_env(
+        {**base, "PS_USER_HASH_SALT": "shared",
+         "PS_OTLP_USER_HASH_SALT": "sdk"}).user_hash_salt == "sdk"
+
+
+def test_unsalted_user_hash_warns_once(monkeypatch, caplog):
+    monkeypatch.setattr(otlp, "_warned_unsalted", False)
+    with caplog.at_level(logging.WARNING, logger="prompt_shields.otlp"):
+        build_span(EVENT, [], _cfg(user_hash_salt="s3"))
+        build_span({**EVENT, "user_id": None}, [], _cfg())
+        assert not caplog.records
+        build_span(EVENT, [], _cfg())
+        build_span({**EVENT, "user_id": "bob"}, [], _cfg())
+    msgs = [r.getMessage() for r in caplog.records]
+    assert len(msgs) == 1
+    assert "PS_USER_HASH_SALT" in msgs[0]
+    assert "alice@example.com" not in msgs[0]
 
 
 def test_cost_comes_from_the_shared_price_table():
