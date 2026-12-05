@@ -9,7 +9,7 @@ import { Counter, defaultRegistry, Gauge } from '../psMetrics/registry';
 export const budgetSpendUsd = defaultRegistry.register(
   new Gauge(
     'ps_gateway_budget_spend_usd',
-    'Spend counted against a budget in its current window (settled plus in-flight reservations), as last seen by this replica, in USD.',
+    'Spend counted against a budget in its current window, as last seen by this replica (settled plus in-flight reservations at a check, the settled counter after a call), in USD.',
     ['budget', 'window']
   )
 );
@@ -36,7 +36,7 @@ export const budgetStoreErrorsTotal = defaultRegistry.register(
 export const budgetSpendTokens = defaultRegistry.register(
   new Gauge(
     'ps_gateway_budget_spend_tokens',
-    'Tokens counted against a token budget in its current window (settled plus in-flight reservations), as last seen by this replica.',
+    'Tokens counted against a token budget in its current window, as last seen by this replica (settled plus in-flight reservations at a check, the settled counter after a call).',
     ['budget', 'window']
   )
 );
