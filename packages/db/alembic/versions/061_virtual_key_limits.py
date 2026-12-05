@@ -12,8 +12,7 @@ Revision ID: 061
 Revises: 063
 Create Date: 2026-12-05
 
-Chained from 063 (cost reconciliation, #418); ids are not in order. Was
-lands first.
+Chained from 063 (cost reconciliation, #418); ids are not in order.
 """
 
 from collections.abc import Sequence
