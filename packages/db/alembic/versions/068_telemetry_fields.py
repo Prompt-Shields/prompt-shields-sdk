@@ -19,7 +19,7 @@ in the erasure order. Nullable with no default: existing rows and events
 without the fields are unaffected.
 
 Revision ID: 068
-Revises: 063
+Revises: 065
 Create Date: 2026-12-05
 """
 
@@ -29,7 +29,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "068"
-down_revision: str | None = "063"
+down_revision: str | None = "065"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
