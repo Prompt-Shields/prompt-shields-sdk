@@ -639,6 +639,11 @@ of a spaCy model. That needs `pip install 'prompt-shields[ner]'` and a model
 (`python -m spacy download xx_ent_wiki_sm`). It finds more names, but it also
 reports many more false positives.
 
+The gateway has a TypeScript port of the rule-based detector
+(`detectPiiCategoriesExtended` in `gateway/src/middlewares/router/piiExtended.ts`),
+kept identical by shared vectors (`schemas/pii-extended/vectors.v1.json`). The
+gateway does not call it yet. The spaCy backend is SDK only.
+
 Recall per category and locale is in `benchmarks/pii/README.md`. Use these
 categories for detection and telemetry only. They must not be used to block
 requests until security signs off their thresholds.

@@ -23,6 +23,11 @@ These are signals for detection and telemetry only. They must not be used to
 block requests until security signs off their thresholds (#35, #351); the
 measured recall is in ``benchmarks/pii/README.md``.
 
+The rule-based part is ported to the gateway
+(``gateway/src/middlewares/router/piiExtended.ts``). Both are checked against
+``schemas/pii-extended/vectors.v1.json`` (``benchmarks/pii/gen_extended_vectors.py``):
+change a rule or word list here, regenerate it, and update the port.
+
 Pure Python and linear in the input for the rule-based part. Detects
 presence only; matched text is never returned, logged or stored.
 """
@@ -306,21 +311,29 @@ _VOCAB: dict[str, dict[str, frozenset[str]]] = {
 _STEM_LENGTHS = {
     cat: sorted({len(s) for s in v["stems"]}) for cat, v in _VOCAB.items()
 }
+# First words of the multi-word phrases: a bigram or trigram is only built
+# after one of them, which keeps long inputs cheap.
+_PHRASE_HEADS = {
+    cat: frozenset(p.split(" ", 1)[0] for p in v["phrases"] if " " in p)
+    for cat, v in _VOCAB.items()
+}
 
 
 def _vocabulary_categories(toks: list[re.Match]) -> set[str]:
     found: set[str] = set()
     words = [m.group() for m in toks]
     lower = [w.lower() for w in words]
+    n = len(lower)
     for cat, vocab in _VOCAB.items():
         phrases, stems, acronyms = vocab["phrases"], vocab["stems"], vocab["acronyms"]
-        lengths = _STEM_LENGTHS[cat]
+        lengths, heads = _STEM_LENGTHS[cat], _PHRASE_HEADS[cat]
         for i, w in enumerate(lower):
             if (w in phrases or words[i] in acronyms
                     or any(w[:k] in stems for k in lengths if k <= len(w))
-                    or (i + 1 < len(lower) and f"{w} {lower[i + 1]}" in phrases)
-                    or (i + 2 < len(lower)
-                        and f"{w} {lower[i + 1]} {lower[i + 2]}" in phrases)):
+                    or (w in heads and (
+                        (i + 1 < n and f"{w} {lower[i + 1]}" in phrases)
+                        or (i + 2 < n
+                            and f"{w} {lower[i + 1]} {lower[i + 2]}" in phrases)))):
                 found.add(cat)
                 break
     return found
