@@ -8,8 +8,13 @@
  * document's budgets and on_store_error; the namespace and the store stay
  * the gateway's own (PS_BUDGET_NAMESPACE, else the local document's, else
  * "default"). A section with no budgets turns budgets off.
+ *
+ * The `budgets` sections of the team and project a call names (#340) are
+ * extra layers on top (budgetLayers): same store, their own counters
+ * (namespace `<namespace>/team:<id>` or `<namespace>/project:<id>`), so a
+ * team's `global` budget counts that team's calls only.
  */
-import { centralBudgets } from '../policyPull/state';
+import { centralBudgetLayers, centralBudgets } from '../policyPull/state';
 import {
   Budget,
   BudgetConfig,
@@ -100,6 +105,57 @@ function centralRuntime(
   }
   central = { from: section, runtime: next };
   return next;
+}
+
+const layerRuntimes = new WeakMap<
+  CentralBudgets,
+  { key: string; runtime: BudgetRuntime }
+>();
+
+/**
+ * The runtimes of the budgets sections of the team and project a call names
+ * (centralBudgetLayers), on the store of `base` (else the shared store).
+ * Empty when they have none of their own.
+ */
+export function budgetLayers(
+  env: Record<string, string | undefined>,
+  team?: string,
+  project?: string
+): BudgetRuntime[] {
+  const layers = centralBudgetLayers(team, project);
+  if (!layers.length) return [];
+  const base =
+    runtime ??
+    sharedStore ??
+    (sharedStore = {
+      store: new MemoryBudgetStore(),
+      reservationTtlMs: reservationTtlOf(env),
+    });
+  const namespace =
+    env.PS_BUDGET_NAMESPACE || runtime?.config.namespace || 'default';
+  const out: BudgetRuntime[] = [];
+  for (const { origin, section } of layers) {
+    if (!section.budgets.length) continue;
+    const ns = `${namespace}/${origin}`;
+    const cached = layerRuntimes.get(section);
+    if (cached && cached.key === ns && cached.runtime.store === base.store) {
+      out.push(cached.runtime);
+      continue;
+    }
+    const next: BudgetRuntime = {
+      config: {
+        namespace: ns,
+        onStoreError: section.onStoreError,
+        budgets: section.budgets,
+      },
+      store: base.store,
+      reservationTtlMs: base.reservationTtlMs,
+    };
+    exportLimits(section.budgets);
+    layerRuntimes.set(section, { key: ns, runtime: next });
+    out.push(next);
+  }
+  return out;
 }
 
 /** The runtime, building an in-memory one from PS_BUDGETS on first use. */

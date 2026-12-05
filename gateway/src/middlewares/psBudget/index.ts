@@ -4,7 +4,11 @@
  * calling service, requested model or the whole deployment, by UTC day, ISO
  * week or month, from PS_BUDGETS or PS_BUDGETS_FILE, or the central policy's
  * `budgets` section. Spend lives in the shared counters (./keys.ts), in Redis
- * for every replica and the SDK.
+ * for every replica and the SDK. The central `budgets` sections of the team
+ * and project a call names in X-PS-Team / X-PS-Project (#340; set from the
+ * key's binding on a virtual-key call) apply on top, with counters of their
+ * own (./runtime.ts budgetLayers): a header can add budgets, never remove
+ * the tenant's.
  *
  * Per billed call, mounted after psRouter (it sees the routed model and its
  * estimate) and before psTelemetry (served calls carry budget_state; a
@@ -104,6 +108,7 @@ import {
 import { notifyThresholds, thresholdCrossings } from './notify';
 import {
   BudgetRuntime,
+  budgetLayers,
   getBudgetRuntime,
   virtualKeyBudgetRuntime,
 } from './runtime';
@@ -157,6 +162,8 @@ export type BudgetAttributes = Partial<
 
 export interface Matched {
   budget: Budget;
+  /** The counter namespace (a team or project layer has its own). */
+  namespace: string;
   subject: string;
   period: string;
   key: string;
@@ -207,6 +214,7 @@ export function matchBudgets(
     const period = periodOf(budget.window, nowMs);
     out.push({
       budget,
+      namespace: config.namespace,
       subject,
       period,
       key: counterKey(
@@ -568,20 +576,36 @@ export function psBudget(options: PsBudgetOptions = {}) {
     const path = c.req.path;
     if (isMcpProxyPath(path) || !BILLED_PATHS.has(path)) return next();
     const vars = env<Record<string, string | undefined>>(c);
-    const policyRuntime: BudgetRuntime | null = getBudgetRuntime(vars);
+    const base: BudgetRuntime | null = getBudgetRuntime(vars);
+    // PS fork (#343): the budget set on the call's virtual key, if any.
     const keyCtx = virtualKeyOfContext(c);
     const keyBudget = keyCtx?.virtualKey.budget ?? null;
-    if (!policyRuntime && !keyBudget) return next();
-    const rt: BudgetRuntime = policyRuntime ?? virtualKeyBudgetRuntime(vars);
-    const config: BudgetConfig = keyBudget
-      ? { ...rt.config, budgets: [...rt.config.budgets, keyBudget] }
-      : rt.config;
-
-    const nowMs = now();
     const headers = Object.fromEntries(c.req.raw.headers) as Record<
       string,
       string
     >;
+    // The central budgets of the team and project the call names (#340),
+    // on top of the tenant's or the local document's.
+    const named = (h: string) => headers[h]?.trim() || undefined;
+    const runtimes: BudgetRuntime[] = [
+      ...(base ? [base] : []),
+      ...budgetLayers(vars, named('x-ps-team'), named('x-ps-project')),
+    ];
+    // The key's budget is one more layer (scope virtual_key, keyed on the
+    // key id): it adds to the tenant's and the key's team/project budgets
+    // (psVirtualKeys set X-PS-Team / X-PS-Project from the key's binding).
+    if (keyBudget) {
+      const keyRuntime = virtualKeyBudgetRuntime(vars);
+      runtimes.push({
+        ...keyRuntime,
+        config: { ...keyRuntime.config, budgets: [keyBudget] },
+      });
+    }
+    if (!runtimes.length) return next();
+    // Every layer shares the base store (./runtime.ts).
+    const rt = runtimes[0];
+
+    const nowMs = now();
     let verifiedOwner: string | undefined;
     try {
       verifiedOwner = oidcIdentityOf(c)?.subjectHash;
@@ -600,16 +624,22 @@ export function psBudget(options: PsBudgetOptions = {}) {
     const requested =
       route?.requestedModel ??
       (typeof body?.model === 'string' ? body.model : undefined);
-    const matched = matchBudgets(
-      config,
-      {
-        ...attributesOf(headers, verifiedOwner, requested),
-        virtual_key: keyCtx?.virtualKey.id,
-      },
-      nowMs
+    const attributes = {
+      ...attributesOf(headers, verifiedOwner, requested),
+      virtual_key: keyCtx?.virtualKey.id,
+    };
+    const matched = runtimes.flatMap((r) =>
+      matchBudgets(r.config, attributes, nowMs)
     );
     if (!matched.length) return next();
-    const { onStoreError } = config;
+    // Closed when any layer with a budget on this call says closed.
+    const onStoreError: 'open' | 'closed' = runtimes.some(
+      (r) =>
+        r.config.onStoreError === 'closed' &&
+        matched.some((m) => m.namespace === r.config.namespace)
+    )
+      ? 'closed'
+      : 'open';
     const storeError = (op: string, err: unknown) => {
       budgetStoreErrorsTotal.inc({ store: rt.store.kind, op });
       console.warn(`[PS Budget] store ${op} failed:`, (err as Error)?.message);
@@ -807,7 +837,7 @@ export function psBudget(options: PsBudgetOptions = {}) {
             );
             return thresholdCrossings(
               matched.filter((x) => x.key === key),
-              config.namespace,
+              m.namespace,
               after - Math.max(value, 0),
               after,
               now()

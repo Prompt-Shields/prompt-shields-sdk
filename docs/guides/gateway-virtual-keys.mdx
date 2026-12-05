@@ -146,7 +146,8 @@ endpoints work.
   limit rule (`rule_id` `virtual-key`, scope `virtual_key`) and `budget` as
   one more budget (`budget_id` `virtual-key`, scope `virtual_key`), both
   counted on the key's id, so a caller cannot step out of them by changing
-  headers. They add to the central policy's (or local) rules and budgets:
+  headers. They add to the central policy's (or local) rules and budgets,
+  including the budgets of the key's team and project:
   the strictest one decides. They work with no other rule or budget
   configured. A refusal is the usual 429 `rate_limit_exceeded` or
   `budget_exceeded` with `Retry-After`. Counters live in the rate-limit and

@@ -31,7 +31,7 @@ import { psBudget } from '../psBudget';
 import { setBudgetRuntime, setBudgetStore } from '../psBudget/runtime';
 import { MemoryBudgetStore } from '../psBudget/store';
 import { counterKey, periodOf } from '../psBudget/keys';
-import { setCentralPolicy } from '../policyPull/state';
+import { parsePolicyBundle, setCentralPolicy } from '../policyPull/state';
 
 const cred = (id: string, provider = 'openai'): PoolCredential => ({
   id,
@@ -238,6 +238,99 @@ describe('psBudget: the key own budget', () => {
     const third = await chat(app);
     expect(third.status).toBe(200);
     expect(third.headers.get('x-ps-budget-state')).toBe('exceeded');
+  });
+
+  test("composes with the key's team budget: both apply, each with its own counter", async () => {
+    const TEAM = '01900000-0000-7000-8000-00000000aaaa';
+    setCentralPolicy(
+      parsePolicyBundle({
+        schema: 'ps-policy-bundle.v1',
+        tenant: { version: 'default@1', sections: {} },
+        teams: {
+          [TEAM]: {
+            name: 'payments',
+            version: 'default@1+payments@1',
+            sections: {
+              budgets: {
+                version: 1,
+                budgets: [
+                  {
+                    id: 'team-cap',
+                    scope: 'global',
+                    window: 'day',
+                    limit_tokens: 50,
+                    mode: 'block',
+                  },
+                ],
+              },
+            },
+          },
+        },
+        projects: {},
+      })
+    );
+    let keyId = 'vk-a';
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      const r = resolved({
+        id: keyId,
+        team_id: TEAM,
+        budget: { window: 'day', limit_tokens: 30, mode: 'block' },
+      });
+      if (r.active)
+        c.set(VIRTUAL_KEY_CONTEXT as any, {
+          virtualKey: r.virtualKey,
+          credentials: r.credentials,
+        });
+      return next();
+    });
+    app.use('*', psBudget({ now: () => NOW }));
+    app.post('/v1/chat/completions', (c) =>
+      c.json({ usage: { prompt_tokens: 10, completion_tokens: 10 } })
+    );
+    // psVirtualKeys sets X-PS-Team from the key's binding.
+    const call = () =>
+      app.request('/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-portkey-provider': 'openai',
+          'x-ps-team': TEAM,
+        },
+        body: JSON.stringify({
+          model: 'gpt-4o-mini',
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: 10,
+        }),
+      });
+    expect((await call()).status).toBe(200); // key 20/30, team 20/50
+    expect((await call()).status).toBe(200); // key 40/30, team 40/50
+    let refused = await call();
+    expect(refused.status).toBe(429);
+    expect(((await refused.json()) as any).error.budget_id).toBe('virtual-key');
+    // Another key of the same team: its own key budget is fresh, but the
+    // team's cap (40/50 spent) now refuses after one more call.
+    keyId = 'vk-b';
+    expect((await call()).status).toBe(200); // key 20/30, team 60/50
+    refused = await call();
+    expect(refused.status).toBe(429);
+    expect(((await refused.json()) as any).error.budget_id).toBe('team-cap');
+    const period = periodOf('day', NOW);
+    const [team] = await store.read(
+      [
+        counterKey(
+          `default/team:${TEAM}`,
+          'global',
+          '_',
+          'day',
+          period,
+          'tokens'
+        ),
+      ],
+      NOW
+    );
+    expect(team.spent).toBe(60);
+    setCentralPolicy(undefined as any);
   });
 
   test('without a key budget or other budgets, nothing is read', async () => {
