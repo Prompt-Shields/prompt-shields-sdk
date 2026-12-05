@@ -104,11 +104,11 @@ attributes (cost, session, user hash, `ps.*`, and the `langfuse.*` keys for
 `configure_langfuse()`) on that span instead of sending a second one, and
 your `TracerProvider` exports it (`attached_to_sdk_spans` in
 `otlp_stats()`). Point your provider's exporter at the backend you want
-(Langfuse included). Captured content is never put on those spans: the SDK
-spans stay text-free, so with content capture on, input reaches Langfuse
-only for calls without a recording SDK span. Calls without one (no
-`TracerProvider`, `instrument()` outside a LangChain run) are sent by the
-exporter as before.
+(Langfuse included). An exporter's content capture never puts text on those
+spans: content on SDK spans is the SDK spans' own opt-in
+(`PS_TRACE_CAPTURE_CONTENT`, see [Agent traces](/guides/agent-traces#content-capture)),
+redacted the same way. Calls without a recording SDK span (no
+`TracerProvider`) are sent by the exporter as before.
 
 `PS_OTLP_SDK_SPANS=export` (or `configure_otlp(sdk_spans="export")`) makes
 an exporter send its own span for every call regardless, for an exporter

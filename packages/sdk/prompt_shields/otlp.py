@@ -54,7 +54,8 @@ One span per call: when the call already has a recording SDK span (the app's
 own ``TracerProvider`` exports ``prompt_shields.tracing`` spans), an exporter
 puts its attributes, never content, on that span instead of exporting a
 second one (``sdk_spans="attach"``, the default; ``PS_OTLP_SDK_SPANS=export``
-sends its own span anyway).
+sends its own span anyway). Content on SDK spans is their own opt-in
+(``prompt_shields.tracing.capture_content()``), not this exporter's.
 """
 
 from __future__ import annotations
@@ -102,8 +103,8 @@ SDK_SPANS_ATTACH = "attach"
 SDK_SPANS_EXPORT = "export"
 SDK_SPANS_MODES = (SDK_SPANS_ATTACH, SDK_SPANS_EXPORT)
 
-# Attributes never put on an SDK span: #385 keeps prompt and completion text
-# off them, whatever this exporter's content capture says.
+# Attributes never put on an SDK span by an exporter: content there follows
+# the SDK spans' own opt-in (tracing.capture_content), not the exporter's.
 _CONTENT_ATTRIBUTES = frozenset({"gen_ai.input.messages", "langfuse.observation.input"})
 
 PROFILE_DEFAULT = "default"
