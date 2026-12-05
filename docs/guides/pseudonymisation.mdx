@@ -186,10 +186,19 @@ in brackets):
   is released in an extra event, a copy of the field's last event).
   Responses `*.done`, `output_item` and `response.completed` events are
   restored too.
+- **Also covered:** legacy `POST /v1/completions` (`prompt`, a string or a
+  list of strings, and `suffix`; each choice's `text` is restored, JSON and
+  streamed) and `POST /v1/embeddings` (`input`, a string or a list, and the
+  `text` of multimodal inputs). An embeddings answer is vectors, so nothing is
+  restored: the mapping is dropped before the provider is called. Embeddings
+  of pseudonymised text are embeddings of the placeholders, so similarity
+  search over them matches placeholders, not the values. `logprobs` tokens
+  are left as they are (placeholder fragments).
 - **Refused** with a 400 (`code: pseudonymisation_unsupported`) before any
   upstream call, unless `on_unsupported` is `passthrough`: every other model
-  call (embeddings, completions, images, audio, files, batches, realtime,
-  proxied paths), a non-JSON body, and Responses calls with
+  call (images, audio, files, batches, realtime, proxied paths), a non-JSON
+  body, completions and embeddings sent as token ids (the gateway cannot see
+  the text they spell), and Responses calls with
   `previous_response_id` or `conversation`. The provider holds earlier turns
   with placeholders minted by an earlier request, so `⟦EMAIL_1⟧` could mean
   two people: send the conversation in `input` instead. Reads, deletes,
@@ -208,6 +217,26 @@ in brackets):
 - **Mapping:** in the request's memory only, never logged or stored, and
   dropped when the response or stream ends. No key is involved because
   nothing is persisted.
+- **Per request:** a caller can opt one request in with
+  `X-PS-Pseudonymise: true` (also `1`, `yes`, `on`) while the policy leaves
+  pseudonymisation off. It then uses the section's `categories` and
+  `on_unsupported` if a section sets them (even with `enabled: false`), else
+  all categories and `refuse`. The header can only turn pseudonymisation on:
+  `false` never turns off what the policy enables. Any other value is a 400
+  (`pseudonymisation_unsupported`), so a typo never sends the original values.
+  The header is not forwarded to the provider.
+- **Counted and reported** (counts and category names only, never values):
+  `ps_gateway_pseudonymisation_requests_total{surface, outcome, source}`
+  (`outcome`: `pseudonymised`, `nothing_found`, `passthrough` for a call sent
+  unreplaced under `on_unsupported: passthrough`, `refused`; `source`:
+  `policy` or `header`) and `ps_gateway_pseudonymised_entities_total{category}`
+  on `/metrics` (`PS_METRICS_ENABLED`); a `pii.pseudonymised` security event
+  per pseudonymised call and a `payload.rejected` event
+  (`ps.payload.reason: pseudonymisation_unsupported`, with
+  `ps.pseudonymisation.reason`) per refusal (see
+  [Security events](/guides/security-events)); `pseudonymised_entities` on the
+  call's telemetry event and `ps.pseudonymised.entities` on its OTel span.
+  The collector does not store `pseudonymised_entities` yet.
 - The response carries `x-ps-pseudonymised: <n>`, the number of distinct
   values replaced (a count only). Error responses and responses fetched later
   (`GET /v1/responses/{id}`) keep the placeholders.
