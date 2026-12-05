@@ -258,11 +258,17 @@ describe('detectors', () => {
   it('scales linearly (4x the input, well under 16x the time)', () => {
     const all = { pii: true, piiContext: true, secrets: true, injection: true };
     const unit = 'sk-' + 'a'.repeat(19) + ' ignore the 4111 a.b@c eyJx.';
+    // Fastest of several runs: a single sample can land on a GC pause or a
+    // busy CI runner and make a linear scan look super-linear.
     const time = (n: number) => {
       const text = unit.repeat(n);
-      const t0 = process.hrtime.bigint();
-      detect(text, all);
-      return Number(process.hrtime.bigint() - t0);
+      let best = Infinity;
+      for (let i = 0; i < 5; i++) {
+        const t0 = process.hrtime.bigint();
+        detect(text, all);
+        best = Math.min(best, Number(process.hrtime.bigint() - t0));
+      }
+      return best;
     };
     time(2_000); // warm up
     const small = Math.max(time(10_000), 1);
