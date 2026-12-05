@@ -64,6 +64,8 @@ The gateway posts payloads itself once it knows the setting, which reaches it in
 While logging is on, for every model call the gateway reports in telemetry:
 
 - **What is posted**: the request body as the gateway parsed it (for a multipart upload only its `model` field) and the JSON answer. For a streamed answer, the gateway assembles the final text as the stream passes to the client (Chat Completions, Completions, Messages and Responses streams: text, refusals, reasoning, tool calls and the finish reason) and posts it once the stream ends: `{"stream": true, "model": ..., "choices": [{"index": 0, "text": ..., "tool_calls": [...], "finish_reason": ...}]}`, with `stream_truncated` or `stream_cancelled` when the stream was cut. The call id is the one returned in `X-PS-Call-Id`; `user_id` is the OIDC subject or virtual key principal, as in telemetry.
+- **`metadata` mode** sends no content: `request` and `response` are null and only their sizes (`request_bytes`, `response_bytes`) are posted.
+- **Output guardrails**: the posted answer (JSON or the assembled stream) goes through the call's output [guardrails](/guides/central-policy) first, as the cache and OTel capture do: redacted as the client receives it, and replaced by `{"ps_guardrail_denied": true}` when a `deny` rule matched.
 - **What is not**: routes outside `routes`, calls outside the sample (the gateway uses the collector's own hash, keyed with the tenant id the bundle carries, so it posts exactly the calls the collector would keep), and with `on_error_only`, calls without an error (status 400 or more, or a stream that ended without its terminal event). Calls refused before they reach telemetry (guardrails, budgets, rate limits) are not logged. With [pseudonymisation](/guides/pseudonymisation) on, the payload holds the placeholders the provider saw, not the restored values.
 - **Never slower**: payloads are posted after the response has been handed back (for a stream, after it ended), by a bounded queue: at most `PS_PAYLOAD_LOGGING_MAX_PENDING` (default 100) waiting or in flight and 4 requests at once; past that a payload is dropped, never waited for. A failed post is retried once (network error or 5xx), a 429 pauses posting for its `Retry-After` (at most 60 s). Drops are counted in `ps_gateway_telemetry_dropped_total{sink="ps_payloads"}`. A collector that is down never affects calls.
 - **Size**: a payload over `PS_PAYLOAD_LOGGING_MAX_BYTES` (default 1000000, at most 4000000; the collector takes at most 4 MiB) has its larger side, then both, replaced by `{"ps_truncated": true, "bytes": n}`; a stream's text is kept up to the same number of characters (`capture_truncated: true` past it).
@@ -71,7 +73,7 @@ While logging is on, for every model call the gateway reports in telemetry:
 - **`x-ps-logging: full`** is set on every gateway response while the tenant's mode is `full`.
 - `PS_PAYLOAD_LOGGING_DISABLED=true` stops a gateway posting payloads whatever the setting (the header still follows the setting).
 
-The redaction of `redacted` mode always runs in the collector: the gateway sends the payload as it saw it, over the same channel as telemetry (use https or an in-cluster address).
+The redaction of `redacted` mode always runs in the collector: the gateway sends the payload as it saw it (after guardrails and pseudonymisation), over the same channel as telemetry (use https or an in-cluster address).
 
 ## Reading a payload
 
