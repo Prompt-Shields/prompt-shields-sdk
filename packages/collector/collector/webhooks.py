@@ -24,6 +24,19 @@ Events
                   baseline. Subscribe with `spend.anomaly`; the partner
                   needs `spend-alerts:read`. The event id is the alert id;
                   the payload is the alert (numbers only).
+  budget.threshold_crossed
+                  the budget alert job (collector.budget_alerts) found that
+                  a budget's spend for its current window reached a
+                  threshold (a budget's warn share or limit, or one of a
+                  `budget_alerts` alert's thresholds), from the collector's
+                  own usage rollups, so no gateway webhook is needed. Once
+                  per budget, subject, threshold and window. Subscribe with
+                  `budget.threshold_crossed`; the partner needs
+                  `spend-alerts:read`.
+  spend.digest    the month's spend per team, project, calling service and
+                  cost tag (the showback groups), sent once after the month
+                  ends by the same job. Subscribe with `spend.digest`; the
+                  partner needs `usage:read` (the showback's scope).
   audit.*         one per row of the tenant's hash-chained admin audit
                   trail (collector.audit_trail), typed `audit.<action>`,
                   e.g. `audit.provider_credential.rotate`. Subscribe with
@@ -131,7 +144,18 @@ AUDIT_SCOPE = "audit:read"
 # a default: it needs its own scope.
 SPEND_ANOMALY = "spend.anomaly"
 SPEND_ALERTS_SCOPE = "spend-alerts:read"
-SUBSCRIBABLE_EVENT_TYPES: tuple[str, ...] = (*EVENT_TYPES, AUDIT_EVENTS, SPEND_ANOMALY)
+# Budget threshold crossings and monthly spend digests (#347,
+# collector.budget_alerts). Not defaults either.
+BUDGET_THRESHOLD_CROSSED = "budget.threshold_crossed"
+SPEND_DIGEST = "spend.digest"
+SPEND_DIGEST_SCOPE = "usage:read"
+SUBSCRIBABLE_EVENT_TYPES: tuple[str, ...] = (
+    *EVENT_TYPES,
+    AUDIT_EVENTS,
+    SPEND_ANOMALY,
+    BUDGET_THRESHOLD_CROSSED,
+    SPEND_DIGEST,
+)
 EventType = Literal[
     "asset.created",
     "asset.changed",
@@ -139,6 +163,8 @@ EventType = Literal[
     "asset.attested",
     "audit.*",
     "spend.anomaly",
+    "budget.threshold_crossed",
+    "spend.digest",
 ]
 
 # Scope a partner must hold to receive each event type. Asset events carry
@@ -154,6 +180,8 @@ EVENT_SCOPES: dict[str, str] = {
     ASSET_RETIRED: "changes:read",
     ASSET_ATTESTED: "changes:read",
     SPEND_ANOMALY: SPEND_ALERTS_SCOPE,
+    BUDGET_THRESHOLD_CROSSED: SPEND_ALERTS_SCOPE,
+    SPEND_DIGEST: SPEND_DIGEST_SCOPE,
 }
 
 
@@ -800,18 +828,18 @@ async def enqueue_audit_event(
     return len(targets)
 
 
-async def enqueue_spend_anomaly_event(
+async def enqueue_tenant_event(
     db: AsyncSession,
     tenant_id: UUID,
-    alert_id: UUID,
-    alert: dict,
+    event_type: str,
+    event_id: UUID,
+    data: dict,
     created_at: datetime,
 ) -> int:
-    """Queue one `spend.anomaly` event (collector.spend_anomalies) to every
-    eligible subscription of the tenant that names it. Does not commit.
-
-    The event id is the alert id, so a receiver can de-duplicate retries
-    and acknowledge the alert through the Partner API with it.
+    """Queue one event that is not about an asset (``spend.anomaly``,
+    ``budget.threshold_crossed``, ``spend.digest``) to every eligible
+    subscription of the tenant that names it and whose partner holds the
+    event's scope. Does not commit. Returns the number of deliveries queued.
     """
     subs = (
         await db.execute(
@@ -829,28 +857,28 @@ async def enqueue_spend_anomaly_event(
             )
         )
     ).all()
+    scope = required_scope(event_type)
     targets = [
         s.id
         for s in subs
-        if SPEND_ANOMALY in s.event_types
-        and SPEND_ALERTS_SCOPE in expand_scopes(s.scopes)
+        if event_type in s.event_types and scope in expand_scopes(s.scopes)
     ]
     if not targets:
         return 0
     payload = {
-        "id": str(alert_id),
-        "type": SPEND_ANOMALY,
+        "id": str(event_id),
+        "type": event_type,
         "created_at": created_at.isoformat(),
         "tenant_id": str(tenant_id),
-        "data": {"alert": alert},
+        "data": data,
     }
     for sub_id in targets:
         db.add(
             WebhookDelivery(
                 tenant_id=tenant_id,
                 subscription_id=sub_id,
-                event_id=alert_id,
-                event_type=SPEND_ANOMALY,
+                event_id=event_id,
+                event_type=event_type,
                 asset_id=None,
                 payload=payload,
                 next_attempt_at=created_at,
@@ -858,6 +886,22 @@ async def enqueue_spend_anomaly_event(
             )
         )
     return len(targets)
+
+
+async def enqueue_spend_anomaly_event(
+    db: AsyncSession,
+    tenant_id: UUID,
+    alert_id: UUID,
+    alert: dict,
+    created_at: datetime,
+) -> int:
+    """Queue one `spend.anomaly` event (collector.spend_anomalies). Does not
+    commit. The event id is the alert id, so a receiver can de-duplicate
+    retries and acknowledge the alert through the Partner API with it.
+    """
+    return await enqueue_tenant_event(
+        db, tenant_id, SPEND_ANOMALY, alert_id, {"alert": alert}, created_at
+    )
 
 
 async def enqueue_lifecycle_events(

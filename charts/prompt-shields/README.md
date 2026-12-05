@@ -204,13 +204,15 @@ both 0 by default). Run each in exactly one place, not in every API replica:
   with status 2 when no loop is on; the chart refuses to render otherwise.
 - `cronJobs.jobs.*`: one CronJob each. `auditPurge`, `retentionPurge` and
   `spendAnomaly` are on by default (since chart 0.4.11; see
-  [Upgrading](#upgrading)), the others are off:
+  [Upgrading](#upgrading)), as is `budgetAlerts` (since 0.4.35); the others
+  are off:
 
 | Job | Command | Default | Default schedule |
 |---|---|---|---|
 | `auditPurge` | `python -m collector.audit purge` (partner audit rows older than `PS_AUDIT_RETENTION_DAYS`) | on | `17 2 * * *` |
 | `retentionPurge` | `python -m collector.retention purge` (usage events past retention, and usage rollups past `PS_USAGE_ROLLUP_RETENTION_DAYS`) | on | `37 2 * * *` |
 | `spendAnomaly` | `python -m collector.spend_anomalies --all-tenants` (spend anomaly alerts for yesterday, UTC) | on | `57 3 * * *` |
+| `budgetAlerts` | `python -m collector.budget_alerts --all-tenants` (`budget.threshold_crossed` and monthly `spend.digest` webhook events, for tenants subscribed to them) | on | every 15 minutes |
 | `lifecycleSweep` | `python -m collector.lifecycle` (mark assets stale / retired) | off | `7 3 * * *` |
 | `webhooksDeliver` | `python -m collector.webhooks deliver` (alternative to the worker) | off | every minute |
 | `webhooksPurge` | `python -m collector.webhooks purge` | off | `47 3 * * *` |
@@ -275,6 +277,16 @@ shares one failure count and one bad client can make other clients' wrong
 keys get `429` instead of `401`.
 
 ## Upgrading
+
+### To 0.4.35: budget alert CronJob
+
+The new `budgetAlerts` CronJob (every 15 minutes) is on by default. It
+checks budgets and budget alerts against the usage rollups and queues
+`budget.threshold_crossed` and monthly `spend.digest` webhook events, only
+for tenants with a webhook subscription naming one of them; it deletes
+nothing but its own notification records older than 400 days. Webhook
+delivery still needs the worker or the `webhooksDeliver` CronJob. Disable it
+with `cronJobs.jobs.budgetAlerts.enabled: false`.
 
 ### To 0.4.11: purge CronJobs on by default
 

@@ -1246,6 +1246,38 @@ class SpendAlert(Base):
     )
 
 
+class BudgetNotification(Base):
+    """A budget notification the collector has sent (#347): a threshold
+    crossing (``kind`` ``threshold``) or a monthly spend digest (``digest``),
+    written by ``python -m collector.budget_alerts``.
+
+    One row per (tenant, kind, dedupe key, period), so a re-run never sends
+    the same notification twice. ``dedupe_key`` is the SHA-256 of what
+    identifies the notification (the budget, its subject and threshold), so
+    no subject value (a team name, a cost tag value) is stored here: the
+    event itself went to the tenant's webhook outbox. Ids and times only.
+    """
+
+    __tablename__ = "budget_notifications"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid7)
+    tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
+    kind = Column(Text, nullable=False)
+    dedupe_key = Column(Text, nullable=False)
+    # The budget window (YYYY-MM-DD, YYYY-Www, YYYY-MM) or the digest month.
+    period = Column(Text, nullable=False)
+    event_id = Column(UUID(as_uuid=True), nullable=False)
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "kind", "dedupe_key", "period", name="ux_budget_notifications_key"
+        ),
+        CheckConstraint("kind IN ('threshold', 'digest')", name="ck_budget_notifications_kind"),
+        Index("ix_budget_notifications_tenant_created", "tenant_id", "created_at"),
+    )
+
+
 class CostReconciliation(Base):
     """A month's cost reconciliation for one provider and model (#348):
     the usage the SDK and gateway reported against the usage the provider's

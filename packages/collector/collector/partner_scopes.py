@@ -69,7 +69,7 @@ SCOPES: dict[str, str] = {
     ),
     "spend-alerts:read": (
         "List spend anomaly alerts and receive them as `spend.anomaly` "
-        "webhook events"
+        "webhook events, and receive `budget.threshold_crossed` events"
     ),
     "spend-alerts:acknowledge": "Acknowledge spend anomaly alerts",
     "usage:reconcile": (

@@ -90,7 +90,8 @@
         "guides/routing-learner",
         "guides/pseudonymisation",
         "guides/spend-anomaly-alerts",
-        "guides/cost-attribution"
+        "guides/cost-attribution",
+        "guides/budget-alerts"
       ]
     },
     {

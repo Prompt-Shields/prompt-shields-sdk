@@ -85,4 +85,6 @@ Team, project and calling service are not personal data. Cost tags are free-form
 
 ## Not yet
 
-Shared-cost allocation rules (FOCUS `Allocated*`), team and project budgets in the SDK and gateway, monthly showback webhooks to team owners, and anomaly grouping by team or project are planned.
+The monthly showback is also sent as a `spend.digest` webhook, and budget thresholds per team, project or cost tag (`tag:<key>`) as `budget.threshold_crossed` webhooks: see [Budget alerts](/guides/budget-alerts).
+
+Shared-cost allocation rules (FOCUS `Allocated*`), a `tag` scope enforced by the SDK and gateway budgets (the collector only alerts on it), per-owner routing of the digest, and anomaly grouping by team or project are planned.
