@@ -650,7 +650,8 @@ def test_migration_061_adds_the_limit_columns():
 def test_migration_059_covers_every_scope():
     m = _load_migration_059()
     assert m.NEW_SCOPE == "admin:virtual-keys"
-    assert set(m.PREVIOUS_SCOPES) | {m.NEW_SCOPE} == set(ADMIN_SCOPES)
+    # admin:costs came later (063, #348).
+    assert set(m.PREVIOUS_SCOPES) | {m.NEW_SCOPE} == set(ADMIN_SCOPES) - {"admin:costs"}
     assert m.NEW_KEY_SCOPE == tenant_keys.VIRTUAL_KEYS_RESOLVE
     assert {m.KEYS, m.POOL} <= set(rls_tables())
 
