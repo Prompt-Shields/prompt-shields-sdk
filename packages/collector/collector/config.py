@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     # events, #353): requests per minute per tenant, counted apart from
     # /ingest/events; 0 or less disables it.
     security_events_rate_limit_per_minute: int = 600
+    # Erasure by end user (#353, POST /api/v1/admin/users/erase and DELETE
+    # /api/v1/admin/users/{hash}/data): requests per minute per tenant, both
+    # routes together. Each request scans and updates several tables in
+    # batches, so it is kept low; 0 or less disables it.
+    user_erasure_rate_limit_per_minute: int = 30
     # /ingest/otel/v1/traces (OTLP GenAI spans): requests per minute per
     # tenant, counted apart from /ingest/events; 0 or less disables it.
     otel_traces_rate_limit_per_minute: int = 600

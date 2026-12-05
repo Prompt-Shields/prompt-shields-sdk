@@ -371,6 +371,7 @@ export {
   tierComplies,
 } from './constraints';
 export { detectPiiCategories } from './pii';
+export { detectPiiCategoriesExtended } from './piiExtended';
 export {
   defaultPolicy,
   estimateInputTokens,
