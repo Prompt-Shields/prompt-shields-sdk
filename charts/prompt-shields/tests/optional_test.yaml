@@ -95,6 +95,7 @@ tests:
       cronJobs.jobs.auditPurge.enabled: false
       cronJobs.jobs.retentionPurge.enabled: false
       cronJobs.jobs.spendAnomaly.enabled: false
+      cronJobs.jobs.credentialExpiry.enabled: false
       cronJobs.jobs.costReconciliation.enabled: true
     asserts:
       - hasDocuments:
