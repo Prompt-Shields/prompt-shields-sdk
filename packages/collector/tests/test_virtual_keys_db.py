@@ -643,7 +643,7 @@ def test_migration_061_adds_the_limit_columns():
     spec = importlib.util.spec_from_file_location("m061", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module.down_revision == "059" and module.TABLE == VirtualKey.__tablename__
+    assert module.down_revision == "063" and module.TABLE == VirtualKey.__tablename__
     assert {"rate_limits", "budget"} <= set(VirtualKey.__table__.columns.keys())
 
 
