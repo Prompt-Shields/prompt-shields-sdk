@@ -59,6 +59,11 @@ export const DeepSeekChatCompleteConfig: ProviderConfig = {
     param: 'stream',
     default: false,
   },
+  // PS fork (#389): forwarded, so a client's own include_usage reaches
+  // DeepSeek (and the gateway does not strip a usage chunk it asked for).
+  stream_options: {
+    param: 'stream_options',
+  },
   frequency_penalty: {
     param: 'frequency_penalty',
     default: 0,
@@ -116,7 +121,7 @@ interface DeepSeekStreamChunk {
     prompt_tokens: number;
     completion_tokens: number;
     total_tokens: number;
-  };
+  } | null;
   choices: {
     delta: {
       role?: string | null;
@@ -199,6 +204,22 @@ export const DeepSeekChatCompleteStreamChunkTransform: (
     return `data: ${chunk}\n\n`;
   }
   const parsedChunk: DeepSeekStreamChunk = JSON.parse(chunk);
+  // PS fork (#389): with stream_options.include_usage (which the gateway
+  // sets, psStreamUsage.ts), DeepSeek ends with a usage-only chunk whose
+  // choices are empty; pass it on instead of failing on choices[0].
+  if (!parsedChunk.choices?.length) {
+    return (
+      `data: ${JSON.stringify({
+        id: parsedChunk.id,
+        object: parsedChunk.object,
+        created: parsedChunk.created,
+        model: parsedChunk.model,
+        provider: DEEPSEEK,
+        choices: [],
+        usage: parsedChunk.usage,
+      })}` + '\n\n'
+    );
+  }
   const finishReason = parsedChunk.choices[0].finish_reason
     ? transformFinishReason(
         parsedChunk.choices[0].finish_reason as DEEPSEEK_STOP_REASON,
