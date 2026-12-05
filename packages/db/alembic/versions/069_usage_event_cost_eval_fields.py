@@ -25,7 +25,7 @@ All columns are nullable with no default, so existing rows and old events
 are unaffected.
 
 Revision ID: 069
-Revises: 063
+Revises: 061
 Create Date: 2026-12-05
 """
 
@@ -36,7 +36,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "069"
-down_revision: str | None = "063"
+down_revision: str | None = "061"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
