@@ -204,7 +204,7 @@ both 0 by default). Run each in exactly one place, not in every API replica:
   with status 2 when no loop is on; the chart refuses to render otherwise.
 - `cronJobs.jobs.*`: one CronJob each. `auditPurge`, `retentionPurge` and
   `spendAnomaly` are on by default (since chart 0.4.11; see
-  [Upgrading](#upgrading)), and `credentialExpiry` since 0.4.33; the others
+  [Upgrading](#upgrading)), and `credentialExpiry` since 0.4.34; the others
   are off:
 
 | Job | Command | Default | Default schedule |
@@ -279,7 +279,7 @@ keys get `429` instead of `401`.
 
 ## Upgrading
 
-### To 0.4.33: credential expiry CronJob, more KEK providers
+### To 0.4.34: credential expiry CronJob, more KEK providers
 
 The new `credentialExpiry` CronJob (daily, `17 4 * * *`) is on by default.
 It records which expiry notice each inference credential has had and
@@ -531,6 +531,8 @@ can follow the images if those change.
 | `gateway.budgets.redis.url` / `.redis.existingSecret` | `""` / `{}` | `PS_BUDGET_REDIS_URL`: the Redis every replica (and the SDK) shares spend through (a Secret key for a URL with a password). Without one each replica counts its own spend |
 | `gateway.rateLimits.enabled` / `.rules` / `.onStoreError` / `.namespace` | `false` / `[]` / `open` / `default` | `PS_RATE_LIMITS`: request, token, daily-token and concurrency limits per deployment, virtual key, team, project or user (`rate_limits` v1, [guide](../../docs/guides/gateway-rate-limits.mdx)); 429 `rate_limit_exceeded` with `x-ratelimit-*` headers. `on_store_error` `closed`: 503 while Redis is unreachable / `PS_RATELIMIT_NAMESPACE` |
 | `gateway.rateLimits.redis.url` / `.redis.existingSecret` | `""` / `{}` | `PS_RATELIMIT_REDIS_URL`: the Redis every replica shares counters through (else `REDIS_CONNECTION_STRING`); without one each replica counts on its own |
+| `gateway.virtualKeys.enabled` / `.cacheSeconds` / `.allowHttp` | `false` / `30` / `false` | `PS_VIRTUAL_KEYS_ENABLED`, `PS_VIRTUAL_KEYS_CACHE_SECONDS` (0-30), `PS_VIRTUAL_KEYS_ALLOW_HTTP`: resolve `ps-vk-...` virtual keys with the collector (#343). The resolver ingest key (`virtual-keys:resolve`) goes in the gateway Secret as `PS_VIRTUAL_KEYS_API_KEY` (else `PS_API_KEY`). Limits and budgets set on a key use the rate-limit and budget stores. See [Virtual Keys](../../docs/guides/gateway-virtual-keys.mdx). |
+| `gateway.virtualKeys.redis.url` / `.redis.existingSecret` | `""` / `{}` | `PS_VIRTUAL_KEYS_REDIS_URL`: the Redis replicas share pool credential health through (429/401/403 marks); else the rate-limit or budget Redis, else `REDIS_CONNECTION_STRING`, else per replica. |
 | `gateway.routePolicy` | `{}` | A `route-policy.v1` document ([schema](../../schemas/route-policy/)) as YAML. Rendered into a ConfigMap mounted at `/etc/prompt-shields/route-policy` and set as `PS_ROUTE_POLICY_FILE`, which turns on the router with this policy and enforces its `data_policy` on every model call (403 `policy_violation`). An invalid document stops the gateway at start; changing it rolls the pods ([guide](../../docs/guides/routing.mdx#gateway-route-policy-file)) |
 | `gateway.routePolicyReloadSeconds` | `0` (off) | `PS_ROUTE_POLICY_RELOAD_SECONDS`: also poll the mounted file and apply a changed policy without a restart; a bad reload keeps the last good policy |
 | `gateway.budgets.namespace` / `.onStoreError` / `.reservationTtlMs` | `default` / `open` / `900000` | The document's `namespace` and `on_store_error` (`closed`: block budgets answer 503 while Redis is unreachable) / `PS_BUDGET_RESERVATION_TTL_MS` |

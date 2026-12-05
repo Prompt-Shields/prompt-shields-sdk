@@ -13,15 +13,31 @@
  * In both, a credential that answered 401 or 403 within UNHEALTHY_MS is
  * moved to the end (tried only when every other credential failed too), so
  * a revoked or wrong provider key stops taking traffic without being
- * dropped for good. State is per process (per isolate on edge runtimes),
- * bounded (MAX_ENTRIES, least recently used evicted), and keyed by
- * credential id: it never holds a key.
+ * dropped for good. State is bounded (MAX_ENTRIES, least recently used
+ * evicted) and keyed by credential id: it never holds a key.
+ *
+ * Shared health (#343): with a SharedPoolHealth (./sharedHealth.ts: Redis,
+ * set up by ./loader.ts when the gateway already has a Redis for rate
+ * limits or budgets), marks are also written there and every replica reads
+ * them (`sync`, at most once per SYNC_MS per credential), so a credential
+ * one replica saw rejected or limited moves down the order on all of them.
+ * The shared store holds the 401/403 mark for UNHEALTHY_MS and the 429
+ * time for LIMITED_TTL_MS; a success on any replica clears the 401/403
+ * mark. Store errors are logged and skipped for SHARED_RETRY_MS: each
+ * replica then goes on with its own marks. Without one, state is per
+ * process (per isolate on edge runtimes).
  */
 
 export const ROUND_ROBIN = 'round_robin';
 export const LEAST_RECENTLY_LIMITED = 'least_recently_limited';
 export const UNHEALTHY_MS = 5 * 60_000;
 export const MAX_ENTRIES = 10_000;
+/** How long a replica trusts what it last read from the shared store. */
+export const SYNC_MS = 1_000;
+/** How long the shared store keeps a 429 time. */
+export const LIMITED_TTL_MS = 60 * 60_000;
+/** After a shared store error, how long to use local marks only. */
+export const SHARED_RETRY_MS = 5_000;
 
 /** One decrypted credential of a resolved virtual key. */
 export interface PoolCredential {
@@ -32,9 +48,19 @@ export interface PoolCredential {
   api_key: string;
 }
 
-interface Health {
+export interface Health {
   limitedAt?: number;
   unhealthyAt?: number;
+}
+
+/** Credential health shared between replicas (./sharedHealth.ts). */
+export interface SharedPoolHealth {
+  readonly kind: string;
+  /** What the store holds for these credentials (absent: nothing). */
+  read(credentialIds: string[]): Promise<Map<string, Health>>;
+  markLimited(credentialId: string, at: number): Promise<void>;
+  markUnhealthy(credentialId: string, at: number): Promise<void>;
+  clearUnhealthy(credentialId: string): Promise<void>;
 }
 
 /**
@@ -84,8 +110,83 @@ export function globToRegExp(glob: string): RegExp {
 export class PoolState {
   private health = new Map<string, Health>();
   private counters = new Map<string, number>();
+  private syncedAt = new Map<string, number>();
+  private shared: SharedPoolHealth | undefined;
+  private skipSharedUntil = 0;
 
   constructor(private readonly now: () => number = Date.now) {}
+
+  /** Share marks through `shared` (undefined: per process again). */
+  setShared(shared: SharedPoolHealth | undefined): void {
+    this.shared = shared;
+    this.syncedAt.clear();
+    this.skipSharedUntil = 0;
+  }
+
+  get sharedKind(): string {
+    return this.shared?.kind ?? 'memory';
+  }
+
+  private sharedStore(): SharedPoolHealth | undefined {
+    return this.shared && this.now() >= this.skipSharedUntil
+      ? this.shared
+      : undefined;
+  }
+
+  private sharedFailed(op: string, err: unknown): void {
+    this.skipSharedUntil = this.now() + SHARED_RETRY_MS;
+    console.warn(
+      `[PS virtual keys] shared pool health ${op} failed: ${String(
+        (err as Error)?.message ?? err
+      ).slice(0, 200)}`
+    );
+  }
+
+  private async write(op: string, fn: (s: SharedPoolHealth) => Promise<void>) {
+    const shared = this.sharedStore();
+    if (!shared) return;
+    try {
+      await fn(shared);
+    } catch (err) {
+      this.sharedFailed(op, err);
+    }
+  }
+
+  /**
+   * Reads the shared marks of these credentials (those not read within
+   * SYNC_MS) into this replica's state: the store's 401/403 mark replaces
+   * the local one (a success elsewhere clears it), and the later 429 time
+   * wins. A no-op without a shared store or while it is being skipped.
+   */
+  async sync(credentialIds: string[]): Promise<void> {
+    const shared = this.sharedStore();
+    if (!shared) return;
+    const now = this.now();
+    const stale = credentialIds.filter(
+      (id) => now - (this.syncedAt.get(id) ?? -Infinity) >= SYNC_MS
+    );
+    if (!stale.length) return;
+    let remote: Map<string, Health>;
+    try {
+      remote = await shared.read(stale);
+    } catch (err) {
+      this.sharedFailed('read', err);
+      return;
+    }
+    for (const id of stale) {
+      const r = remote.get(id) ?? {};
+      const local = this.health.get(id) ?? {};
+      const limitedAt = Math.max(
+        local.limitedAt ?? -Infinity,
+        r.limitedAt ?? -Infinity
+      );
+      const merged: Health = {};
+      if (Number.isFinite(limitedAt)) merged.limitedAt = limitedAt;
+      if (r.unhealthyAt !== undefined) merged.unhealthyAt = r.unhealthyAt;
+      this.touch(this.health, id, merged);
+      this.touch(this.syncedAt, id, now);
+    }
+  }
 
   private touch<V>(map: Map<string, V>, key: string, value: V): void {
     map.delete(key);
@@ -96,22 +197,32 @@ export class PoolState {
     }
   }
 
-  markLimited(credentialId: string): void {
+  /** Records a 429 here and, when shared, in the shared store. */
+  markLimited(credentialId: string): Promise<void> {
     const h = { ...(this.health.get(credentialId) ?? {}) };
-    h.limitedAt = this.now();
+    const at = this.now();
+    h.limitedAt = at;
     this.touch(this.health, credentialId, h);
+    return this.write('write', (s) => s.markLimited(credentialId, at));
   }
 
-  markUnhealthy(credentialId: string): void {
+  /** Records a 401/403 here and, when shared, in the shared store. */
+  markUnhealthy(credentialId: string): Promise<void> {
     const h = { ...(this.health.get(credentialId) ?? {}) };
-    h.unhealthyAt = this.now();
+    const at = this.now();
+    h.unhealthyAt = at;
     this.touch(this.health, credentialId, h);
+    return this.write('write', (s) => s.markUnhealthy(credentialId, at));
   }
 
-  markHealthy(credentialId: string): void {
+  /** A success: clears a 401/403 mark here and in the shared store. */
+  markHealthy(credentialId: string): Promise<void> {
     const h = this.health.get(credentialId);
-    if (h?.unhealthyAt === undefined) return;
-    this.touch(this.health, credentialId, { limitedAt: h.limitedAt });
+    if (h?.unhealthyAt === undefined) return Promise.resolve();
+    const next: Health = {};
+    if (h.limitedAt !== undefined) next.limitedAt = h.limitedAt;
+    this.touch(this.health, credentialId, next);
+    return this.write('write', (s) => s.clearUnhealthy(credentialId));
   }
 
   isUnhealthy(credentialId: string): boolean {
@@ -153,6 +264,8 @@ export class PoolState {
   reset(): void {
     this.health.clear();
     this.counters.clear();
+    this.syncedAt.clear();
+    this.skipSharedUntil = 0;
   }
 }
 

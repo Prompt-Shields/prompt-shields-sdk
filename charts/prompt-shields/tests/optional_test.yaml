@@ -408,6 +408,52 @@ tests:
           path: data.PS_RATELIMIT_REDIS_URL
           value: redis://redis:6379/1
 
+  - it: renders no virtual key settings by default
+    template: templates/configmap.yaml
+    documentIndex: 0
+    asserts:
+      - notExists:
+          path: data.PS_VIRTUAL_KEYS_ENABLED
+
+  - it: renders virtual key settings
+    template: templates/configmap.yaml
+    documentIndex: 0
+    set:
+      gateway.virtualKeys.enabled: true
+      gateway.virtualKeys.cacheSeconds: 10
+      gateway.virtualKeys.redis.url: redis://redis:6379/2
+    asserts:
+      - equal:
+          path: data.PS_VIRTUAL_KEYS_ENABLED
+          value: "true"
+      - equal:
+          path: data.PS_VIRTUAL_KEYS_CACHE_SECONDS
+          value: "10"
+      - equal:
+          path: data.PS_VIRTUAL_KEYS_ALLOW_HTTP
+          value: "false"
+      - equal:
+          path: data.PS_VIRTUAL_KEYS_REDIS_URL
+          value: redis://redis:6379/2
+
+  - it: refuses a virtual key cache longer than 30 s
+    template: templates/configmap.yaml
+    set:
+      gateway.virtualKeys.enabled: true
+      gateway.virtualKeys.cacheSeconds: 60
+    asserts:
+      - failedTemplate:
+          errorPattern: "gateway.virtualKeys.cacheSeconds"
+
+  - it: refuses a virtual key Redis URL with credentials in plain values
+    template: templates/configmap.yaml
+    set:
+      gateway.virtualKeys.enabled: true
+      gateway.virtualKeys.redis.url: redis://:hunter2@redis:6379/2
+    asserts:
+      - failedTemplate:
+          errorPattern: "must not hold credentials"
+
   - it: refuses rate limits without rules
     template: templates/configmap.yaml
     set:

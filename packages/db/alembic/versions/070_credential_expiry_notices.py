@@ -7,11 +7,11 @@ days before expiry, already sent) and ``expiry_notice_for`` (the
 by default) once per expiry. Both nullable; existing rows start with no
 notice sent. No RLS change: the table already has its policy.
 
-Numbered 070 by assignment; chained from 063, main's head at merge.
+Numbered 070 by assignment; chained from 061, main's head at merge.
 Re-chain onto main's real head at merge.
 
 Revision ID: 070
-Revises: 063
+Revises: 061
 Create Date: 2026-12-05
 """
 
@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "070"
-down_revision: str | None = "063"
+down_revision: str | None = "061"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

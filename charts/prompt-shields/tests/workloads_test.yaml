@@ -336,6 +336,19 @@ tests:
           path: spec.template.spec.securityContext.runAsNonRoot
           value: true
 
+  - it: takes the virtual key Redis URL from a Secret
+    template: templates/gateway-deployment.yaml
+    set:
+      gateway.virtualKeys.enabled: true
+      gateway.virtualKeys.redis.existingSecret: {name: gateway-redis, key: url}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PS_VIRTUAL_KEYS_REDIS_URL
+            valueFrom:
+              secretKeyRef: {name: gateway-redis, key: url}
+
   - it: takes the budget Redis URL from a Secret
     template: templates/gateway-deployment.yaml
     set:

@@ -3,8 +3,9 @@
  * import `fs` or ioredis): reads PS_BUDGETS or PS_BUDGETS_FILE and picks the
  * store. With PS_BUDGET_REDIS_URL (else REDIS_CONNECTION_STRING) every
  * replica shares one Redis; without, spend is counted per replica. Without a
- * local document but with the central policy pull on, the store is still
- * built, for the central policy's budgets section.
+ * local document but with the central policy pull or virtual keys on, the
+ * store is still built, for the central policy's budgets section and the
+ * budgets set on virtual keys (#343).
  */
 import { BudgetConfig, budgetConfigFromText, budgetsRequested } from './config';
 import { reservationTtlOf, setBudgetRuntime, setBudgetStore } from './runtime';
