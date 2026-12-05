@@ -22,6 +22,7 @@ from collector import (
     audit_trail,
     cloud_inventory,
     cloud_inventory_import,
+    cost_reconciliation,
     credential_vault_api,
     idp_sync,
     leanix,
@@ -476,6 +477,7 @@ ADMIN_ROUTERS = (
     policies_api.router,
     payload_logging.admin_router,
     virtual_keys_api.router,
+    cost_reconciliation.admin_router,
 )
 
 
@@ -992,6 +994,9 @@ def test_cost_reconciliation_schema_matches_serializer():
         variance_pct=None,
         threshold_pct=5.0,
         flagged=False,
+        flagged_at=None,
+        acknowledged_at=None,
+        acknowledged_by=None,
         updated_at=datetime.now(UTC),
     )
     keys = set(cost_reconciliation.serialize(row))
@@ -1015,6 +1020,19 @@ def test_cost_reconciliation_routes_need_their_scopes():
     assert paths["/partner/v1/cost-reconciliations/run"]["post"]["security"][0] == {
         "OAuth2": [cost_reconciliation.RUN_SCOPE]
     }
+    ack = paths["/partner/v1/cost-reconciliations/{reconciliation_id}/acknowledge"]["post"]
+    assert ack["security"][0] == {"OAuth2": [cost_reconciliation.RUN_SCOPE]}
+
+
+def test_cost_reconciliation_admin_schemas_match_the_api():
+    from collector import cost_reconciliation
+
+    run = cost_reconciliation.TenantRun(tenant_id="t", month="2026-10")
+    assert _props("CostReconciliationRun") == set(cost_reconciliation._run_body(run, []))
+    assert set(SCHEMAS["CostReconciliationRun"]["required"]) == _props("CostReconciliationRun")
+    assert _props("RunCostReconciliationRequest") == set(
+        cost_reconciliation.RunBody.model_fields
+    )
 
 
 def test_payload_logging_schemas_match_serializers():

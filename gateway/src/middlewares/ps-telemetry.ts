@@ -87,6 +87,8 @@ interface TelemetryEvent {
   service_tier?: string;
   cost?: number;
   cost_source?: string;
+  // The list price a negotiated `cost` replaced (#348): FOCUS ListCost.
+  list_cost?: number;
   latency_ms?: number;
   business_unit?: string;
   use_case_name?: string;
@@ -421,7 +423,8 @@ export function withCost(
     endpoint_scope: endpointScopeOf(event.vendor, event.model, event.region),
   };
   const model = event.model === 'unknown' ? undefined : event.model;
-  const fields = costFields(event.vendor, model, servedModel, usage);
+  const fields: { cost?: number; cost_source?: string; list_cost?: number } =
+    costFields(event.vendor, model, servedModel, usage);
   // As the SDK: a table price of estimated tokens says so (#389).
   if (
     event.usage_source === 'estimated' &&
@@ -438,6 +441,8 @@ export function withCost(
     fields.cost_source
   );
   if (negotiated !== null) {
+    // Keep the list price it replaces; an unpriced call has none.
+    if (fields.cost !== undefined) fields.list_cost = fields.cost;
     fields.cost = negotiated;
     fields.cost_source = COST_SOURCE_NEGOTIATED;
   }

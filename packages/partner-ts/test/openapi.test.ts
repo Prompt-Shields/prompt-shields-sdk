@@ -488,6 +488,10 @@ const UNMAPPED_SCHEMAS = new Set([
   'ActivatePolicyRequest',
   'PriceSection',
   'PriceOverride',
+  // Cost reconciliation over the tenant admin API (#348).
+  'CostReconciliationList',
+  'CostReconciliationRun',
+  'RunCostReconciliationRequest',
   'EffectivePolicy',
   'PolicyBundle',
   // Payload logging (#352): the tenant admin setting, legal hold and the
@@ -648,6 +652,9 @@ const OPERATIONS: Record<string, Operation> = {
     methods: ['costReconciliations.run'],
     body: 'RunCostReconciliationParams',
   },
+  'POST /partner/v1/cost-reconciliations/{reconciliation_id}/acknowledge': {
+    methods: ['costReconciliations.acknowledge'],
+  },
   'GET /partner/v1/teams': { methods: ['teams.list'] },
   'GET /partner/v1/projects': { methods: ['projects.list'], params: 'ListProjectsParams' },
   'GET /api/v1/admin/roles': NOT_WRAPPED,
@@ -755,6 +762,9 @@ const OPERATIONS: Record<string, Operation> = {
   'GET /api/v1/admin/payload-logging': NOT_WRAPPED,
   'PUT /api/v1/admin/payload-logging': NOT_WRAPPED,
   'GET /api/v1/admin/legal-hold': NOT_WRAPPED,
+  'GET /api/v1/admin/cost-reconciliations': NOT_WRAPPED,
+  'POST /api/v1/admin/cost-reconciliations/run': NOT_WRAPPED,
+  'POST /api/v1/admin/cost-reconciliations/{reconciliation_id}/acknowledge': NOT_WRAPPED,
   'PUT /api/v1/admin/legal-hold': NOT_WRAPPED,
   'POST /ingest/payloads': NOT_WRAPPED,
   'POST /ingest/otel/v1/logs': NOT_WRAPPED,
