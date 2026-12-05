@@ -51,11 +51,17 @@ apart from ``/ingest/events``; the body is bounded like the OTLP receiver's.
 
 Storage: ``call_payloads`` (row-level security), one row per tenant and call
 id. Content is the JSON ``{"request", "response"}`` sealed with AES-256-GCM
-under a key derived per tenant from the ``PS_WEBHOOK_SECRET_KEYS`` keyring
-(collector.secret_keyring), bound to tenant and call id. Without a keyring,
-``redacted`` and ``full`` cannot be turned on, and a payload that arrives
-anyway is not stored (``reason: encryption_unavailable``). ``user_id`` is
-stored only as the tenant-salted hash (collector.user_identity).
+under the tenant's payload data key, wrapped by the credential vault KEK
+(collector.payload_keys), bound to tenant, key and call id. It is kept in
+the row or, when the deployment opts in, in S3, GCS or Azure Blob Storage
+(collector.payload_storage; the row records ``storage`` and
+``object_key``). Without a KEK, content is sealed as before data keys,
+under a key derived per tenant from ``PS_WEBHOOK_SECRET_KEYS``; with
+neither, ``redacted`` and ``full`` cannot be turned on, and a payload that
+arrives anyway is not stored (``reason: encryption_unavailable``). If the
+KEK provider or the object store fails, ingest answers 503 and stores
+nothing, so the sender can retry. ``user_id`` is stored only as the
+tenant-salted hash (collector.user_identity).
 
 Read (Partner API, scope ``logs:read``)::
 
@@ -94,6 +100,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from collector import (
     audit_trail,
+    payload_keys,
+    payload_storage,
     secret_keyring,
     tenant_keys,
     tenant_limits,
@@ -172,10 +180,9 @@ _SEAL_INFO = b"ps-call-payload.v1:"
 
 
 def keyring_ready() -> bool:
-    try:
-        return secret_keyring.active_keyring_id() is not None
-    except secret_keyring.KeyringNotConfigured:
-        return False
+    """Whether content can be sealed: under a data key (the credential vault
+    KEK is configured) or under the legacy keyring."""
+    return payload_keys.encryption_ready()
 
 
 def _binding(tenant_id: UUID, call_id: str) -> bytes:
@@ -188,6 +195,7 @@ def _info(tenant_id: UUID) -> bytes:
 
 
 def seal_payload(tenant_id: UUID, call_id: str, content: dict) -> str:
+    """Legacy sealing (before data keys), under PS_WEBHOOK_SECRET_KEYS."""
     plaintext = json.dumps(content, separators=(",", ":"), sort_keys=True)
     return secret_keyring.seal(plaintext, _binding(tenant_id, call_id), _info(tenant_id))
 
@@ -355,7 +363,9 @@ async def store_payload(
         result.reason = reason
         if reason == "encryption_unavailable":
             logger.warning(
-                "payload not stored: PS_WEBHOOK_SECRET_KEYS is not set tenant=%s", tenant_id
+                "payload not stored: neither a credential vault KEK nor "
+                "PS_WEBHOOK_SECRET_KEYS is configured tenant=%s",
+                tenant_id,
             )
         return result
 
@@ -378,6 +388,9 @@ async def store_payload(
     if payload.user_id is not None:
         salt = await user_identity.tenant_salt(db, tenant_id)
         values["user_id_hash"] = user_identity.hash_user_id(salt, payload.user_id)
+    row_id = uuid7()
+    token: str | None = None
+    store: payload_storage.ObjectStore | None = None
     if config.mode in CONTENT_MODES:
         content = {"request": payload.request, "response": payload.response}
         if config.mode == "redacted":
@@ -385,23 +398,67 @@ async def store_payload(
             content, counts = redact_value(content)
             values["redactions"] = counts
             result.redactions = counts
-        values["ciphertext"] = seal_payload(tenant_id, payload.call_id, content)
-        values["key_id"] = secret_keyring.token_key_id(values["ciphertext"])
+        if payload_keys.kek_configured():
+            key = await payload_keys.active_key(db, tenant_id)
+            token = payload_keys.seal(key, payload.call_id, content)
+            values["key_id"] = str(key.id)
+        else:
+            _warn_legacy_sealing()
+            token = seal_payload(tenant_id, payload.call_id, content)
+            values["key_id"] = secret_keyring.token_key_id(token)
+        store = payload_storage.object_store()
+        if store is None:
+            values["ciphertext"] = token
+        else:
+            values["storage"] = store.name
+            values["object_key"] = payload_storage.object_key(
+                payload_storage.prefix(), tenant_id, row_id
+            )
 
     stmt = (
         pg_insert(CallPayload)
-        .values(id=uuid7(), **values)
+        .values(id=row_id, **values)
         .on_conflict_do_nothing(constraint="ux_call_payloads_call")
         .returning(CallPayload.id)
     )
     inserted = (await db.execute(stmt)).scalar_one_or_none()
-    await db.commit()
     if inserted is None:
+        await db.commit()
         result.reason = "duplicate"
         result.redactions = {}
         return result
+    if store is not None and token is not None:
+        # The object first, then the row commits: a failed upload stores
+        # nothing; a failed commit leaves an object no row names, which is
+        # removed here (best effort) and by tenant erasure. A failed put
+        # (e.g. a timeout after the store accepted it) is cleaned up too.
+        try:
+            await store.put(values["object_key"], token.encode("ascii"))
+            await db.commit()
+        except BaseException:
+            try:
+                await store.delete([values["object_key"]])
+            except Exception:  # noqa: BLE001 - the original error matters more
+                logger.warning("orphaned payload object not deleted tenant=%s", tenant_id)
+            raise
+    else:
+        await db.commit()
     result.stored = True
     return result
+
+
+_legacy_warned = False
+
+
+def _warn_legacy_sealing() -> None:
+    global _legacy_warned
+    if not _legacy_warned:
+        _legacy_warned = True
+        logger.warning(
+            "payload logging: no credential vault KEK is configured "
+            "(PS_CREDENTIAL_KEK_PROVIDER); payloads are sealed under "
+            "PS_WEBHOOK_SECRET_KEYS as before data keys"
+        )
 
 
 router = APIRouter()
@@ -431,7 +488,18 @@ async def ingest_payload(
     except ValueError:
         raise _problem(400, "Bad Request", "Body is not valid JSON") from None
     payload = parse_payload(body)
-    result = await store_payload(request.state.db, tenant_id, payload)
+    try:
+        result = await store_payload(request.state.db, tenant_id, payload)
+    except (
+        payload_keys.PayloadKeyUnavailable,
+        payload_storage.PayloadStorageError,
+        payload_storage.PayloadStorageNotConfigured,
+    ) as exc:
+        await request.state.db.rollback()
+        logger.error("payload not stored tenant=%s: %s", tenant_id, exc)
+        raise _problem(
+            503, "Service Unavailable", "The payload could not be stored; try again"
+        ) from None
     if result.mode == "full":
         response.headers[LOGGING_HEADER] = "full"
     return result.as_dict()
@@ -504,8 +572,9 @@ async def put_payload_logging(
         raise _problem(
             409,
             "Conflict",
-            "Payloads are stored encrypted: set PS_WEBHOOK_SECRET_KEYS on the "
-            "collector before turning on redacted or full logging",
+            "Payloads are stored encrypted: configure the credential vault KEK "
+            "(PS_CREDENTIAL_KEK_PROVIDER) on the collector before turning on "
+            "redacted or full logging",
         )
     db = request.state.db
     tenant = await _tenant_for_update(db, principal.tenant_id)
@@ -675,9 +744,20 @@ async def get_call_payload(
         await _audit_read(request, principal, call_id, 404, None)
         raise _problem(404, "Not Found", "No payload is stored for this call")
     content = None
-    if row.ciphertext:
+    if row.ciphertext or row.object_key:
         try:
-            content = unseal_payload(principal.tenant_id, row.call_id, row.ciphertext)
+            token = await payload_storage.get_content(row)
+            content = await payload_keys.unseal(db, principal.tenant_id, row.call_id, token)
+        except (
+            payload_keys.PayloadKeyUnavailable,
+            payload_storage.PayloadStorageError,
+            payload_storage.PayloadStorageNotConfigured,
+        ) as exc:
+            logger.error("payload could not be fetched tenant=%s: %s", principal.tenant_id, exc)
+            await _audit_read(request, principal, call_id, 503, row.mode)
+            raise _problem(
+                503, "Service Unavailable", "The payload could not be fetched; try again"
+            ) from None
         except (ValueError, secret_keyring.KeyringNotConfigured):
             logger.exception("payload could not be decrypted tenant=%s", principal.tenant_id)
             await _audit_read(request, principal, call_id, 500, row.mode)

@@ -1408,7 +1408,13 @@ class CallPayload(Base):
     encryption) or ``full``. ``ciphertext`` is the JSON ``{"request": ...,
     "response": ...}`` sealed with AES-256-GCM under a key derived per
     tenant (collector.secret_keyring, bound to tenant and call id);
-    ``storage`` names where it lives (``database``: in ``ciphertext``).
+    ``storage`` names where it lives: ``database`` (in ``ciphertext``) or
+    an object store (``s3``, ``gcs``, ``azure-blob``; collector.
+    payload_storage), where ``object_key`` names the object in the
+    deployment's bucket or container and ``ciphertext`` is NULL.
+    ``key_id`` is the tenant's payload data key (``payload_data_keys.id``)
+    for content sealed under one, or the ``PS_WEBHOOK_SECRET_KEYS`` key id
+    for content sealed before data keys.
     ``redactions`` counts replaced spans per category, never values.
     ``user_id_hash`` is the end user's id hashed with the tenant's salt,
     as ``ai_usage_events.user_id_hash`` is, so erasure by user finds it.
@@ -1433,6 +1439,7 @@ class CallPayload(Base):
     key_id = Column(Text)
     ciphertext = Column(Text)
     user_id_hash = Column(Text)
+    object_key = Column(Text)
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "call_id", name="ux_call_payloads_call"),
@@ -1443,6 +1450,41 @@ class CallPayload(Base):
             "user_id_hash",
             postgresql_where=text("user_id_hash IS NOT NULL"),
         ),
+    )
+
+
+class PayloadDataKey(Base):
+    """A tenant's payload data key (#352): a random 256-bit AES key that
+    seals the tenant's logged payloads (collector.payload_keys), stored
+    only wrapped by the credential vault's key-encryption key
+    (collector.kms, as ``inference_credentials.wrapped_dek`` is).
+
+    ``kek_ref`` names the KEK that wrapped it; rotating the KEK rewraps
+    ``wrapped_dek`` only (``python -m collector.payload_keys rewrap``).
+    At most one key per tenant is active (``retired_at`` NULL) and seals
+    new payloads; retired keys stay to open older payloads until those are
+    purged. Erasing the tenant deletes its keys, so a payload object left
+    behind in object storage can no longer be opened.
+    """
+
+    __tablename__ = "payload_data_keys"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid7)
+    tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
+    wrapped_dek = Column(Text, nullable=False)
+    kek_ref = Column(Text, nullable=False)
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
+    rewrapped_at = Column(TIMESTAMP(timezone=True))
+    retired_at = Column(TIMESTAMP(timezone=True))
+
+    __table_args__ = (
+        Index(
+            "ux_payload_data_keys_active",
+            "tenant_id",
+            unique=True,
+            postgresql_where=text("retired_at IS NULL"),
+        ),
+        Index("ix_payload_data_keys_kek_ref", "kek_ref"),
     )
 
 

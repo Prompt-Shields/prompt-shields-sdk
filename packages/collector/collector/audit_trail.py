@@ -22,6 +22,9 @@ module records *changes* and security events in ``audit_events``:
                                                 policy, #383)
   payload_logging.set                           (payload logging mode, #352)
   payload.read                                  (every logged payload read)
+  payload_data_key.rewrap|rotate                (payload data keys, counts only)
+  payload.reseal                                (keyring-sealed payloads moved
+                                                to data keys)
   tenant.legal_hold.set                         (legal hold placed or lifted)
   operator.access                               (named operator token, #341)
   operator.break_glass                          (PS_ADMIN_TOKEN, every use)

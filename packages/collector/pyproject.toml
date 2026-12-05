@@ -27,6 +27,11 @@ local-embeddings = ["fastembed>=0.3"]
 # Azure Key Vault KEK for the inference credential vault
 # (PS_CREDENTIAL_KEK_PROVIDER=azure-keyvault): workload / managed identity.
 azure-keyvault = ["azure-identity>=1.16"]
+# Object storage for logged payloads (PS_PAYLOAD_STORAGE_BACKEND), each
+# imported only when selected; credentials from workload identity.
+s3 = ["boto3>=1.34"]
+gcs = ["google-cloud-storage>=2.14"]
+azure-blob = ["azure-storage-blob>=12.19", "azure-identity>=1.16"]
 # AWS KMS KEK (aws-kms): IRSA / Pod Identity / instance or task role.
 aws-kms = ["boto3>=1.34"]
 # Google Cloud KMS KEK (gcp-kms): GKE Workload Identity / metadata server.

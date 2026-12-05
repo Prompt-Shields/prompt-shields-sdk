@@ -12,7 +12,10 @@ Retention
     ``spend_alerts`` (spend anomaly alerts, #30) for days before the cutoff,
     and ``trace_spans`` (agent traces, #385) that started or arrived before
     it. Logged payloads (``call_payloads``, #352) have their own period,
-    ``payload_logging.retention_days`` (default 30 days). A tenant on legal
+    ``payload_logging.retention_days`` (default 30 days); a payload kept in
+    object storage (collector.payload_storage) has its object deleted
+    before its row, and if the store refuses, the row stays for the next
+    run (the purge finishes and is audited, then raises). A tenant on legal
     hold (``settings["legal_hold"]``, collector.payload_policy) is skipped
     by every purge until the hold is lifted.
     :func:`purge_expired_events` deletes older events in batches, committing
@@ -77,6 +80,7 @@ from db.models import (
     OidcLoginState,
     PartnerAuditLog,
     PartnerCredential,
+    PayloadDataKey,
     Policy,
     PolicyVersion,
     Principal,
@@ -106,7 +110,7 @@ from db.models import (
 from sqlalchemy import Table, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from collector import audit_trail, payload_policy
+from collector import audit_trail, payload_policy, payload_storage
 from collector.config import settings
 
 logger = logging.getLogger(__name__)
@@ -128,8 +132,10 @@ TRAIL_ACTIONS: dict[str, str] = {
 # silently left behind by an erasure.
 ERASE_ORDER: tuple[type, ...] = (
     AIUsageEvent,
-    # Logged request/response payloads (#352).
+    # Logged request/response payloads (#352): their objects (object
+    # storage) go with the rows, then the tenant's payload data keys.
     CallPayload,
+    PayloadDataKey,
     DataFlow,
     RiskMapping,
     AssetAttestation,
@@ -521,7 +527,18 @@ async def purge_tenant_events(
         se_deleted = await _delete_in_batches(db, se, se_conditions, size)
         ts_deleted = await _delete_in_batches(db, ts, ts_conditions, size)
         rollups_deleted = sum([await _delete_in_batches(db, t, c, size) for t, c in rollups])
-        payloads_deleted = await _delete_in_batches(db, cp, cp_conditions, size)
+        storage_error: Exception | None = None
+        try:
+            payloads_deleted = await payload_storage.delete_rows(db, cp_conditions, size)
+        except (
+            payload_storage.PayloadStorageError,
+            payload_storage.PayloadStorageNotConfigured,
+        ) as exc:
+            logger.error(
+                "retention purge: payload objects not deleted tenant=%s: %s", tenant_id, exc
+            )
+            payloads_deleted = getattr(exc, "deleted", 0)
+            storage_error = exc
         if (
             deleted
             or mcp_deleted
@@ -566,6 +583,8 @@ async def purge_tenant_events(
                 deleted,
                 mcp_deleted,
             )
+        if storage_error is not None:
+            raise storage_error
 
     return PurgeResult(
         tenant_id=str(tenant_id),
@@ -592,18 +611,30 @@ async def purge_expired_events(
     dry_run: bool = False,
     actor: str = "system",
 ) -> list[PurgeResult]:
-    """Run :func:`purge_tenant_events` for every tenant."""
+    """Run :func:`purge_tenant_events` for every tenant. A tenant whose
+    payload objects could not be deleted does not stop the others; the
+    first such error is raised once every tenant has been purged."""
     now = now or _utcnow()
     tenant_ids = (
         (await db.execute(select(Tenant.id).order_by(Tenant.id))).scalars().all()
     )
     results = []
+    storage_error: Exception | None = None
     for tenant_id in tenant_ids:
-        result = await purge_tenant_events(
-            db, tenant_id, now=now, batch_size=batch_size, dry_run=dry_run, actor=actor
-        )
+        try:
+            result = await purge_tenant_events(
+                db, tenant_id, now=now, batch_size=batch_size, dry_run=dry_run, actor=actor
+            )
+        except (
+            payload_storage.PayloadStorageError,
+            payload_storage.PayloadStorageNotConfigured,
+        ) as exc:
+            storage_error = storage_error or exc
+            continue
         if result is not None:
             results.append(result)
+    if storage_error is not None:
+        raise storage_error
     return results
 
 
@@ -633,6 +664,17 @@ async def erase_tenant(
     rows_deleted: dict[str, int] = {}
     for model in ERASE_ORDER:
         table = model.__table__
+        if model is CallPayload:
+            # Objects before rows; then anything left under the tenant's
+            # prefix (an upload whose row never committed). Raises if the
+            # store refuses: rerun the erasure.
+            rows_deleted[model.__tablename__] = await payload_storage.delete_rows(
+                db, [table.c.tenant_id == tenant_id], size
+            )
+            leftovers = await payload_storage.delete_tenant_objects(tenant_id)
+            if leftovers:
+                rows_deleted["call_payload_objects_unreferenced"] = leftovers
+            continue
         rows_deleted[model.__tablename__] = await _delete_in_batches(
             db, table, [table.c.tenant_id == tenant_id], size, erasing_tenant=tenant_id
         )

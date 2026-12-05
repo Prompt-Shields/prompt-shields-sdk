@@ -5867,7 +5867,9 @@ paths:
         nothing while it is `off` (the default), sizes and status only in
         `metadata`, PII replaced with category placeholders before anything
         is written in `redacted`, as sent in `full`. Content is stored
-        encrypted with a per-tenant key. The setting is read on every
+        encrypted with the tenant's payload data key (wrapped by the
+        credential vault KEK), in the collector database or, when the
+        deployment opts in, in object storage. The setting is read on every
         request, so turning logging off stops writes at once. A call id
         already stored is not stored again. `user_id` is stored only as the
         tenant-salted hash. While the mode is `full` the response carries
@@ -5921,6 +5923,12 @@ paths:
               description: Seconds until the limit resets
               schema:
                 type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: The tenant's payload data key (credential vault KEK) or the object store is unavailable; nothing was stored, retry
           content:
             application/json:
               schema:
@@ -8054,7 +8062,7 @@ paths:
         '404':
           description: No payload is stored for this call (never logged, purged or past retention)
         '503':
-          description: The read could not be audited, so nothing is returned
+          description: The read could not be audited, or the payload's data key or object could not be fetched, so nothing is returned
 
   /partner/v1/security-events:
     get:
@@ -11455,6 +11463,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '503':
+          description: Logged payloads are kept in object storage and their objects could not be deleted, so the erasure stopped; repeat the request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/v1/admin/users/{user_id_hash}/data:
     delete:
@@ -11503,6 +11517,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '503':
+          description: Logged payloads are kept in object storage and their objects could not be deleted, so the erasure stopped; repeat the request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/v1/admin/payload-logging:
     get:
@@ -11536,7 +11556,8 @@ paths:
         (an admin token issued for a principal with the tenant-wide `owner`
         role, or an unbound token holding every admin scope); anyone with
         `admin:privacy` may turn logging down or off. `redacted` and `full`
-        need the collector's encryption keyring (`PS_WEBHOOK_SECRET_KEYS`).
+        need the credential vault KEK (`PS_CREDENTIAL_KEK_PROVIDER`) or,
+        as before payload data keys, `PS_WEBHOOK_SECRET_KEYS`.
         Every change writes a `payload_logging.set` row to the tenant's
         audit trail.
       security:
@@ -11561,7 +11582,7 @@ paths:
         '403':
           $ref: '#/components/responses/AdminForbidden'
         '409':
-          description: '`redacted` or `full` without `PS_WEBHOOK_SECRET_KEYS` on the collector'
+          description: '`redacted` or `full` with neither a credential vault KEK nor `PS_WEBHOOK_SECRET_KEYS` on the collector'
         '422':
           description: Invalid setting
 
