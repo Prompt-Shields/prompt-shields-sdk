@@ -28,6 +28,10 @@
  *     PS_RATE_LIMITS / PS_RATE_LIMITS_FILE (../psRateLimit).
  *   - `guardrails` v1 (#349): checks the gateway runs on every model call
  *     (../psGuardrails).
+ * Also, outside the sections, the bundle's top-level `payload_logging`
+ * (#352): the tenant's payload logging setting, present only while it is
+ * not off (../psPayloadLogging). Malformed, it refuses the bundle like a bad
+ * section.
  * A section the central policy does not have falls back to the local
  * setting. Team and project entries are validated (so a bad one never
  * becomes active later). Only their `rate_limits` and `guardrails`
@@ -51,6 +55,10 @@ import {
 } from '../psGuardrails/config';
 import { PriceBook, parsePricesSection } from './prices';
 import { parseRateLimitSection, RateLimitConfig } from '../psRateLimit/config';
+import {
+  parsePayloadLoggingSetting,
+  PayloadLoggingSetting,
+} from '../psPayloadLogging/config';
 
 export const BUNDLE_SCHEMA = 'ps-policy-bundle.v1';
 
@@ -107,6 +115,8 @@ export interface CentralPolicy {
   prices?: PriceBook;
   /** `rate_limits` of the tenant, its teams and projects. */
   rateLimits?: CentralRateLimits;
+  /** The tenant's payload logging setting (#352), absent while off. */
+  payloadLogging?: PayloadLoggingSetting;
   /** Sections present but not enforced by this gateway. */
   ignored: string[];
   teams: number;
@@ -255,6 +265,16 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
       }
     }
   }
+  let payloadLogging: PayloadLoggingSetting | undefined;
+  if (raw.payload_logging !== undefined && raw.payload_logging !== null) {
+    try {
+      payloadLogging = parsePayloadLoggingSetting(raw.payload_logging);
+    } catch (err) {
+      throw new PolicyBundleError(
+        `$.payload_logging: ${(err as Error).message}`
+      );
+    }
+  }
   return {
     version: raw.tenant.version ?? undefined,
     etag,
@@ -267,6 +287,7 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
     guardrails: tenant.guardrails,
     teamGuardrails: teamGuardrails.size ? teamGuardrails : undefined,
     projectGuardrails: projectGuardrails.size ? projectGuardrails : undefined,
+    ...(payloadLogging ? { payloadLogging } : {}),
     ignored: tenant.ignored,
     teams,
     projects,
@@ -345,6 +366,11 @@ export function activeRoutePolicy(): RoutePolicy | undefined {
  */
 export function activePolicyVersion(): string | undefined {
   return active?.version ?? loadedRoutePolicy()?.policyVersion;
+}
+
+/** The tenant's payload logging setting (#352), if it is on. */
+export function centralPayloadLogging(): PayloadLoggingSetting | undefined {
+  return active?.payloadLogging;
 }
 
 /** The central `rate_limits` sections, if the active policy has any. */

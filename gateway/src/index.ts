@@ -26,6 +26,7 @@ import { psPseudonymise } from './middlewares/psPseudonymise';
 import { psFeedbackHandler } from './middlewares/psFeedback';
 import { otelConfig, psOtel } from './middlewares/psOtel';
 import { psTraceContext } from './middlewares/psTraceContext';
+import { psPayloadLogging } from './middlewares/psPayloadLogging';
 
 // Handlers
 import { proxyHandler } from './handlers/proxyHandler';
@@ -113,6 +114,12 @@ if (runtime === 'node') {
 // caller's inbound traceparent; `traceparent` on every response. Upstream
 // propagation only with PS_OTEL_PROPAGATE_UPSTREAM=true.
 app.use('*', psTraceContext());
+
+// Payload logging (#352): `x-ps-logging: full` on every response while the
+// tenant's full payload logging is on, and the stream text ps-telemetry
+// posts for logged calls. A no-op unless the central policy (pull) carries
+// a payload_logging setting.
+app.use('*', psPayloadLogging());
 
 /**
  * GET route for the root path.

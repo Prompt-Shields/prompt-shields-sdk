@@ -1,7 +1,9 @@
 /**
  * Observes a streamed (SSE) gateway response on its way to the client, to
  * recover token usage and detect truncation (#72). Bytes are forwarded as
- * they arrive, unchanged; only the current partial line is kept in memory.
+ * they arrive, unchanged; only the current partial line is kept in memory
+ * (plus, when payload logging asks for it (#352), the stream's text, up to a
+ * cap; psPayloadLogging/assemble.ts).
  *
  * Shared by ps-telemetry and psMetrics: the first middleware to call
  * `observeStream(c)` wraps the response, later callers get the same summary.
@@ -21,6 +23,11 @@ import {
   estimateRequestTokens,
   tokenFamily,
 } from './psUsageEstimate';
+import {
+  AssembledStream,
+  PAYLOAD_STREAM_TEXT_KEY,
+  StreamTextAssembler,
+} from './psPayloadLogging/assemble';
 
 /**
  * Where a stream's token counts came from (#389): `provider` when the
@@ -49,6 +56,11 @@ export interface StreamSummary {
   refusal?: boolean;
   /** Where tokens_in / tokens_out came from (#389), once finalised. */
   usageSource?: UsageSource;
+  /**
+   * The stream's final text (#352), only when payload logging asked for it
+   * (PAYLOAD_STREAM_TEXT_KEY set before the stream was observed).
+   */
+  payloadText?: AssembledStream;
 }
 
 // A single SSE line larger than this is not parsed (usage lines are tiny).
@@ -174,6 +186,8 @@ export class SSEUsageTracker {
   private output = new TokenCounter();
   // tokens_out came from a final usage report (not message_start's).
   private outputFinal = false;
+  // The stream's text for payload logging (#352), only when asked for.
+  private assembler?: StreamTextAssembler;
   readonly summary: StreamSummary = {
     terminal: false,
     truncated: false,
@@ -189,6 +203,11 @@ export class SSEUsageTracker {
     this.partial = lines.pop() ?? '';
     if (this.partial.length > MAX_LINE_CHARS) this.partial = '';
     for (const line of lines) this.line(line);
+  }
+
+  /** Keep the stream's text, up to `maxChars` (payload logging, #352). */
+  captureText(maxChars: number) {
+    this.assembler ??= new StreamTextAssembler(maxChars);
   }
 
   /** Feeds a data payload the client never saw (psStreamUsage sideband). */
@@ -211,6 +230,7 @@ export class SSEUsageTracker {
     this.push(this.decoder.decode());
     if (this.partial) this.line(this.partial);
     this.partial = '';
+    if (this.assembler) this.summary.payloadText = this.assembler.result();
     return this.summary;
   }
 
@@ -236,6 +256,7 @@ export class SSEUsageTracker {
       return;
     }
     if (!obj || typeof obj !== 'object') return;
+    this.assembler?.feed(obj);
 
     const type = obj.type;
     if (type === 'message_stop' || RESPONSES_TERMINAL.has(type)) {
@@ -361,11 +382,14 @@ export class SSEUsageTracker {
 export function observeSSE(
   res: Response,
   onDone: (summary: StreamSummary, tracker: SSEUsageTracker) => void,
-  sideband?: () => StreamUsageSideband | undefined
+  sideband?: () => StreamUsageSideband | undefined,
+  captureTextChars?: number
 ): Response {
   if (!res.body) return res;
   const reader = res.body.getReader();
   const tracker = new SSEUsageTracker();
+  if (captureTextChars && captureTextChars > 0)
+    tracker.captureText(captureTextChars);
   let finished = false;
   const finish = (how: 'ended' | 'errored' | 'cancelled') => {
     if (finished) return;
@@ -484,6 +508,13 @@ export function observeStream(c: any): Promise<StreamSummary> | undefined {
   } catch {
     generation = false;
   }
+  let captureChars: number | undefined;
+  try {
+    const v = c.get(PAYLOAD_STREAM_TEXT_KEY);
+    if (typeof v === 'number' && v > 0) captureChars = v;
+  } catch {
+    captureChars = undefined;
+  }
   c.res = observeSSE(
     c.res,
     (summary, tracker) => {
@@ -499,7 +530,8 @@ export function observeStream(c: any): Promise<StreamSummary> | undefined {
       } catch {
         return undefined;
       }
-    }
+    },
+    captureChars
   );
   c.set('psStreamSummary', promise);
   return promise;

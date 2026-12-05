@@ -559,6 +559,7 @@ in the component's Secret. The chart itself sets the ones marked *chart*.
 | `PS_SHUTDOWN_TIMEOUT_MS` (*chart*) | Drain deadline on SIGTERM |
 | `PS_MCP_CONFIG_FILE`, `PS_MCP_TOKEN` (secret), `PS_MCP_ALLOW_UNAUTHENTICATED` | MCP proxy (`/v1/mcp/{server}`): the `mcp_servers` file (mount it from a ConfigMap with `gateway.extraVolumes` / `extraVolumeMounts`) and the client bearer token. See `gateway/docs/mcp-proxy.md` |
 | `PS_TELEMETRY_MAX_ATTEMPTS`, `PS_TELEMETRY_RETRY_BASE_MS`, `PS_TELEMETRY_MAX_PENDING`, `PS_TELEMETRY_SHUTDOWN_TIMEOUT_MS` | Telemetry delivery to the collector |
+| `PS_PAYLOAD_LOGGING_MAX_PENDING`, `PS_PAYLOAD_LOGGING_MAX_BYTES`, `PS_PAYLOAD_LOGGING_DISABLED` | Payload logging delivery to the collector, while the tenant's setting (from the policy pull) is on ([guide](../../docs/guides/payload-logging.mdx)) |
 | `PS_TELEMETRY_CREDENTIAL_FINGERPRINT` | `true` adds a stable `api_key_fingerprint` (static key hash, or client identity hash for keyless auth; never a token) to gateway telemetry. Default off |
 | `PS_OTEL_ENDPOINT`, `PS_OTEL_HEADERS`, `PS_OTEL_CAPTURE_CONTENT`, `PS_OTEL_MAX_BATCH`, `PS_OTEL_FLUSH_MS`, `PS_OTEL_MAX_QUEUE` | OpenTelemetry GenAI spans |
 | `PS_OTEL_LANGFUSE`, `LANGFUSE_HOST` (config), `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` (Secret) | Langfuse preset for the GenAI spans ([guide](../../docs/guides/otlp-langfuse.mdx)) |

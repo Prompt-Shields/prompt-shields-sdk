@@ -132,6 +132,24 @@ of their own (or, for a project, whose team has one). The bundle's ETag is
 the SHA-256 of its canonical JSON. ``required`` (only when not empty) lists
 the sections a gateway must enforce to apply the bundle at all (see
 ``REQUIRED_WHEN``).
+
+``payload_logging`` (#352; only while the tenant's payload logging is not
+``off``) is not a policy section: it is the tenant's payload logging setting
+(``tenants.settings``, set with ``PUT /api/v1/admin/payload-logging``;
+collector/payload_logging.py), so the gateway knows when to post payloads to
+``/ingest/payloads`` and to send ``x-ps-logging: full``::
+
+    "payload_logging": {"mode": "metadata"|"redacted"|"full",
+                        "sample_rate": 0.1, "on_error_only": false,
+                        "routes": ["/v1/chat/completions"],
+                        "sample_key": "<tenant id>"}
+
+``sample_key`` is what the collector's sampling hash is keyed with (the
+tenant id), so the gateway samples the same calls and does not post the
+ones the collector would drop. Gateways that predate it ignore the key.
+Being part of the bundle, a change of the setting changes the ETag; the
+collector still reads the setting on every ``/ingest/payloads`` request, so
+turning logging off stops writes at once whatever a gateway last pulled.
 """
 
 from __future__ import annotations
@@ -884,11 +902,14 @@ def build_bundle(
     tenant: ActivePolicy | None,
     teams: Mapping[str, tuple[str, ActivePolicy | None]],
     projects: Mapping[str, tuple[str, str, ActivePolicy | None]],
+    payload_logging: Mapping[str, Any] | None = None,
 ) -> dict:
     """The bundle: ``teams`` is team id -> (name, its active policy);
     ``projects`` is project id -> (name, team id, its active policy).
     Entries with nothing of their own (or, for a project, from its team)
-    are left out."""
+    are left out. ``payload_logging`` (the tenant's setting for gateways,
+    see the module docstring) is added only when given and not ``off``, so
+    the bundle of a tenant without payload logging is unchanged."""
     out_teams: dict[str, dict] = {}
     for team_id, (name, policy) in teams.items():
         if policy is not None:
@@ -903,12 +924,15 @@ def build_bundle(
             "team_id": team_id,
             **compile_effective([tenant, team_policy, policy]),
         }
-    return {
+    out: dict[str, Any] = {
         "schema": BUNDLE_SCHEMA,
         "tenant": compile_effective([tenant]),
         "teams": dict(sorted(out_teams.items())),
         "projects": dict(sorted(out_projects.items())),
     }
+    if payload_logging and payload_logging.get("mode", "off") != "off":
+        out["payload_logging"] = dict(payload_logging)
+    return out
 
 
 def section_summary(document: Mapping[str, Any] | None) -> dict[str, int]:
