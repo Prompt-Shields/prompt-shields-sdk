@@ -20,17 +20,59 @@
  * Disabled (the default) it calls next() and does nothing else: requests
  * and responses are byte-identical to a gateway without it. Enabled, a
  * request in which nothing is found is also passed through untouched.
+ *
+ * Also covered: legacy completions (`prompt`, `suffix`; `choices[].text`
+ * restored) and embeddings (`input`; the answer is vectors, so nothing is
+ * restored and the mapping is dropped before the upstream call).
+ *
+ * A caller can opt one request in with `X-PS-Pseudonymise: true` while the
+ * policy leaves pseudonymisation off (the policy's categories and
+ * on_unsupported, if a section sets them, else all categories and
+ * `refuse`). The header can only turn it on: `false` never turns off what
+ * the policy enables.
+ *
+ * Each call it sees is counted (ps_gateway_pseudonymisation_requests_total,
+ * ps_gateway_pseudonymised_entities_total), a pseudonymised call writes a
+ * `pii.pseudonymised` security event and a refusal a `payload.rejected`
+ * one (reason `pseudonymisation_unsupported`); telemetry and OTel spans
+ * carry the count of values replaced. Counts and categories only.
  */
 import { Context, Next } from 'hono';
 import { isMcpProxyPath } from '../../mcp/paths';
 import { centralPseudonymisation } from '../policyPull/state';
+import { recordPseudonymisation } from '../psSecurityEvents';
+import type {
+  PseudonymisationRefusal,
+  PseudonymisationSource,
+} from '../psSecurityEvents/schema';
 import { PseudonymisationSettings, pseudonymisationFromEnv } from './config';
-import { UNRESTORED_RESPONSE_KEY } from './contextKeys';
-import { Pseudonymisation, Surface } from './core';
+import {
+  PSEUDONYMISED_KEY,
+  PseudonymisedMark,
+  UNRESTORED_RESPONSE_KEY,
+} from './contextKeys';
+import { Pseudonymisation, Surface, hasTokenInput } from './core';
 import { restoreSSE } from './stream';
 
 /** Response header: how many distinct values were replaced (a count only). */
 export const PSEUDONYMISED_HEADER = 'x-ps-pseudonymised';
+
+/** Request header: a caller's per-request opt-in (`true`, `1`, `yes`, `on`). */
+export const PSEUDONYMISE_REQUEST_HEADER = 'x-ps-pseudonymise';
+
+/**
+ * The opt-in header's value: `on`, `off`, or `invalid` (refused, so a typo
+ * never silently sends the original values); undefined when absent.
+ */
+export function optInOf(
+  raw: string | undefined
+): 'on' | 'off' | 'invalid' | undefined {
+  if (raw === undefined) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (['true', '1', 'yes', 'on'].includes(v)) return 'on';
+  if (['false', '0', 'no', 'off', ''].includes(v)) return 'off';
+  return 'invalid';
+}
 
 /** The request shape at `path`, if the gateway can pseudonymise it. */
 export function surfaceOf(method: string, path: string): Surface | undefined {
@@ -44,6 +86,10 @@ export function surfaceOf(method: string, path: string): Surface | undefined {
     case '/v1/responses':
     case '/v1/responses/input_tokens':
       return 'responses';
+    case '/v1/completions':
+      return 'completions';
+    case '/v1/embeddings':
+      return 'embeddings';
     default:
       return undefined;
   }
@@ -62,7 +108,14 @@ function carriesNoPrompt(method: string, path: string): boolean {
   return method === 'HEAD' || method === 'OPTIONS' || method === 'DELETE';
 }
 
-function refuse(c: Context, message: string): Response {
+function refuse(
+  c: Context,
+  message: string,
+  reason: PseudonymisationRefusal,
+  source: PseudonymisationSource,
+  surface?: Surface
+): Response {
+  recordPseudonymisation(c, 'refused', { surface, source, reason });
   return c.json(
     {
       error: {
@@ -87,6 +140,7 @@ const PROMPT_FIELDS = [
   'input',
   'instructions',
   'prompt',
+  'suffix',
 ];
 
 /**
@@ -137,27 +191,73 @@ export function psPseudonymise(
     provide ?? (() => centralPseudonymisation() ?? local);
 
   return async (c: Context, next: Next) => {
-    const settings = settingsOf();
-    if (!settings?.enabled) return next();
+    const policy = settingsOf();
+    const header = c.req.header(PSEUDONYMISE_REQUEST_HEADER);
+    // Off and not asked for: nothing else runs (byte-identical).
+    if (!policy?.enabled && header === undefined) return next();
 
     const method = c.req.method;
     const path = c.req.path;
+    const optIn = optInOf(header);
     const surface = surfaceOf(method, path);
+    if (optIn === 'invalid') {
+      if (carriesNoPrompt(method, path) && !policy?.enabled) return next();
+      if (!carriesNoPrompt(method, path))
+        return refuse(
+          c,
+          `${PSEUDONYMISE_REQUEST_HEADER} must be true or false`,
+          'invalid_header',
+          'header',
+          surface
+        );
+    }
+    let settings: PseudonymisationSettings;
+    let source: PseudonymisationSource = 'policy';
+    if (policy?.enabled) settings = policy;
+    else if (optIn === 'on') {
+      settings = {
+        enabled: true,
+        categories: policy?.categories,
+        onUnsupported: policy?.onUnsupported ?? 'refuse',
+      };
+      source = 'header';
+    } else return next();
+
     const strict = settings.onUnsupported === 'refuse';
-    if (!surface) {
-      if (strict && !carriesNoPrompt(method, path))
-        return refuse(c, `${method} ${path} cannot be pseudonymised`);
+    const passthrough = () => {
+      recordPseudonymisation(c, 'passthrough', { surface, source });
       return next();
+    };
+    if (!surface) {
+      if (carriesNoPrompt(method, path)) return next();
+      if (strict)
+        return refuse(
+          c,
+          `${method} ${path} cannot be pseudonymised`,
+          'unsupported_endpoint',
+          source
+        );
+      return passthrough();
     }
     if (strict && configOverridesPrompt(c.req.header('x-portkey-config')))
       return refuse(
         c,
-        'override_params in the gateway config cannot set prompt fields (messages, system, input, ...)'
+        'override_params in the gateway config cannot set prompt fields (messages, system, input, ...)',
+        'config_override',
+        source,
+        surface
       );
     const contentType = (c.req.header('content-type') || '').toLowerCase();
     if (!contentType.includes('application/json')) {
-      if (strict) return refuse(c, 'the request body must be JSON');
-      return next();
+      if (strict)
+        return refuse(
+          c,
+          'the request body must be JSON',
+          'non_json_body',
+          source,
+          surface
+        );
+      return passthrough();
     }
     let body: unknown;
     try {
@@ -174,7 +274,19 @@ export function psPseudonymise(
     )
       return refuse(
         c,
-        'previous_response_id and conversation (provider-side state) are not supported; send the conversation in input'
+        'previous_response_id and conversation (provider-side state) are not supported; send the conversation in input',
+        'provider_state',
+        source,
+        surface
+      );
+    const tokenInput = hasTokenInput(surface, body);
+    if (tokenInput && strict)
+      return refuse(
+        c,
+        'token-id prompts and inputs cannot be pseudonymised; send text',
+        'token_input',
+        source,
+        surface
       );
 
     const pseudo = new Pseudonymisation(settings.categories);
@@ -188,14 +300,35 @@ export function psPseudonymise(
         '[PS Pseudonymise] refusing the call:',
         (err as Error)?.name
       );
-      return refuse(c, 'the request could not be pseudonymised');
+      return refuse(
+        c,
+        'the request could not be pseudonymised',
+        'pseudonymisation_failed',
+        source,
+        surface
+      );
     }
-    if (!pseudo.active) return next();
+    if (!pseudo.active) {
+      // Token ids sent anyway (passthrough): counted as such.
+      recordPseudonymisation(c, tokenInput ? 'passthrough' : 'nothing_found', {
+        surface,
+        source,
+      });
+      return next();
+    }
 
-    const entities = Object.values(pseudo.stats().entities).reduce(
-      (a, b) => a + b,
-      0
-    );
+    const byCategory = pseudo.stats().entities;
+    const entities = Object.values(byCategory).reduce((a, b) => a + b, 0);
+    recordPseudonymisation(c, 'pseudonymised', {
+      surface,
+      source,
+      entities: byCategory,
+    });
+    c.set(PSEUDONYMISED_KEY as any, { entities } as PseudonymisedMark);
+    // Embeddings answer with vectors: there is nothing to restore, so the
+    // mapping is not kept while the provider is called.
+    const restoring = surface !== 'embeddings';
+    if (!restoring) pseudo.clear();
     const serialized = JSON.stringify(replaced);
     // Every later body read (json(), text(), the raw request) gets the
     // pseudonymised body.
@@ -220,7 +353,10 @@ export function psPseudonymise(
       if (res.status < 200 || res.status >= 300 || encoding !== 'identity')
         return;
       let out: Response | undefined;
-      if (resType.includes('text/event-stream') && res.body) {
+      if (!restoring) {
+        if (resType.includes('application/json'))
+          out = new Response(res.body, res);
+      } else if (resType.includes('text/event-stream') && res.body) {
         streaming = true;
         out = new Response(
           restoreSSE(res.body, pseudo, () => pseudo.clear()),

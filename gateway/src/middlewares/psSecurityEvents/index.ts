@@ -13,6 +13,8 @@ import { isMetricsEnabled, labelValue, routeOf } from '../psMetrics/labels';
 import {
   guardrailVerdictsTotal,
   piiDetectionsTotal,
+  pseudonymisationRequestsTotal,
+  pseudonymisedEntitiesTotal,
   rateLimitedTotal,
   telemetryDroppedTotal,
 } from '../psMetrics/security';
@@ -23,6 +25,9 @@ import {
   GuardrailVerdict,
   PayloadRejectedEvent,
   PolicyDeniedEvent,
+  PseudonymisationRefusal,
+  PseudonymisationSource,
+  PseudonymisationSurface,
   SECURITY_EVENT_SCHEMA_VERSION,
   SecurityEvent,
   SecurityEventBase,
@@ -701,7 +706,11 @@ export function reportPolicyDenied(
 export function reportPayloadRejected(
   c: Context,
   reason: PayloadRejectedEvent['ps.payload.reason'],
-  status: number
+  status: number,
+  extra: Pick<
+    PayloadRejectedEvent,
+    'ps.pseudonymisation.reason' | 'ps.pseudonymisation.source'
+  > = {}
 ): void {
   try {
     const target = sinksOf(c);
@@ -718,12 +727,98 @@ export function reportPayloadRejected(
       }),
       'event.name': 'payload.rejected',
       'ps.payload.reason': reason,
+      ...extra,
       'http.response.status_code': status,
       ...(c.req.header('content-length') !== undefined &&
       Number.isFinite(declared) &&
       declared >= 0
         ? { 'http.request.body.size': declared }
         : {}),
+    });
+  } catch {
+    /* best-effort */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pseudonymisation (#350)
+
+export type PseudonymisationOutcome =
+  | 'pseudonymised'
+  | 'nothing_found'
+  | 'passthrough'
+  | 'refused';
+
+/**
+ * Records what psPseudonymise did with one model call: the
+ * `ps_gateway_pseudonymisation_requests_total` metric always (when metrics
+ * are on); `ps_gateway_pseudonymised_entities_total` and a
+ * `pii.pseudonymised` event when values were replaced; a `payload.rejected`
+ * event (reason `pseudonymisation_unsupported`) when the call was refused.
+ * Counts and category names only, never values. Never throws.
+ */
+export function recordPseudonymisation(
+  c: Context,
+  outcome: PseudonymisationOutcome,
+  fields: {
+    surface?: PseudonymisationSurface;
+    source: PseudonymisationSource;
+    /** Distinct values replaced, per category (pseudonymised). */
+    entities?: Record<string, number>;
+    /** Why the call was refused (refused). */
+    reason?: PseudonymisationRefusal;
+    status?: number;
+  }
+): void {
+  try {
+    if (isMetricsEnabled(c)) {
+      pseudonymisationRequestsTotal.inc({
+        surface: fields.surface ?? 'other',
+        outcome,
+        source: fields.source,
+      });
+      for (const [category, n] of Object.entries(fields.entities ?? {}))
+        pseudonymisedEntitiesTotal.inc(
+          { category: safeId(category, CATEGORY_RE) },
+          n
+        );
+    }
+    if (outcome === 'refused') {
+      reportPayloadRejected(
+        c,
+        'pseudonymisation_unsupported',
+        fields.status ?? 400,
+        {
+          ...(fields.reason
+            ? { 'ps.pseudonymisation.reason': fields.reason }
+            : {}),
+          'ps.pseudonymisation.source': fields.source,
+        }
+      );
+      return;
+    }
+    if (outcome !== 'pseudonymised' || !fields.surface) return;
+    const target = sinksOf(c);
+    if (!target) return;
+    const entities = fields.entities ?? {};
+    const categories = Object.keys(entities)
+      .map((k) => safeId(k, CATEGORY_RE))
+      .sort();
+    const count = Object.values(entities).reduce((a, b) => a + b, 0);
+    enqueue(target, {
+      ...base(c, 'pii.pseudonymised', {
+        'event.kind': 'event',
+        'event.category': ['intrusion_detection'],
+        'event.outcome': 'success',
+        severity: 'informational',
+        action: 'allowed',
+        signature: 'pseudonymisation',
+      }),
+      'event.name': 'pii.pseudonymised',
+      'ps.pseudonymisation.surface': fields.surface,
+      'ps.pseudonymisation.source': fields.source,
+      'ps.pii.count': count,
+      'ps.pseudonymisation.categories': categories.join(',').slice(0, 256),
     });
   } catch {
     /* best-effort */

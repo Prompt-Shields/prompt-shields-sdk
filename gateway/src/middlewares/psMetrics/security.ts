@@ -37,3 +37,17 @@ export const telemetryDroppedTotal = defaultRegistry.register(
     ['sink', 'reason']
   )
 );
+export const pseudonymisationRequestsTotal = defaultRegistry.register(
+  new Counter(
+    'ps_gateway_pseudonymisation_requests_total',
+    'Model calls seen while the gateway pseudonymises (#350), by surface (chat, messages, responses, completions, embeddings, other), outcome (pseudonymised, nothing_found, passthrough: sent unreplaced under on_unsupported passthrough, refused) and source (policy, header).',
+    ['surface', 'outcome', 'source']
+  )
+);
+export const pseudonymisedEntitiesTotal = defaultRegistry.register(
+  new Counter(
+    'ps_gateway_pseudonymised_entities_total',
+    'Distinct PII values the gateway replaced with placeholders (#350), by category. Values are never recorded.',
+    ['category']
+  )
+);
