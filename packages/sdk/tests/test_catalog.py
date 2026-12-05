@@ -243,6 +243,40 @@ def test_seeded_providers_and_sovereign_supply():
     assert {"berget", "mistral", "regolo", "ionos", "stackit", "scaleway", "ovhcloud"} <= eu_models
 
 
+#: Gateway providers added from the enterprise changelog (#74).
+ISSUE_74_PROVIDERS = (
+    "bedrock-mantle",
+    "claude-platform-aws",
+    "meta",
+    "meta-model-api",
+    "minimax",
+    "byteplus",
+    "lightning-ai",
+    "scx-ai",
+    "fal-ai",
+)
+SOVEREIGNTY_FIELDS = (
+    "jurisdiction",
+    "hosting_countries",
+    "provider_hq_country",
+    "us_cloud_act_exposure",
+    "zdr",
+    "certifications",
+)
+
+
+@pytest.mark.parametrize("pid", ISSUE_74_PROVIDERS)
+def test_issue_74_providers_carry_sovereignty_fields(pid):
+    entry = catalog.load_catalog()["providers"][pid]
+    # Every field is present; null means "not verified" (non-compliant).
+    assert set(SOVEREIGNTY_FIELDS) <= set(entry), pid
+    assert entry["provider_hq_country"], pid
+    assert isinstance(entry["certifications"], list), pid
+    gateway_dir = Path(__file__).resolve().parents[3] / "gateway" / "src" / "providers" / pid
+    if gateway_dir.parent.is_dir():
+        assert gateway_dir.is_dir(), f"{pid} has no gateway provider"
+
+
 @pytest.mark.parametrize(
     "provider, model",
     [
