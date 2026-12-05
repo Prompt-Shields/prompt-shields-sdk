@@ -39,7 +39,43 @@ curl -X PUT "$COLLECTOR/api/v1/admin/payload-logging" \
 
 `GET /api/v1/admin/payload-logging` reads the setting. Every change writes a `payload_logging.set` row (mode before and after, sample rate, route count, retention) to the tenant's [audit trail](/guides/audit-trail). The operator tenants API cannot set it.
 
-Payloads are encrypted with AES-256-GCM under a key derived per tenant from the collector's keyring `PS_WEBHOOK_SECRET_KEYS` and bound to the tenant and call id. `redacted` and `full` cannot be turned on without it (409).
+## Encryption: per-tenant data keys
+
+Payload content is encrypted with AES-256-GCM under the tenant's **payload data key**, a random 256-bit key bound (as associated data) to the tenant, the key and the call id. The data key is stored only wrapped by the key-encryption key (KEK) of the inference credential vault provider, `PS_CREDENTIAL_KEK_PROVIDER`: Azure Key Vault or Managed HSM in production (`azure-keyvault`), or the development-only `local` keyring `PS_CREDENTIAL_KEK_KEYS`. Only the 32-byte data key is sent to the KMS, never a payload. The tenant's first payload creates its key; unwrapped keys are cached in memory for `PS_PAYLOAD_DATA_KEY_CACHE_SECONDS` (default 300) so the KMS is not called per payload. If the KMS is unreachable, ingest answers `503` and stores nothing, so the sender can retry.
+
+Operator commands (each run is audited with counts only):
+
+```bash
+python -m collector.payload_keys status        --all-tenants   # keys, their KEK, legacy payloads
+python -m collector.payload_keys rewrap        --all-tenants   # after a KEK rotation (--dry-run to count)
+python -m collector.payload_keys rotate        --tenant <id>   # new data key; old payloads still open
+python -m collector.payload_keys reseal-legacy --all-tenants   # move payloads from before data keys
+```
+
+`rewrap` unwraps each data key with the KEK it names and wraps it with the current one (a new local key id, a new Key Vault key version, or local to Azure); payloads are not touched, and the old KEK must stay available until it has run. `rotate` retires the tenant's active data key; payloads sealed under it keep opening.
+
+Payloads stored before data keys were sealed under a key derived per tenant from `PS_WEBHOOK_SECRET_KEYS`. They keep opening while that keyring is set; `reseal-legacy` re-encrypts them under the tenant's data key. While no KEK is configured, new payloads are still sealed that way (with a warning in the log). `redacted` and `full` cannot be turned on with neither (409).
+
+## Object storage (S3, GCS, Azure Blob)
+
+By default the sealed content is kept in the collector database. A deployment can opt in to object storage with `PS_PAYLOAD_STORAGE_BACKEND`; the database row then keeps the metadata and the object's key, and the bucket holds only sealed tokens that do not open without the tenant's data key.
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `PS_PAYLOAD_STORAGE_BACKEND` | `database` | `database`, `s3`, `gcs` or `azure-blob` |
+| `PS_PAYLOAD_STORAGE_BUCKET` | — | The bucket (S3, GCS) or container (Azure) |
+| `PS_PAYLOAD_STORAGE_PREFIX` | `payloads/` | Objects are named `<prefix><tenant id>/<payload id>` |
+| `PS_PAYLOAD_STORAGE_TIMEOUT_SECONDS` | `10` | Per request |
+| `PS_PAYLOAD_STORAGE_S3_REGION`, `PS_PAYLOAD_STORAGE_S3_ENDPOINT_URL` | — | S3 region; endpoint of an S3-compatible store |
+| `PS_PAYLOAD_STORAGE_AZURE_ACCOUNT_URL` | — | `https://<account>.blob.core.windows.net` (or the China / US Government suffix; nothing else is accepted) |
+
+Each backend is an optional extra, imported only when selected: build the collector image with `COLLECTOR_EXTRAS=s3`, `gcs` or `azure-blob` (or `pip install "prompt-shields-collector[s3]"`). Credentials come from workload identity, never from collector settings:
+
+- **S3**: the AWS default chain: EKS IRSA or Pod Identity (service account annotation `eks.amazonaws.com/role-arn`), or the instance profile. Grant `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on the bucket and prefix.
+- **GCS**: application default credentials: GKE Workload Identity (`iam.gke.io/gcp-service-account`). Grant `roles/storage.objectUser` on the bucket.
+- **Azure Blob**: Azure workload identity (pod label `azure.workload.identity/use: "true"`, `AZURE_FEDERATED_TOKEN_FILE`) or a managed identity (`AZURE_CLIENT_ID` for a user-assigned one). Grant "Storage Blob Data Contributor" on the container.
+
+The object is written before its row commits: a failed upload stores nothing and ingest answers `503`. Reads check that a row's object key names the row's tenant. Changing the bucket leaves earlier objects where they are; they stay referenced but cannot be read or deleted until the old bucket is configured again, so move the objects first. Turn on bucket versioning only with a lifecycle rule that expires non-current versions quickly, or deleted payloads stay recoverable.
 
 ## Sending payloads
 
@@ -81,11 +117,10 @@ The redaction of `redacted` mode always runs in the collector: the gateway sends
 
 ## Retention, legal hold and erasure
 
-Payloads are purged by the retention purge after the tenant's payload retention, and are not readable past it. A tenant on legal hold (`PUT /api/v1/admin/legal-hold`) is skipped by every purge. Tenant erasure deletes the tenant's payloads; erasure by end user deletes the user's. See [Data retention](/guides/data-retention#logged-payloads-and-legal-hold).
+Payloads are purged by the retention purge after the tenant's payload retention, and are not readable past it. A tenant on legal hold (`PUT /api/v1/admin/legal-hold`) is skipped by every purge. Tenant erasure deletes the tenant's payloads; erasure by end user deletes the user's. With object storage, each payload's object is deleted before its row; if the store refuses, the row stays and the next run retries (the purge still finishes the other data and tenants, then fails; erasure answers `503` and can be repeated). Tenant erasure also deletes every object under the tenant's prefix, and the tenant's data keys, so nothing left behind can be opened. See [Data retention](/guides/data-retention#logged-payloads-and-legal-hold).
 
 ## Not yet covered
 
-- Payloads are stored in the collector database (encrypted); object storage (S3, GCS, Azure Blob) and keys from the credential vault are planned.
 - Per-project settings.
 - Calls refused by the gateway before telemetry (guardrails, budgets, rate limits) are not logged.
 - The SDK does not post payloads; send them yourself as above.

@@ -39,7 +39,7 @@ Hourly and daily usage aggregates (`usage_rollup_hourly`, `usage_rollup_daily`, 
 
 ## Logged payloads and legal hold
 
-Logged request/response payloads (`call_payloads`, written only when a tenant turns [payload logging](/guides/payload-logging) on) have their own, shorter retention: the tenant's `payload_logging.retention_days`, else `PS_PAYLOAD_RETENTION_DAYS_DEFAULT` (default `30`). The purge deletes payloads received before that cutoff (`payloads_deleted`), and a payload past it is no longer readable even before the purge runs. Tenant erasure deletes them; erasure by end user deletes the user's payloads.
+Logged request/response payloads (`call_payloads`, written only when a tenant turns [payload logging](/guides/payload-logging) on) have their own, shorter retention: the tenant's `payload_logging.retention_days`, else `PS_PAYLOAD_RETENTION_DAYS_DEFAULT` (default `30`). The purge deletes payloads received before that cutoff (`payloads_deleted`), and a payload past it is no longer readable even before the purge runs. Tenant erasure deletes them, the tenant's payload data keys, and, with [object storage](/guides/payload-logging#object-storage-s3-gcs-azure-blob), every object under the tenant's prefix; erasure by end user deletes the user's payloads. A payload kept in S3, GCS or Azure Blob Storage has its object deleted before its row. If the store refuses, the row is kept so the next run retries: the purge finishes the other data and tenants, writes its audit record, then fails (the operator endpoint answers `503`); erasure answers `503` and can be repeated.
 
 Retention per data class:
 

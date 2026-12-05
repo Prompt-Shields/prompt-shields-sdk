@@ -61,6 +61,7 @@ and a capped expiry sets ``details.expiry_capped``.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Literal
@@ -75,6 +76,7 @@ from collector import (
     audit_trail,
     auth_cache,
     cost_attribution,
+    payload_storage,
     retention,
     rls,
     spend_anomalies,
@@ -105,6 +107,8 @@ from collector.operator_auth import issue_token as issue_operator_token
 from collector.operator_auth import serialize_token as serialize_operator_token
 from collector.operator_auth import unknown_scopes as unknown_operator_scopes
 from collector.sanitize import BoundedJsonRoute, StorableJson, StorableStr
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/operator", tags=["Operator"], route_class=BoundedJsonRoute
@@ -169,18 +173,37 @@ async def purge(
     body: PurgeBody, request: Request, actor: str = _RETENTION
 ):
     db = request.state.db
-    if body.tenant_id is not None:
-        result = await retention.purge_tenant_events(
-            db, body.tenant_id, dry_run=body.dry_run, actor=actor
-        )
-        if result is None:
-            raise _problem(404, "Not Found", "Tenant not found")
-        results = [result]
-    else:
-        results = await retention.purge_expired_events(
-            db, dry_run=body.dry_run, actor=actor
-        )
+    try:
+        if body.tenant_id is not None:
+            result = await retention.purge_tenant_events(
+                db, body.tenant_id, dry_run=body.dry_run, actor=actor
+            )
+            if result is None:
+                raise _problem(404, "Not Found", "Tenant not found")
+            results = [result]
+        else:
+            results = await retention.purge_expired_events(
+                db, dry_run=body.dry_run, actor=actor
+            )
+    except _STORAGE_ERRORS as exc:
+        raise _storage_problem("purge", exc) from None
     return {"data": [asdict(r) for r in results]}
+
+
+_STORAGE_ERRORS = (
+    payload_storage.PayloadStorageError,
+    payload_storage.PayloadStorageNotConfigured,
+)
+
+
+def _storage_problem(what: str, exc: Exception) -> HTTPException:
+    logger.error("retention %s stopped: payload objects not deleted: %s", what, exc)
+    return _problem(
+        503,
+        "Service Unavailable",
+        "Logged payload objects in object storage could not be deleted; "
+        f"the {what} stopped there. Run it again",
+    )
 
 
 class RetentionBody(BaseModel):
@@ -242,7 +265,10 @@ async def erase(
 ):
     if confirm.strip().lower() != str(tenant_id):
         raise _problem(400, "Bad Request", "confirm must equal the tenant id")
-    result = await retention.erase_tenant(request.state.db, tenant_id, actor=actor)
+    try:
+        result = await retention.erase_tenant(request.state.db, tenant_id, actor=actor)
+    except _STORAGE_ERRORS as exc:
+        raise _storage_problem("erasure", exc) from None
     auth_cache.get_key_cache().invalidate_tenant(tenant_id)
     return asdict(result)
 

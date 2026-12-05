@@ -509,6 +509,29 @@ collector:
     PYTHONDONTWRITEBYTECODE: "1"
     PYTHONUNBUFFERED: "1"
     HOME: /tmp
+  # Where logged payload content goes (payload logging, docs/guides/
+  # payload-logging.mdx). "database" (default) keeps it, encrypted, in the
+  # collector database. "s3", "gcs" or "azure-blob" put it in object
+  # storage (PS_PAYLOAD_STORAGE_*; also read by the retention purge
+  # CronJob, which deletes the objects). Needs an image built with
+  # COLLECTOR_EXTRAS=s3 (or gcs, azure-blob) and workload identity:
+  # serviceAccount.annotations (eks.amazonaws.com/role-arn,
+  # iam.gke.io/gcp-service-account or azure.workload.identity/client-id),
+  # serviceAccount.automountServiceAccountToken: true and, for Azure, the
+  # pod label azure.workload.identity/use: "true" (collector.podLabels).
+  payloadStorage:
+    backend: database
+    # The bucket (S3, GCS) or container (Azure Blob).
+    bucket: ""
+    prefix: payloads/
+    timeoutSeconds: 10
+    s3:
+      region: ""
+      # An S3-compatible store, e.g. http://minio.storage.svc:9000
+      endpointUrl: ""
+    azure:
+      # https://<account>.blob.core.windows.net
+      accountUrl: ""
   extraEnv: []
   extraEnvFrom: []
   # Writable scratch space (read-only root filesystem).
