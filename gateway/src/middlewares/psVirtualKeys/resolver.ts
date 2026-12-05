@@ -15,8 +15,13 @@
  * key itself), so a revocation reaches every replica within 30 s.
  * Concurrent lookups of one key share one request. A failed lookup is not
  * cached: the call gets 503 and the next call asks again.
+ *
+ * The answer also carries the key's own `rate_limits` and `budget` (#343),
+ * checked here; one the gateway cannot read makes the answer malformed, so
+ * the call fails closed rather than running without the key's limits.
  */
 import { isPlainHttpHostAllowed } from '../policyPull/puller';
+import { Budget, parseVirtualKeyBudget } from '../psBudget/config';
 import { upstreamFetch } from '../../utils/fetch';
 import type { PoolCredential } from './pool';
 
@@ -36,7 +41,23 @@ export interface VirtualKeyInfo {
   allowed_models: string[] | null;
   strategy: string;
   expires_at: string | null;
+  /**
+   * Limits set on the key itself (#343), enforced by psRateLimit as a rule
+   * of scope `virtual_key` on this key's id, on top of any policy rules.
+   */
+  rate_limits: VirtualKeyRateLimits | null;
+  /**
+   * The key's own budget (#343), enforced by psBudget with scope
+   * `virtual_key` and this key's id as subject, on top of any policy
+   * budgets.
+   */
+  budget: Budget | null;
 }
+
+export const RATE_LIMIT_KINDS = ['rpm', 'tpm', 'tpd', 'concurrency'] as const;
+export type VirtualKeyRateLimits = Partial<
+  Record<(typeof RATE_LIMIT_KINDS)[number], number>
+>;
 
 export type Resolution =
   | { active: false; reason: string }
@@ -143,6 +164,31 @@ async function sha256Hex(input: string): Promise<string> {
 const str = (v: unknown): string | null =>
   typeof v === 'string' && v ? v : null;
 
+/**
+ * A key's `rate_limits`: null, or positive safe integers for at least one
+ * of rpm, tpm, tpd, concurrency (other keys are ignored, so a newer
+ * collector can add some). Throws ResolutionError otherwise: a limit the
+ * gateway cannot read fails the call closed rather than dropping it.
+ */
+export function parseVirtualKeyRateLimits(
+  raw: unknown
+): VirtualKeyRateLimits | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw))
+    throw new ResolutionError('malformed resolution');
+  const out: VirtualKeyRateLimits = {};
+  for (const k of RATE_LIMIT_KINDS) {
+    const v = (raw as Record<string, unknown>)[k];
+    if (v === undefined || v === null) continue;
+    if (!Number.isSafeInteger(v) || (v as number) < 1)
+      throw new ResolutionError('malformed resolution');
+    out[k] = v as number;
+  }
+  if (!Object.keys(out).length)
+    throw new ResolutionError('malformed resolution');
+  return out;
+}
+
 /** The collector's answer, checked; throws ResolutionError when malformed. */
 export function parseResolution(body: any): {
   resolution: Resolution;
@@ -193,6 +239,15 @@ export function parseResolution(body: any): {
         ? (vk.allowed_models as string[])
         : undefined;
   if (allowed === undefined) throw new ResolutionError('malformed resolution');
+  const rateLimits = parseVirtualKeyRateLimits(vk.rate_limits);
+  let budget: Budget | null = null;
+  if (vk.budget !== null && vk.budget !== undefined) {
+    try {
+      budget = parseVirtualKeyBudget(vk.budget, vk.id);
+    } catch {
+      throw new ResolutionError('malformed resolution');
+    }
+  }
   return {
     resolution: {
       active: true,
@@ -206,6 +261,8 @@ export function parseResolution(body: any): {
         allowed_models: allowed,
         strategy: str(vk.strategy) ?? 'round_robin',
         expires_at: str(vk.expires_at),
+        rate_limits: rateLimits,
+        budget,
       },
       credentials,
     },

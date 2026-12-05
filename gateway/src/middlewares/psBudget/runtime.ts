@@ -181,3 +181,32 @@ export function getBudgetRuntime(
   if (section) return centralRuntime(section, env);
   return runtime ?? null;
 }
+
+/**
+ * PS fork (#343): the runtime for a virtual key's own budget when no other
+ * budget is configured: no budgets of its own (psBudget adds the key's),
+ * on_store_error open, the gateway's namespace, and the store the loader set
+ * up (Redis when configured; ./loader.ts builds it when virtual keys are
+ * on), else one in-memory store for the process.
+ */
+export function virtualKeyBudgetRuntime(
+  env: Record<string, string | undefined>
+): BudgetRuntime {
+  const base =
+    runtime ??
+    sharedStore ??
+    (sharedStore = {
+      store: new MemoryBudgetStore(),
+      reservationTtlMs: reservationTtlOf(env),
+    });
+  return {
+    config: {
+      namespace:
+        env.PS_BUDGET_NAMESPACE || runtime?.config.namespace || 'default',
+      onStoreError: 'open',
+      budgets: [],
+    },
+    store: base.store,
+    reservationTtlMs: base.reservationTtlMs,
+  };
+}
