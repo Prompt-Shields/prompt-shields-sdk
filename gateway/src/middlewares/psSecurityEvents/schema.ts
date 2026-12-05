@@ -25,7 +25,8 @@ export type SecurityEventName =
   | 'auth.failure'
   | 'rate_limit.hit'
   | 'payload.rejected'
-  | 'policy.denied';
+  | 'policy.denied'
+  | 'pii.pseudonymised';
 
 /** CIM severity. */
 export type SecuritySeverity = 'informational' | 'low' | 'medium' | 'high';
@@ -113,6 +114,42 @@ export interface PiiDetectedEvent extends SecurityEventBase, GuardrailFields {
   'ps.pii.count': number;
 }
 
+/** Where the gateway's pseudonymisation was turned on for a call (#350). */
+export type PseudonymisationSource = 'policy' | 'header';
+
+/** Request shapes the gateway pseudonymises (#350). */
+export type PseudonymisationSurface =
+  | 'chat'
+  | 'messages'
+  | 'responses'
+  | 'completions'
+  | 'embeddings';
+
+/** Why the gateway refused a call it was told to pseudonymise (#350). */
+export type PseudonymisationRefusal =
+  | 'unsupported_endpoint'
+  | 'config_override'
+  | 'non_json_body'
+  | 'provider_state'
+  | 'token_input'
+  | 'pseudonymisation_failed'
+  | 'invalid_header';
+
+/**
+ * The gateway replaced PII values in a call's prompt with placeholders
+ * before it went upstream (#350). Counts and category names only.
+ */
+export interface PiiPseudonymisedEvent extends SecurityEventBase {
+  'event.name': 'pii.pseudonymised';
+  'ps.pseudonymisation.surface': PseudonymisationSurface;
+  /** `policy`: the central section or PS_PSEUDONYMISE; `header`: the caller's `X-PS-Pseudonymise` opt-in. */
+  'ps.pseudonymisation.source': PseudonymisationSource;
+  /** Distinct values replaced, all categories. */
+  'ps.pii.count': number;
+  /** The categories replaced, sorted, comma separated (e.g. `email,phone`). */
+  'ps.pseudonymisation.categories': string;
+}
+
 export interface InjectionDetectedEvent
   extends SecurityEventBase,
     GuardrailFields {
@@ -198,7 +235,11 @@ export interface PayloadRejectedEvent extends SecurityEventBase {
   'ps.payload.reason':
     | 'payload_too_large'
     | 'length_required'
-    | 'unsupported_guardrail';
+    | 'unsupported_guardrail'
+    | 'pseudonymisation_unsupported';
+  /** With `pseudonymisation_unsupported` (#350): what could not be pseudonymised. */
+  'ps.pseudonymisation.reason'?: PseudonymisationRefusal;
+  'ps.pseudonymisation.source'?: PseudonymisationSource;
   'http.response.status_code': number;
   /** Declared `content-length`, when there was one. */
   'http.request.body.size'?: number;
@@ -211,4 +252,5 @@ export type SecurityEvent =
   | AuthFailureEvent
   | RateLimitHitEvent
   | PayloadRejectedEvent
-  | PolicyDeniedEvent;
+  | PolicyDeniedEvent
+  | PiiPseudonymisedEvent;

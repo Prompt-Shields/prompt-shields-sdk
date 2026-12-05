@@ -973,6 +973,26 @@ def test_otel_traces_ingest_documents_its_rate_limit():
     assert set(limits) == set(tenant_limits.ENV_DEFAULTS)
 
 
+def test_user_erasure_routes_document_their_rate_limit():
+    from collector import user_erasure
+    from collector.partner_rate_limit import get_user_erasure_rate_limiter
+
+    for path, method in (
+        ("/api/v1/admin/users/erase", "post"),
+        ("/api/v1/admin/users/{user_id_hash}/data", "delete"),
+    ):
+        op = SPEC["paths"][path][method]
+        assert op["x-admin-scope"] == user_erasure.SCOPE
+        assert "Retry-After" in op["responses"]["429"]["headers"]
+        assert "PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE" in op["responses"]["429"]["description"]
+    # Both routes depend on the erasure limiter.
+    routes = [r for r in user_erasure.router.routes if r.path.startswith("/api/v1/admin/users")]
+    assert len(routes) == 2
+    for route in routes:
+        calls = {d.call for d in route.dependant.dependencies}
+        assert get_user_erasure_rate_limiter in calls, route.path
+
+
 def test_cost_reconciliation_schema_matches_serializer():
     from collector import cost_reconciliation
 

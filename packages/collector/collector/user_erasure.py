@@ -27,8 +27,10 @@ What is erased, in the caller's tenant only:
   user's hash: ``user_id_hash`` and ``tags`` are set to NULL (counted together as
   ``usage_rollups``), under the rollup job's tenant lock so a concurrent
   rollup run cannot write the hash back.
-* ``call_feedback`` rows with ``user_id`` equal to the id as sent:
-  ``user_id`` is set to NULL (score and reason are kept).
+* ``call_feedback`` rows with ``user_id`` equal to the id as sent, or on
+  a call of one of the user's usage events (by ``call_id``, looked up
+  before those events lose the user's hash): ``user_id`` is set to NULL
+  (score and reason are kept). The call ids let the hash form reach them.
 * ``mcp_tool_usage`` rows with ``user_hash`` equal to the id as sent:
   merged into the row for the same tool with no user (``user_hash = ''``),
   so the counts stay and the user's key is gone.
@@ -44,9 +46,15 @@ What is erased, in the caller's tenant only:
   deleted, found by the stored hash and by the call ids of the user's
   usage events (looked up before those events lose the user's hash).
 
-The feedback and MCP tables store the id as the gateway sent it (a hex
-hash), not the collector's salted hash, so only the POST form, which
-carries that id, reaches them.
+The MCP table stores the id as the gateway sent it (a hex hash), not the
+collector's salted hash, and has no call id, so only the POST form, which
+carries that id, reaches it. Feedback is reached by both forms through the
+user's call ids; feedback whose call has no usage event in the collector
+(and whose ``user_id`` is not given) is not.
+
+Both routes share a per-tenant rate limit
+(``PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE``, default 30 requests/minute;
+429 with ``Retry-After`` past it, before anything is erased or audited).
 
 Every request writes a ``user.erase`` row to the tenant's hash-chained audit
 trail (collector.audit_trail), with the user's salted hash as the target
@@ -84,7 +92,7 @@ from db.models import (
     RetentionAuditLog,
     TraceSpan,
 )
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -92,6 +100,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from collector import audit_trail, usage_rollups, user_identity
 from collector.admin_auth import AdminPrincipal, admin_actor, require_admin
 from collector.config import settings
+from collector.ingest import _enforce_rate_limit
+from collector.partner_rate_limit import RateLimiter, get_user_erasure_rate_limiter
 from collector.sanitize import BoundedJsonRoute
 
 logger = logging.getLogger(__name__)
@@ -308,6 +318,20 @@ async def erase_user(
     rows[cp.__tablename__] = await _delete_in_batches(
         db, cp, [cp.tenant_id == tenant_id, or_(*cp_match)], size
     )
+    # Call feedback, also before the events lose the user's hash: by the id
+    # as sent and by the call ids of the user's events, so the hash form
+    # reaches it too. The values make a row stop matching (user_id NULL).
+    fb = CallFeedback
+    fb_match = [fb.call_id.in_(user_calls)]
+    if user_id is not None:
+        fb_match.append(fb.user_id == user_id)
+    rows[fb.__tablename__] = await _null_in_batches(
+        db,
+        fb,
+        [fb.tenant_id == tenant_id, fb.user_id.is_not(None), or_(*fb_match)],
+        {"user_id": None},
+        size,
+    )
     rows[ev.__tablename__] = await _null_in_batches(
         db, ev, [ev.tenant_id == tenant_id, match], dict.fromkeys(EVENT_COLUMNS), size
     )
@@ -317,13 +341,6 @@ async def erase_user(
             db, tenant_id, user_id_hash, size
         )
     if user_id is not None:
-        rows[CallFeedback.__tablename__] = await _null_in_batches(
-            db,
-            CallFeedback,
-            [CallFeedback.tenant_id == tenant_id, CallFeedback.user_id == user_id],
-            {"user_id": None},
-            size,
-        )
         rows[McpToolUsage.__tablename__] = await _merge_mcp_rows(db, tenant_id, user_id)
     # Security events: by the id as sent (user.hash) and by the salted hash
     # of it (user_id_hash), so both forms reach them.
@@ -402,6 +419,16 @@ async def erase_user(
 router = APIRouter(prefix="/api/v1/admin/users", tags=["Admin"], route_class=BoundedJsonRoute)
 
 _PRIVACY = Depends(require_admin(SCOPE))
+_LIMITER = Depends(get_user_erasure_rate_limiter)
+
+
+async def _rate_limit(limiter: RateLimiter, principal: AdminPrincipal, response: Response) -> None:
+    """Per-tenant limit on both erasure routes, checked after the caller is
+    authorised (so it counts the tenant's own requests) and before anything
+    is erased: 429 with ``Retry-After`` past it."""
+    await _enforce_rate_limit(
+        limiter, principal.tenant_id, response, settings.user_erasure_rate_limit_per_minute
+    )
 
 
 def _problem(status: int, title: str, detail: str) -> HTTPException:
@@ -419,7 +446,11 @@ class EraseUserBody(BaseModel):
 
 @router.post("/erase", summary="Erase an end user's data by the user id as sent")
 async def erase_by_user_id(
-    body: EraseUserBody, request: Request, principal: AdminPrincipal = _PRIVACY
+    body: EraseUserBody,
+    request: Request,
+    response: Response,
+    principal: AdminPrincipal = _PRIVACY,
+    limiter: RateLimiter = _LIMITER,
 ) -> dict:
     try:
         body.user_id.encode("utf-8")
@@ -427,6 +458,7 @@ async def erase_by_user_id(
         raise _problem(400, "Bad Request", "user_id must be valid UTF-8") from None
     if "\x00" in body.user_id:
         raise _problem(400, "Bad Request", "user_id must not contain NUL")
+    await _rate_limit(limiter, principal, response)
     result = await erase_user(
         request.state.db,
         principal.tenant_id,
@@ -438,10 +470,15 @@ async def erase_by_user_id(
 
 @router.delete("/{user_id_hash}/data", summary="Erase an end user's data by the stored user id hash")
 async def erase_by_user_id_hash(
-    user_id_hash: str, request: Request, principal: AdminPrincipal = _PRIVACY
+    user_id_hash: str,
+    request: Request,
+    response: Response,
+    principal: AdminPrincipal = _PRIVACY,
+    limiter: RateLimiter = _LIMITER,
 ) -> dict:
     if not USER_ID_HASH_RE.fullmatch(user_id_hash):
         raise _problem(400, "Bad Request", "user_id_hash must be 64 lowercase hex characters")
+    await _rate_limit(limiter, principal, response)
     result = await erase_user(
         request.state.db,
         principal.tenant_id,

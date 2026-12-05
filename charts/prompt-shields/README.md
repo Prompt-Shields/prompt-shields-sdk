@@ -164,7 +164,7 @@ variable names**. For each component the chart uses the first of:
 |---|---|
 | `collector` (required) | `PS_DATABASE_URL` (application role), `PS_PARTNER_JWT_SECRET` (required in practice: without it the collector signs partner tokens with a public development secret), `PS_ADMIN_TOKEN`, `PS_COLLECTOR_METRICS_TOKEN`, `PS_WEBHOOK_SECRET_KEYS` / `PS_WEBHOOK_SECRET_KEY`, `PS_CREDENTIAL_KEK_KEYS`, `PS_PROVIDER_ADMIN_KEYS`, `PS_LEANIX`, `PS_SERVICENOW`, `PS_SENTINEL_EXPORT`, `PS_SIEM_EXPORT`, `PS_CLOUD_INVENTORY`, `OPENAI_API_KEY` |
 | `migration` | `PS_DATABASE_URL` (owner role). Falls back to the collector Secret |
-| `gateway` (optional) | `PS_API_KEY`, `PS_GATEWAY_ADMIN_TOKEN`, `PS_METRICS_TOKEN`, `REDIS_CONNECTION_STRING`, `PS_BUDGET_REDIS_URL`, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, `PS_OTEL_HEADERS`, `LANGFUSE_SECRET_KEY` (Langfuse span export), `PS_MCP_TOKEN` and the MCP server credentials the MCP config names. Callers send their own provider credentials with each request, except with `gateway.oidc`: then `PS_OIDC_PROVIDER_KEYS` (JSON, provider to API key) and `PS_OIDC_SUBJECT_SALT` |
+| `gateway` (optional) | `PS_API_KEY`, `PS_GATEWAY_ADMIN_TOKEN`, `PS_METRICS_TOKEN`, `REDIS_CONNECTION_STRING`, `PS_BUDGET_REDIS_URL`, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, `PS_OTEL_HEADERS`, `LANGFUSE_SECRET_KEY` (Langfuse span export), `PS_USER_HASH_SALT` (span user hash), `PS_MCP_TOKEN` and the MCP server credentials the MCP config names. Callers send their own provider credentials with each request, except with `gateway.oidc`: then `PS_OIDC_PROVIDER_KEYS` (JSON, provider to API key) and `PS_OIDC_SUBJECT_SALT` |
 
 ExternalSecret example (External Secrets Operator with Vault or AWS Secrets
 Manager behind a `ClusterSecretStore`):
@@ -563,6 +563,7 @@ in the component's Secret. The chart itself sets the ones marked *chart*.
 | `PS_TELEMETRY_CREDENTIAL_FINGERPRINT` | `true` adds a stable `api_key_fingerprint` (static key hash, or client identity hash for keyless auth; never a token) to gateway telemetry. Default off |
 | `PS_OTEL_ENDPOINT`, `PS_OTEL_HEADERS`, `PS_OTEL_CAPTURE_CONTENT`, `PS_OTEL_MAX_BATCH`, `PS_OTEL_FLUSH_MS`, `PS_OTEL_MAX_QUEUE` | OpenTelemetry GenAI spans |
 | `PS_OTEL_LANGFUSE`, `LANGFUSE_HOST` (config), `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` (Secret) | Langfuse preset for the GenAI spans ([guide](../../docs/guides/otlp-langfuse.mdx)) |
+| `PS_USER_HASH_SALT` (secret) | Key for the HMAC-SHA-256 user hash on GenAI spans (`X-PS-User-Id`); use the same value in the SDK apps. Unset: unsalted SHA-256 (reversible for guessable ids) and a warning once ([guide](../../docs/guides/otlp-langfuse.mdx#user-hash-salt)) |
 | `PS_SECURITY_EVENTS_LOG`, `PS_SECURITY_EVENTS_TENANT` | Security events as JSON lines on stdout |
 | `PS_SECURITY_EVENTS_OTLP`, `PS_SECURITY_EVENTS_OTLP_ENDPOINT`, `PS_SECURITY_EVENTS_OTLP_HEADERS` | Security events as OTLP log records |
 | `PS_ROUTER_ENABLED`, `PS_CACHE_DEFAULT`, `PS_CACHE_MAX_ENTRIES` | Router and response cache |
@@ -604,6 +605,7 @@ in the component's Secret. The chart itself sets the ones marked *chart*.
 | `PS_FEEDBACK_RATE_LIMIT_PER_MINUTE`, `PS_FEEDBACK_USER_RATE_LIMIT_PER_MINUTE` | `600`, `30` | `/ingest/feedback` limits per tenant and per `user_id` |
 | `PS_SECURITY_EVENTS_RATE_LIMIT_PER_MINUTE` | `600` | Per-tenant limit on `/ingest/security-events` and `/ingest/otel/v1/logs`, counted apart |
 | `PS_OTEL_TRACES_RATE_LIMIT_PER_MINUTE` | `600` | Per-tenant limit on `/ingest/otel/v1/traces`, counted apart |
+| `PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE` | `30` | Per-tenant limit on erasure by end user (`/api/v1/admin/users/erase` and `/api/v1/admin/users/{hash}/data` together) |
 | `PS_COLLECTOR_REDIS_URL` (*config* or secret) | empty (per process) | Redis shared by the partner and ingest rate limiters, e.g. `redis://redis:6379/0` |
 | `PS_COLLECTOR_REDIS_TIMEOUT_SECONDS`, `PS_COLLECTOR_REDIS_KEY_PREFIX` | `0.5`, `ps:collector:rl` | Redis call deadline before the per-process fallback; key prefix |
 | `PS_TENANT_LIMITS_CACHE_TTL_SECONDS` | `30` | Per-process cache of tenant ingest limit overrides |

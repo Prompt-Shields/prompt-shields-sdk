@@ -49,6 +49,11 @@ security events) share a per-tenant limit of their own, counted separately:
 `PS_SECURITY_EVENTS_RATE_LIMIT_PER_MINUTE`, default 600 requests/minute (`0`
 turns it off).
 
+Erasure by end user (`POST /api/v1/admin/users/erase` and
+`DELETE /api/v1/admin/users/{user_id_hash}/data`) shares one per-tenant limit:
+`PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE`, default 30 requests/minute (`0` turns
+it off). A `429` is returned before anything is erased or audited.
+
 `POST /ingest/otel/v1/traces` (OTLP GenAI spans) has its own per-tenant limit,
 counted separately: `PS_OTEL_TRACES_RATE_LIMIT_PER_MINUTE`, default 600
 requests/minute (`0` turns it off). OTLP exporters retry a `429` after
