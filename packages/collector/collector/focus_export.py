@@ -27,8 +27,15 @@ AI usage telemetry, plus custom ``x_`` columns (`CUSTOM_COLUMNS`). Values:
   purpose (FOCUS also wants BilledCost to be invoiced, not estimated,
   amounts), because a standalone export of zeros is of no use. Both modes
   carry the estimate in ``x_EstimatedCost``.
-- ``ListUnitPrice`` and ``ContractedUnitPrice`` are not exported, so FOCUS
-  requires ``ListCost`` and ``ContractedCost`` to equal ``BilledCost``.
+- ``ListCost`` is the catalog list price of the calls (#348): for a call
+  priced at the tenant's negotiated price (``cost_source`` ``negotiated``),
+  the list price it replaced (``ai_usage_events.list_cost``); for every
+  other call, and a negotiated call whose list price is not known (an
+  unpriced model, or an event stored before 063), its cost. So without
+  negotiated prices it equals ``BilledCost``. ``ContractedCost`` is the
+  cost at the negotiated price, i.e. ``BilledCost``. ``ListUnitPrice`` and
+  ``ContractedUnitPrice`` are not exported (per-token prices differ for
+  input, output and cache tokens).
 - ``ServiceProviderName``, ``HostProviderName`` and ``InvoiceIssuerName``
   are the provider that served the call (``served_provider``, else the
   asset's vendor). A reseller or marketplace in between is not known from
@@ -277,6 +284,10 @@ def focus_row(
 
     estimated: Decimal = row["cost"]
     billed = estimated if cost_mode == "estimated" else Decimal(0)
+    # The catalog list price (#348); a row without one is at list.
+    listed = row.get("list_cost")
+    listed = estimated if listed is None else listed
+    list_cost = listed if cost_mode == "estimated" else Decimal(0)
     provider = row["provider"]
     model = row["model"]
     requests = int(row["requests"])
@@ -294,7 +305,7 @@ def focus_row(
     return {
         "BilledCost": billed,
         "EffectiveCost": billed,
-        "ListCost": billed,
+        "ListCost": list_cost,
         "ContractedCost": billed,
         "BillingCurrency": CURRENCY,
         "BillingAccountId": str(tenant_id),
@@ -414,6 +425,9 @@ def focus_query(tenant_id: UUID, start: datetime, end: datetime, granularity: st
             *keys,
             func.count(AIUsageEvent.id).label("requests"),
             func.sum(AIUsageEvent.cost).label("cost"),
+            func.sum(func.coalesce(AIUsageEvent.list_cost, AIUsageEvent.cost)).label(
+                "list_cost"
+            ),
             func.sum(AIUsageEvent.tokens_in).label("tokens_in"),
             func.sum(AIUsageEvent.tokens_out).label("tokens_out"),
             (func.count(AIUsageEvent.tokens_in) + func.count(AIUsageEvent.tokens_out)).label(
