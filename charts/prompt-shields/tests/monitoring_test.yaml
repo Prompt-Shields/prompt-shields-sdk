@@ -91,7 +91,16 @@ tests:
           count: 7
       - lengthEqual:
           path: spec.groups[3].rules
-          count: 3
+          count: 5
+      - equal:
+          path: spec.groups[3].rules[2].alert
+          value: PromptShieldsBudgetSubjectNearLimit
+      - equal:
+          path: spec.groups[3].rules[3].alert
+          value: PromptShieldsBudgetSubjectExhausted
+      - equal:
+          path: spec.groups[3].rules[3].labels.severity
+          value: critical
       - equal:
           path: spec.groups[3].rules[1].alert
           value: PromptShieldsBudgetExhausted
@@ -122,7 +131,17 @@ tests:
             team: finops
         PromptShieldsGateway5xxRateHigh:
           enabled: false
+        PromptShieldsBudgetSubjectNearLimit:
+          severity: critical
+        PromptShieldsBudgetSubjectExhausted:
+          enabled: false
     asserts:
+      - equal:
+          path: spec.groups[3].rules[2].labels.severity
+          value: critical
+      - lengthEqual:
+          path: spec.groups[3].rules
+          count: 4
       - equal:
           path: spec.groups[2].rules[1].alert
           value: PromptShieldsRouteLatencyP95High

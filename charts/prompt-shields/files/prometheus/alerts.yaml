@@ -444,6 +444,51 @@ groups:
             blocked or downgraded, as the budget's action says.
           runbook_url: https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/docs/guides/alert-runbooks.mdx#promptshieldsbudgetexhausted
 
+      # Budgets with one counter per value (`subject: "*"`: per team,
+      # project, user, ...) export no spend gauge, so the two rules above
+      # never see them. The gateway counts each crossing of such a counter
+      # (exactly once with a shared Redis); these rules fire on that count
+      # for an hour, for budgets that have no spend gauge. "warn" is the
+      # budget's own warn_at share (default 0.8).
+      - alert: PromptShieldsBudgetSubjectNearLimit
+        expr: |
+          sum by (budget, window) (
+            increase(ps_gateway_budget_threshold_crossings_total{threshold="warn"}[1h])
+          ) > 0
+          unless on (budget, window)
+          (ps_gateway_budget_spend_usd or ps_gateway_budget_spend_tokens)
+        labels:
+          severity: warning
+          service: prompt-shields-gateway
+        annotations:
+          summary: "A subject of budget {{ $labels.budget }} is near its limit"
+          description: >-
+            In the last hour, a counter of budget {{ $labels.budget }} (one
+            per team, project, user or other value) crossed the budget's
+            warn share of its {{ $labels.window }} limit. The gateway's
+            ps.budget log line or budget webhook names the subject.
+          runbook_url: https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/docs/guides/alert-runbooks.mdx#promptshieldsbudgetsubjectnearlimit
+
+      - alert: PromptShieldsBudgetSubjectExhausted
+        expr: |
+          sum by (budget, window) (
+            increase(ps_gateway_budget_threshold_crossings_total{threshold="exceeded"}[1h])
+          ) > 0
+          unless on (budget, window)
+          (ps_gateway_budget_spend_usd or ps_gateway_budget_spend_tokens)
+        labels:
+          severity: critical
+          service: prompt-shields-gateway
+        annotations:
+          summary: "A subject of budget {{ $labels.budget }} is exhausted"
+          description: >-
+            In the last hour, a counter of budget {{ $labels.budget }} (one
+            per team, project, user or other value) reached its
+            {{ $labels.window }} limit; that subject's calls are now
+            blocked or downgraded, as the budget's action says. The
+            gateway's ps.budget log line or budget webhook names the subject.
+          runbook_url: https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/docs/guides/alert-runbooks.mdx#promptshieldsbudgetsubjectexhausted
+
       - alert: PromptShieldsCostSpike
         # Spend in the last hour against the average hourly spend over the
         # 7 days before it (fewer days while less history exists). Quiet

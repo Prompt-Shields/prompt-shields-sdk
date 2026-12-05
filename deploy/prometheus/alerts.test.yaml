@@ -528,6 +528,69 @@ tests:
               description: "Budget tok-a has used 100% of its day limit; calls it covers are now blocked or downgraded, as the budget's action says."
               runbook_url: https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/docs/guides/alert-runbooks.mdx#promptshieldsbudgetexhausted
 
+  # deploy/prometheus/budget-crossing.test.yaml (generated from the
+  # gateway's own scrapes) covers the same rules end to end.
+  - name: per-subject budget crossings (#387)
+    interval: 1m
+    input_series:
+      # A per-team budget: one team's counter crosses warn at 10m and the
+      # limit at 30m. With a shared Redis exactly one replica counts each.
+      - series: 'ps_gateway_budget_threshold_crossings_total{budget="team-cap",window="month",threshold="warn",instance="gw-1"}'
+        values: "0x9 1x110"
+      - series: 'ps_gateway_budget_threshold_crossings_total{budget="team-cap",window="month",threshold="warn",instance="gw-2"}'
+        values: "0x119"
+      - series: 'ps_gateway_budget_threshold_crossings_total{budget="team-cap",window="month",threshold="exceeded",instance="gw-1"}'
+        values: "0x29 1x90"
+      # A budget with a concrete subject also counts crossings, but has a
+      # spend gauge: PromptShieldsBudgetNearLimit covers it, not these rules.
+      - series: 'ps_gateway_budget_threshold_crossings_total{budget="conc",window="month",threshold="warn",instance="gw-1"}'
+        values: "0x9 1x110"
+      - series: 'ps_gateway_budget_threshold_crossings_total{budget="conc",window="month",threshold="exceeded",instance="gw-1"}'
+        values: "0x9 1x110"
+      - series: 'ps_gateway_budget_spend_usd{budget="conc",window="month",instance="gw-1"}'
+        values: "1x119"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PromptShieldsBudgetSubjectNearLimit
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: PromptShieldsBudgetSubjectNearLimit
+        exp_alerts: &team_cap_near
+          - exp_labels:
+              severity: warning
+              service: prompt-shields-gateway
+              budget: team-cap
+              window: month
+            exp_annotations:
+              summary: "A subject of budget team-cap is near its limit"
+              description: "In the last hour, a counter of budget team-cap (one per team, project, user or other value) crossed the budget's warn share of its month limit. The gateway's ps.budget log line or budget webhook names the subject."
+              runbook_url: https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/docs/guides/alert-runbooks.mdx#promptshieldsbudgetsubjectnearlimit
+      - eval_time: 60m
+        alertname: PromptShieldsBudgetSubjectNearLimit
+        exp_alerts: *team_cap_near
+      # An hour after the crossing it resolves.
+      - eval_time: 75m
+        alertname: PromptShieldsBudgetSubjectNearLimit
+        exp_alerts: []
+      - eval_time: 29m
+        alertname: PromptShieldsBudgetSubjectExhausted
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: PromptShieldsBudgetSubjectExhausted
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: prompt-shields-gateway
+              budget: team-cap
+              window: month
+            exp_annotations:
+              summary: "A subject of budget team-cap is exhausted"
+              description: "In the last hour, a counter of budget team-cap (one per team, project, user or other value) reached its month limit; that subject's calls are now blocked or downgraded, as the budget's action says. The gateway's ps.budget log line or budget webhook names the subject."
+              runbook_url: https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/docs/guides/alert-runbooks.mdx#promptshieldsbudgetsubjectexhausted
+      - eval_time: 95m
+        alertname: PromptShieldsBudgetSubjectExhausted
+        exp_alerts: []
+
   - name: hourly spend spike
     interval: 1m
     input_series:
