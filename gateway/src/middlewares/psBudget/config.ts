@@ -135,6 +135,31 @@ export function parseBudgets(list: unknown): Budget[] {
   });
 }
 
+/** The budget id a virtual key's own budget carries (#343). */
+export const VIRTUAL_KEY_BUDGET_ID = 'virtual-key';
+
+/**
+ * The budget set on a Prompt Shields virtual key (#343), as the collector's
+ * resolution carries it: `{window, limit_usd | limit_tokens, mode,
+ * warn_at?}`, validated as a budget.v1 entry, with scope `virtual_key` and
+ * the key id as subject (one counter per key). Throws on anything else.
+ */
+export function parseVirtualKeyBudget(raw: unknown, keyId: string): Budget {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    fail('a virtual key budget must be an object');
+  const r = raw as Record<string, unknown>;
+  const entry: Record<string, unknown> = {
+    id: VIRTUAL_KEY_BUDGET_ID,
+    scope: 'global',
+    window: r.window,
+    mode: r.mode,
+  };
+  for (const k of ['limit_usd', 'limit_tokens', 'warn_at'])
+    if (r[k] !== undefined && r[k] !== null) entry[k] = r[k];
+  const [parsed] = parseBudgets([entry]);
+  return { ...parsed, scope: 'virtual_key', subject: keyId };
+}
+
 /** Parse and validate a budget.v1 document. */
 export function parseBudgetConfig(doc: unknown): BudgetConfig {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc))
@@ -215,9 +240,11 @@ const isTrue = (v?: string) =>
   ['true', '1', 'yes'].includes((v ?? '').trim().toLowerCase());
 
 /**
- * True when the environment asks for budgets: inline or as a file, or a
- * central policy pull (its `budgets` section may carry them).
+ * True when the environment asks for budgets: inline or as a file, a
+ * central policy pull (its `budgets` section may carry them), or virtual
+ * keys (a key may carry its own budget, #343).
  */
 export const budgetsRequested = (env: Record<string, string | undefined>) =>
   !!(env.PS_BUDGETS || env.PS_BUDGETS_FILE) ||
-  isTrue(env.PS_POLICY_PULL_ENABLED);
+  isTrue(env.PS_POLICY_PULL_ENABLED) ||
+  isTrue(env.PS_VIRTUAL_KEYS_ENABLED);

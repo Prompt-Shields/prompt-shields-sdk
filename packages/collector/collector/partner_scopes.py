@@ -38,7 +38,9 @@ SCOPES: dict[str, str] = {
     "risks:read": "Read an asset's risk mappings and their review history",
     "usage:read": (
         "Read aggregated usage: an asset's usage summary, tenant-wide savings, "
-        "sovereign share and the usage time series"
+        "sovereign share, the usage time series and the monthly cost "
+        "reconciliation, and receive its gaps as `cost.reconciliation_gap` "
+        "webhook events"
     ),
     "changes:read": "Read the /changes delta feed",
     "export:read": "Bulk export the registry (JSON or CycloneDX)",
@@ -72,9 +74,14 @@ SCOPES: dict[str, str] = {
         "webhook events"
     ),
     "spend-alerts:acknowledge": "Acknowledge spend anomaly alerts",
+    "credential-alerts:read": (
+        "Receive `credential.expiring` webhook events for inference "
+        "credentials nearing their expiry (metadata only, never a key)"
+    ),
     "usage:reconcile": (
         "Run the monthly cost reconciliation against the provider usage pull "
-        "(/cost-reconciliations/run); reading the results needs usage:read"
+        "(/cost-reconciliations/run) and acknowledge flagged rows; reading the "
+        "results needs usage:read"
     ),
     "usage:export": (
         "Bulk export AI usage cost in the FinOps FOCUS format "

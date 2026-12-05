@@ -140,8 +140,8 @@ def test_allowed_values_and_cost_relationships():
     assert row["ServiceCategory"] == "AI and Machine Learning"
     assert row["ServiceSubcategory"] == "Generative AI"
     assert row["BillingCurrency"] == "USD"
-    # No unit prices exported, so FOCUS requires List/Contracted = Billed;
-    # an uncovered Usage charge has Effective = Billed.
+    # Without negotiated prices List = Contracted = Billed; an uncovered
+    # Usage charge has Effective = Billed.
     assert row["BilledCost"] == row["EffectiveCost"] == row["ListCost"] == row["ContractedCost"]
     assert row["BilledCost"] == Decimal("0.012000")
     # HostProviderName matches ServiceProviderName unless a host is exposed.
@@ -159,6 +159,17 @@ def test_allowed_values_and_cost_relationships():
         "ps:environment": "prod",
     }
     assert row["ChargeDescription"] == "gpt-4o-2024-08-06 usage (3 requests)"
+
+
+def test_list_cost_is_the_list_price_a_negotiated_cost_replaced():
+    # #348: negotiated events keep their list price; ListCost reports it.
+    row = _row(_agg(cost=Decimal("0.010000"), list_cost=Decimal("0.015000")))
+    assert row["BilledCost"] == row["EffectiveCost"] == row["ContractedCost"]
+    assert row["BilledCost"] == Decimal("0.010000")
+    assert row["ListCost"] == Decimal("0.015000")
+    assert _row(_agg(list_cost=None))["ListCost"] == Decimal("0.012000")
+    merged = _row(_agg(list_cost=Decimal("0.015000")), cost_mode="merge_safe")
+    assert merged["ListCost"] == 0
 
 
 def test_merge_safe_zeroes_cost_columns_and_keeps_the_estimate():

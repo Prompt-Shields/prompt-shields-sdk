@@ -8,8 +8,9 @@ The estimate approximates a byte-pair tokenizer without shipping its
 vocabulary: the text is split into the pieces a GPT-style pre-tokenizer
 would make (words with their leading space, digit groups, punctuation
 runs, whitespace runs, CJK characters), and each piece is costed with
-per-family parameters fitted to OpenAI's `o200k_base` and `cl100k_base`
-encodings. The algorithm and its parameters are specified in
+per-family parameters: fitted to OpenAI's `o200k_base` and `cl100k_base`
+encodings, to Anthropic's published tokenizer (`claude`) and to the Gemma 3
+tokenizer, which Google states Gemini 2.0 shares (`gemini`). The algorithm and its parameters are specified in
 `schemas/stream-usage/README.md`; the gateway implements the same
 algorithm (`gateway/src/middlewares/psUsageEstimate.ts`) and both pass the
 shared vectors in `schemas/stream-usage/vectors/`.
@@ -24,10 +25,13 @@ import json
 from typing import Any
 
 # Families: the parameter set an estimate uses. `o200k` for OpenAI's
-# current models (and Gemini, whose large vocabulary behaves alike on
-# non-English text); `cl100k` for everything else.
+# current models, `claude` for Anthropic's, `gemini` for Google's Gemini
+# and Gemma, `cl100k` for everything else.
 FAMILY_O200K = "o200k"
 FAMILY_CL100K = "cl100k"
+FAMILY_CLAUDE = "claude"
+FAMILY_GEMINI = "gemini"
+FAMILIES = (FAMILY_O200K, FAMILY_CL100K, FAMILY_CLAUDE, FAMILY_GEMINI)
 
 # Per-family costs, in hundredths of a token (see the module docstring).
 #   word_free:  ASCII word length (per camelCase part) that is one token
@@ -41,16 +45,33 @@ FAMILY_CL100K = "cl100k"
 #   punct_run:  ASCII punctuation characters per token
 #   digit_run:  digits per token
 #   glued:      a single punctuation mark glued to the word after it
+#   nl_split:   extra for a line break followed by indentation
+#   vowel_end:  extra for an ASCII word part of 4+ letters ending in a, i, o
+#   digit_space: 1 if a space joins the digits after it
 FAMILY_PARAMS: dict[str, dict[str, int]] = {
     FAMILY_O200K: {
         "word_free": 8, "word_step": 3, "latin": 15, "alpha": 21,
         "cjk": 65, "hangul": 65, "cjk_punct": 50, "symbol": 150,
         "punct_run": 3, "digit_run": 3, "glued": 50,
+        "nl_split": 0, "vowel_end": 0, "digit_space": 0,
     },
     FAMILY_CL100K: {
         "word_free": 8, "word_step": 3, "latin": 49, "alpha": 42,
         "cjk": 105, "hangul": 130, "cjk_punct": 50, "symbol": 175,
         "punct_run": 3, "digit_run": 3, "glued": 50,
+        "nl_split": 0, "vowel_end": 0, "digit_space": 0,
+    },
+    FAMILY_CLAUDE: {
+        "word_free": 9, "word_step": 3, "latin": 64, "alpha": 51,
+        "cjk": 95, "hangul": 135, "cjk_punct": 75, "symbol": 200,
+        "punct_run": 3, "digit_run": 3, "glued": 100,
+        "nl_split": 0, "vowel_end": 150, "digit_space": 1,
+    },
+    FAMILY_GEMINI: {
+        "word_free": 10, "word_step": 2, "latin": 21, "alpha": 18,
+        "cjk": 50, "hangul": 65, "cjk_punct": 75, "symbol": 75,
+        "punct_run": 3, "digit_run": 1, "glued": 100,
+        "nl_split": 100, "vowel_end": 50, "digit_space": 0,
     },
 }
 
@@ -68,15 +89,27 @@ _MAX_BUFFER_CHARS = 65536
 _WORD = ("asc", "lat", "alp")
 
 
+_O200K_PREFIXES = ("gpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5", "chatgpt-", "o1", "o3", "o4", "gpt-oss")
+_GEMINI_VENDORS = ("google", "vertex-ai", "gemini")
+
+
 def token_family(model: str | None, vendor: str | None = None) -> str:
-    """The estimate family for a model (`o200k` or `cl100k`)."""
+    """The estimate family for a model (`o200k`, `claude`, `gemini` or `cl100k`).
+
+    By model name (Bedrock's `anthropic.claude-…` and Vertex's
+    `claude-…@date` included), then by vendor: Claude on Vertex AI is
+    `claude`, other Vertex AI and Google models `gemini`.
+    """
     m = (model or "").lower()
     if "/" in m:
         m = m.rsplit("/", 1)[1]
-    if m.startswith(("gpt-4o", "gpt-4.1", "gpt-4.5", "gpt-5", "chatgpt-", "o1", "o3", "o4", "gpt-oss")):
+    v = (vendor or "").lower()
+    if m.startswith(_O200K_PREFIXES):
         return FAMILY_O200K
-    if m.startswith("gemini") or (vendor or "").lower() in ("google", "vertex-ai", "gemini"):
-        return FAMILY_O200K
+    if "claude" in m or v == "anthropic":
+        return FAMILY_CLAUDE
+    if m.startswith(("gemini", "gemma")) or v in _GEMINI_VENDORS:
+        return FAMILY_GEMINI
     return FAMILY_CL100K
 
 
@@ -166,8 +199,12 @@ def text_hundredths(text: str, family: str = FAMILY_CL100K) -> int:
         if c == "word":
             kinds = {_cls(ch) for ch in run}
             if kinds == {"asc"}:
+                end = 0
                 for k in _camel_parts(run):
+                    end += k
                     total += 100 if k <= p["word_free"] else 100 + 100 * _ceil_div(k - p["word_free"], p["word_step"])
+                    if k >= 4 and run[end - 1] in "aio":
+                        total += p["vowel_end"]
             elif "alp" in kinds:
                 total += max(100, n * p["alpha"])
             else:
@@ -189,7 +226,10 @@ def text_hundredths(text: str, family: str = FAMILY_CL100K) -> int:
             total += n * p["symbol"]
         else:  # whitespace
             r = run
-            if (nxt is not None and nxt != "dig" and r[-1] == " ") or (nxt == "word" and r[-1] == "\t"):
+            if (
+                (nxt is not None and (nxt != "dig" or p["digit_space"]) and r[-1] == " ")
+                or (nxt == "word" and r[-1] == "\t")
+            ):
                 r = r[:-1]  # the last space joins the next piece
             if not r:
                 continue
@@ -200,6 +240,8 @@ def text_hundredths(text: str, family: str = FAMILY_CL100K) -> int:
                     if not r:
                         continue
             total += 100
+            if r[-1] not in "\n\r" and ("\n" in r or "\r" in r):
+                total += p["nl_split"]  # a line break, then indentation
     return total
 
 
@@ -236,7 +278,7 @@ class TokenCounter:
     except for a buffer that grows past 64K characters with no space in it.
     """
 
-    def __init__(self, families: tuple[str, ...] = (FAMILY_O200K, FAMILY_CL100K)):
+    def __init__(self, families: tuple[str, ...] = FAMILIES):
         self._families = families
         self._done = dict.fromkeys(families, 0)
         self._buf = ""
@@ -258,7 +300,7 @@ class TokenCounter:
 
     def tokens(self, family: str) -> int:
         if family not in self._done:
-            family = self._families[-1]
+            family = FAMILY_CL100K if FAMILY_CL100K in self._done else self._families[-1]
         return _round(self._done[family] + text_hundredths(self._buf, family))
 
     @property

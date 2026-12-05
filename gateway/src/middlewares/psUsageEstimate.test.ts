@@ -14,6 +14,8 @@ import {
   TokenFamily,
 } from './psUsageEstimate';
 
+const FAMILIES: TokenFamily[] = ['o200k', 'cl100k', 'claude', 'gemini'];
+
 interface Vector {
   name: string;
   family: TokenFamily;
@@ -37,18 +39,28 @@ describe('shared estimate vectors', () => {
     expect(estimateTextTokens(v.text, v.family)).toBe(v.expected);
   });
 
-  test.each(['o200k', 'cl100k'] as const)(
+  // Worst single-fixture error per family (README: "Accuracy").
+  const WORST_TEXT_ERROR: Record<TokenFamily, number> = {
+    o200k: 0.15,
+    cl100k: 0.3,
+    claude: 0.25,
+    gemini: 0.15,
+  };
+
+  test.each(FAMILIES)(
     '%s: within 10%% of the reference tokenizer over the fixture set',
     (family) => {
       const ref = VECTORS.filter((v) => v.family === family && v.reference);
-      expect(ref.length).toBeGreaterThanOrEqual(20);
+      expect(ref.length).toBeGreaterThanOrEqual(26);
       const est = ref.reduce((s, v) => s + v.expected, 0);
       const real = ref.reduce((s, v) => s + v.reference!.tokens, 0);
       expect(Math.abs(est - real) / real).toBeLessThanOrEqual(0.1);
       // No single fixture is far off either.
       for (const v of ref) {
         const err = Math.abs(v.expected - v.reference!.tokens);
-        expect(err / v.reference!.tokens).toBeLessThanOrEqual(0.3);
+        expect(err / v.reference!.tokens).toBeLessThanOrEqual(
+          WORST_TEXT_ERROR[family]
+        );
       }
     }
   );
@@ -68,7 +80,7 @@ describe('TokenCounter', () => {
       counter.feed(text.slice(i, i + n));
       i += n;
     }
-    for (const f of ['o200k', 'cl100k'] as const)
+    for (const f of FAMILIES)
       expect(counter.tokens(f)).toBe(estimateTextTokens(text, f));
   });
 
@@ -84,9 +96,16 @@ test.each([
   ['gpt-4o-2024-08-06', undefined, 'o200k'],
   ['openai/gpt-5-mini', undefined, 'o200k'],
   ['o3-mini', undefined, 'o200k'],
-  ['gemini-2.5-flash', undefined, 'o200k'],
+  ['gemini-2.5-flash', undefined, 'gemini'],
+  ['models/gemini-2.0-flash', undefined, 'gemini'],
+  ['gemma-3-27b-it', undefined, 'gemini'],
+  [undefined, 'vertex-ai', 'gemini'],
   ['gpt-4-turbo', undefined, 'cl100k'],
-  ['claude-sonnet-4-20250514', 'anthropic', 'cl100k'],
+  ['claude-sonnet-4-20250514', 'anthropic', 'claude'],
+  ['claude-3-5-haiku-latest', undefined, 'claude'],
+  ['anthropic.claude-sonnet-4@20250514', 'vertex-ai', 'claude'],
+  ['us.anthropic.claude-3-7-sonnet-20250219-v1:0', 'bedrock', 'claude'],
+  [undefined, 'anthropic', 'claude'],
   ['llama-3', undefined, 'cl100k'],
   [undefined, undefined, 'cl100k'],
 ])('tokenFamily(%s, %s) = %s', (model, vendor, family) => {
