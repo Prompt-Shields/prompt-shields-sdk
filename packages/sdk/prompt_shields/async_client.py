@@ -30,7 +30,11 @@ from prompt_shields.feedback import (
     send_feedback_async,
 )
 from prompt_shields.instrumentation import suppress_instrumentation
-from prompt_shields.outcome_signals import attach_outcome_signals, record_failure
+from prompt_shields.outcome_signals import (
+    attach_outcome_signals,
+    finish_reasons,
+    record_failure,
+)
 from prompt_shields.pii import scan_messages
 from prompt_shields.pricing import (
     add_usage_detail_fields,
@@ -438,7 +442,10 @@ class _AsyncCompletionsNamespace:
         # attributes on that span instead of exporting a second one. No I/O.
         otlp.export_event(event, messages, sdk_span=span)
         if span is not None:
-            span.finish(event)
+            span.finish({**event, "finish_reasons": finish_reasons(response)},
+                        messages=messages,
+                        outputs=tracing.response_texts(response)
+                        if tracing.capture_content() else None)
         attach_outcome_signals(event, model=model, messages=messages,
                                response=response, request=kwargs)
         await self._send(event, messages)
@@ -498,7 +505,8 @@ class _AsyncCompletionsNamespace:
             # attributes on that span instead of exporting a second one. No I/O.
             otlp.export_event(event, messages, sdk_span=span)
             if span is not None:
-                span.finish({**event, "finish_reasons": adapter_fields.get("finish_reasons")})
+                span.finish({**event, "finish_reasons": adapter_fields.get("finish_reasons")},
+                            messages=messages)
             attach_outcome_signals(
                 event, model=model, messages=messages,
                 reasons=adapter_fields.get("finish_reasons") or [])
