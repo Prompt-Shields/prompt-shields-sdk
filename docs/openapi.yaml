@@ -158,7 +158,7 @@ components:
             members:read: List the tenant's teams and projects (never granted by default)
             spend-alerts:acknowledge: Acknowledge spend anomaly alerts (never granted by default)
             usage:export: Bulk export AI usage cost in the FinOps FOCUS format and the usage time series (never granted by default)
-            usage:reconcile: Run the monthly cost reconciliation against the provider usage pull (never granted by default)
+            usage:reconcile: Run the monthly cost reconciliation against the provider usage pull and acknowledge flagged rows (never granted by default)
             registry:read: Legacy Phase 1 scope; equals the six read scopes above
 
     PartnerApiKey:
@@ -2431,6 +2431,10 @@ components:
         `spend.anomaly` delivers spend anomaly alerts (see `SpendAlert`);
         the event id is the alert id and `data.alert` the alert. It needs
         `spend-alerts:read` and is not part of the default list either.
+        `cost.reconciliation_gap` is sent once each time a monthly cost
+        reconciliation row becomes flagged; `data.reconciliation` is the
+        row (see `CostReconciliation`), whose `id` acknowledges it. It
+        needs `usage:read` and is not part of the default list.
         `budget.threshold_crossed` reports a budget or budget alert whose
         spend for its current window reached a threshold, evaluated by the
         collector from its usage rollups (payload in the Budget alerts
@@ -2440,7 +2444,7 @@ components:
         the same guide); it needs `usage:read`. Neither is a default.
         New values are added over time: clients should treat this as an
         open string and ignore types they do not handle.
-      enum: [asset.created, asset.changed, asset.retired, asset.attested, audit.*, spend.anomaly, budget.threshold_crossed, spend.digest]
+      enum: [asset.created, asset.changed, asset.retired, asset.attested, audit.*, spend.anomaly, cost.reconciliation_gap, budget.threshold_crossed, spend.digest]
 
     CreateWebhookSubscriptionRequest:
       type: object
@@ -2454,7 +2458,7 @@ components:
             needs `changes:read`, plus `assets:read` for `asset.attested`,
             `audit:read` for `audit.*`, `spend-alerts:read` for
             `spend.anomaly` and `budget.threshold_crossed`, and `usage:read`
-            for `spend.digest`.
+            for `cost.reconciliation_gap` and `spend.digest`.
         url:
           type: string
           maxLength: 2048
@@ -2464,7 +2468,7 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/WebhookEventType'
-          description: Defaults to every asset event type (not `audit.*`, `spend.anomaly`, `budget.threshold_crossed` or `spend.digest`)
+          description: Defaults to every asset event type (not `audit.*`, `spend.anomaly`, `cost.reconciliation_gap`, `budget.threshold_crossed` or `spend.digest`)
         description:
           type: string
           maxLength: 200
@@ -2793,6 +2797,14 @@ components:
           type: string
           enum: [round_robin, least_recently_limited]
           description: How the gateway picks among a provider's credentials in the pool
+        rate_limits:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyRateLimits'
+          nullable: true
+        budget:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyBudget'
+          nullable: true
         credentials:
           type: array
           description: The pool, in order (masked)
@@ -2845,6 +2857,8 @@ components:
         - principal_id
         - allowed_models
         - strategy
+        - rate_limits
+        - budget
         - credentials
         - created_by
         - expires_at
@@ -2852,6 +2866,70 @@ components:
         - created_at
         - updated_at
         - last_resolved_at
+
+    VirtualKeyRateLimits:
+      type: object
+      additionalProperties: false
+      description: >-
+        Limits on the key itself, enforced by the gateway on the key id (rule
+        `virtual-key`, scope `virtual_key`) on top of the central policy's
+        `rate_limits`; the strictest applies. At least one; positive integers.
+      minProperties: 1
+      properties:
+        rpm:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Requests per minute
+        tpm:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Tokens per minute (estimated, corrected to reported usage)
+        tpd:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Tokens per UTC day
+        concurrency:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Calls in flight
+
+    VirtualKeyBudget:
+      type: object
+      additionalProperties: false
+      description: >-
+        The key's own budget, enforced by the gateway on the key id (budget
+        `virtual-key`, scope `virtual_key`) on top of the central policy's
+        budgets: a budget.v1 entry (schemas/budget/) without id, scope and
+        subject.
+      required: [window, mode]
+      properties:
+        window:
+          type: string
+          enum: [day, week, month]
+          description: UTC day, ISO week or calendar month
+        limit_usd:
+          type: number
+          minimum: 0
+          nullable: true
+          description: Exactly one of limit_usd and limit_tokens
+        limit_tokens:
+          type: integer
+          minimum: 0
+          nullable: true
+        mode:
+          type: string
+          enum: [warn, downgrade, block]
+          description: "`downgrade` needs limit_usd"
+        warn_at:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+          nullable: true
+          description: Share of the limit that counts as `warn` (default 0.8)
 
     VirtualKeyWithSecret:
       allOf:
@@ -2907,6 +2985,16 @@ components:
           type: string
           format: date-time
           nullable: true
+        rate_limits:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyRateLimits'
+          nullable: true
+          description: Omitted or `null` = no limits of its own
+        budget:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyBudget'
+          nullable: true
+          description: Omitted or `null` = no budget of its own
 
     UpdateVirtualKeyRequest:
       type: object
@@ -2934,6 +3022,16 @@ components:
           format: date-time
           nullable: true
           description: New expiry; `null` clears it
+        rate_limits:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyRateLimits'
+          nullable: true
+          description: Replaces the key's limits; `null` removes them (within the gateways' 30 s cache)
+        budget:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyBudget'
+          nullable: true
+          description: Replaces the key's budget (spend already counted this period is kept); `null` removes it
 
     ResolveVirtualKeyRequest:
       type: object
@@ -2962,7 +3060,7 @@ components:
           description: How long the gateway may cache this answer (30)
         virtual_key:
           type: object
-          required: [id, name, team_id, project_id, principal_id, user_id, allowed_models, strategy, expires_at]
+          required: [id, name, team_id, project_id, principal_id, user_id, allowed_models, strategy, expires_at, rate_limits, budget]
           properties:
             id:
               type: string
@@ -2996,6 +3094,14 @@ components:
             expires_at:
               type: string
               format: date-time
+              nullable: true
+            rate_limits:
+              allOf:
+                - $ref: '#/components/schemas/VirtualKeyRateLimits'
+              nullable: true
+            budget:
+              allOf:
+                - $ref: '#/components/schemas/VirtualKeyBudget'
               nullable: true
         credentials:
           type: array
@@ -3163,10 +3269,11 @@ components:
         Admin token scope. `admin:read` grants every GET under
         `/api/v1/admin`; the others grant one resource family. While
         `PS_ADMIN_REQUIRE_SCOPED_TOKENS` is off an ingest key reaches every
-        admin route but member management, governance policies and the
-        inference credential vault and virtual keys, so issuing or rotating
-        one needs every admin scope but `admin:members`, `admin:policies`,
-        `admin:inference-credentials` and `admin:virtual-keys`.
+        admin route but member management, governance policies, the
+        inference credential vault, virtual keys and cost reconciliation, so
+        issuing or rotating one needs every admin scope but `admin:members`,
+        `admin:policies`, `admin:inference-credentials`, `admin:virtual-keys`
+        and `admin:costs`.
       enum:
         - admin:read
         - admin:keys
@@ -3180,6 +3287,7 @@ components:
         - admin:policies
         - admin:inference-credentials
         - admin:virtual-keys
+        - admin:costs
 
     PayloadLoggingMode:
       type: string
@@ -4135,13 +4243,77 @@ components:
         flagged:
           type: boolean
           description: The gap is over the threshold (and the row over the tenant's minimum)
+        flagged_at:
+          type: [string, 'null']
+          format: date-time
+          description: >-
+            When the row last became flagged (the `cost.reconciliation_gap`
+            event was sent then); null while not flagged
+        acknowledged_at:
+          type: [string, 'null']
+          format: date-time
+          description: >-
+            When the gap was acknowledged. Kept across re-runs while the row
+            stays flagged; cleared when a re-run unflags it
+        acknowledged_by:
+          type: [string, 'null']
+          description: The credential that acknowledged it (`partner:<id>`, `admin_token:<id>`)
         updated_at:
           type: string
           format: date-time
       required: [id, month, provider, model, estimated_tokens_in, estimated_tokens_out,
                  estimated_cost_usd, provider_tokens_in, provider_tokens_out, basis,
                  estimated_value, provider_value, variance_pct, threshold_pct, flagged,
-                 updated_at]
+                 flagged_at, acknowledged_at, acknowledged_by, updated_at]
+
+    CostReconciliationList:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/CostReconciliation'
+        meta:
+          type: object
+          properties:
+            total:
+              type: integer
+          required: [total]
+      required: [data, meta]
+
+    CostReconciliationRun:
+      type: object
+      properties:
+        month:
+          type: string
+        providers:
+          type: object
+          additionalProperties:
+            type: string
+            enum: [ok, no_provider_data]
+        skipped:
+          type: [string, 'null']
+          description: "`disabled` when the tenant turned reconciliation off"
+        flagged:
+          type: integer
+        newly_flagged:
+          type: integer
+          description: Rows that became flagged on this run (each sent as a `cost.reconciliation_gap` event)
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/CostReconciliation'
+      required: [month, providers, skipped, flagged, newly_flagged, data]
+
+    RunCostReconciliationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        month:
+          type: string
+          pattern: '^\d{4}-(0[1-9]|1[0-2])$'
+          description: YYYY-MM (UTC)
+      required: [month]
 
     PolicyVersionSummary:
       type: object
@@ -6529,7 +6701,8 @@ paths:
         provider and model, written by the monthly job
         (`python -m collector.cost_reconciliation`) or by
         `POST /partner/v1/cost-reconciliations/run`. `flagged` rows are the
-        alerts. Requires `usage:read`.
+        alerts; `flagged=true&acknowledged=false` lists the open ones.
+        Requires `usage:read`.
       parameters:
         - name: month
           in: query
@@ -6542,6 +6715,10 @@ paths:
             type: string
             maxLength: 64
         - name: flagged
+          in: query
+          schema:
+            type: boolean
+        - name: acknowledged
           in: query
           schema:
             type: boolean
@@ -6583,9 +6760,11 @@ paths:
       summary: Run the cost reconciliation for a month
       description: |
         Recomputes the month (UTC) from the stored usage events, replacing
-        its rows, and returns them. Run the provider usage pull for the
-        month first. A provider with no pulled usage that month is
-        `no_provider_data` and gets no rows. The current month can be run
+        its rows, and returns them. Rows of a provider and model still there
+        keep their id and acknowledgement. Rows that become flagged are sent
+        as `cost.reconciliation_gap` webhook events. Run the provider usage
+        pull for the month first. A provider with no pulled usage that month
+        is `no_provider_data` and gets no rows. The current month can be run
         and is partial until it ends. Requires `usage:reconcile`.
       requestBody:
         required: true
@@ -6622,15 +6801,57 @@ paths:
                     description: "`disabled` when the tenant turned reconciliation off"
                   flagged:
                     type: integer
+                  newly_flagged:
+                    type: integer
+                    description: Rows that became flagged on this run (each sent as a `cost.reconciliation_gap` event)
                   data:
                     type: array
                     items:
                       $ref: '#/components/schemas/CostReconciliation'
-                required: [month, providers, skipped, flagged, data]
+                required: [month, providers, skipped, flagged, newly_flagged, data]
         '403':
           $ref: '#/components/responses/Forbidden'
         '422':
           description: Invalid or future month
+
+  /partner/v1/cost-reconciliations/{reconciliation_id}/acknowledge:
+    post:
+      operationId: acknowledgeCostReconciliation
+      tags: [Assets]
+      summary: Acknowledge a flagged cost reconciliation row
+      description: |
+        Records that the gap was seen: the time and the credential
+        (`partner:<id>`). Acknowledging it again changes nothing and returns
+        it as it is. The acknowledgement is kept across re-runs while the
+        row stays flagged. Only a flagged row can be acknowledged (409).
+        Requires `usage:reconcile`.
+      parameters:
+        - name: reconciliation_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      security:
+        - OAuth2: [usage:reconcile]
+        - PartnerApiKey: []
+      responses:
+        '200':
+          description: The acknowledged row
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/CostReconciliation'
+                required: [data]
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Row not found
+        '409':
+          description: The row is not flagged
 
   /partner/v1/spend-alerts:
     get:
@@ -11373,6 +11594,135 @@ paths:
           $ref: '#/components/responses/AdminForbidden'
         '422':
           description: Missing or invalid `enabled`
+
+  /api/v1/admin/cost-reconciliations:
+    get:
+      operationId: adminListCostReconciliations
+      tags: [Admin]
+      summary: List the tenant's monthly cost reconciliations
+      description: |
+        The stored monthly cost reconciliation rows (newest month first),
+        as `GET /partner/v1/cost-reconciliations` returns them, for
+        operators who do not use a partner credential.
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:costs
+      parameters:
+        - name: month
+          in: query
+          schema:
+            type: string
+            pattern: '^\d{4}-(0[1-9]|1[0-2])$'
+        - name: provider
+          in: query
+          schema:
+            type: string
+            maxLength: 64
+        - name: flagged
+          in: query
+          schema:
+            type: boolean
+        - name: acknowledged
+          in: query
+          schema:
+            type: boolean
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 500
+            minimum: 1
+            maximum: 1000
+      responses:
+        '200':
+          description: Reconciliation rows
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostReconciliationList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+
+  /api/v1/admin/cost-reconciliations/run:
+    post:
+      operationId: adminRunCostReconciliation
+      tags: [Admin]
+      summary: Run the tenant's cost reconciliation for a month
+      description: |
+        As `POST /partner/v1/cost-reconciliations/run`: recomputes the month
+        and returns its rows; rows that become flagged are sent as
+        `cost.reconciliation_gap` webhook events. Writes a
+        `cost_reconciliation.run` row to the tenant's audit trail. The
+        monthly run for every tenant is
+        `python -m collector.cost_reconciliation --all-tenants` (the Helm
+        chart's `costReconciliation` CronJob).
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:costs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunCostReconciliationRequest'
+      responses:
+        '200':
+          description: The month's rows
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostReconciliationRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '422':
+          description: Invalid or future month
+
+  /api/v1/admin/cost-reconciliations/{reconciliation_id}/acknowledge:
+    post:
+      operationId: adminAcknowledgeCostReconciliation
+      tags: [Admin]
+      summary: Acknowledge a flagged cost reconciliation row
+      description: |
+        Records the time and the credential (`admin_token:<id>`).
+        Acknowledging it again changes nothing. The first acknowledgement
+        writes a `cost_reconciliation.acknowledge` row to the tenant's audit
+        trail. Only a flagged row can be acknowledged (409).
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:costs
+      parameters:
+        - name: reconciliation_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The acknowledged row
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/CostReconciliation'
+                required: [data]
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          description: Row not found
+        '409':
+          description: The row is not flagged
 
   /api/v1/admin/asset-lifecycle/sweep:
     post:

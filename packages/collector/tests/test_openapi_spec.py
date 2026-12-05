@@ -22,6 +22,7 @@ from collector import (
     audit_trail,
     cloud_inventory,
     cloud_inventory_import,
+    cost_reconciliation,
     credential_vault_api,
     idp_sync,
     leanix,
@@ -204,6 +205,8 @@ def test_webhook_schemas_match_serializers():
         ("CreateVirtualKeyRequest", virtual_keys_api.CreateVirtualKeyBody),
         ("UpdateVirtualKeyRequest", virtual_keys_api.UpdateVirtualKeyBody),
         ("ResolveVirtualKeyRequest", virtual_keys_api.ResolveVirtualKeyBody),
+        ("VirtualKeyRateLimits", virtual_keys_api.VirtualKeyRateLimitsBody),
+        ("VirtualKeyBudget", virtual_keys_api.VirtualKeyBudgetBody),
     ],
 )
 def test_request_bodies_match_models(schema, model):
@@ -363,6 +366,8 @@ def test_virtual_key_schemas_match_serializer():
         principal_id=None,
         allowed_models=None,
         strategy=vk.ROUND_ROBIN,
+        rate_limits={"rpm": 60},
+        budget={"window": "month", "limit_usd": 10, "mode": "block"},
         created_by="operator",
         expires_at=None,
         revoked_at=None,
@@ -392,6 +397,13 @@ def test_virtual_key_schemas_match_serializer():
         vk.EXPIRED,
     ]
     assert SCHEMAS["VirtualKey"]["properties"]["strategy"]["enum"] == list(vk.STRATEGIES)
+    assert set(SCHEMAS["VirtualKeyRateLimits"]["properties"]) == set(vk.RATE_LIMIT_KINDS)
+    budget = SCHEMAS["VirtualKeyBudget"]["properties"]
+    assert budget["window"]["enum"] == list(vk.BUDGET_WINDOWS)
+    assert budget["mode"]["enum"] == list(vk.BUDGET_MODES)
+    assert out["rate_limits"] == {"rpm": 60} and out["budget"]["limit_usd"] == 10
+    resolved_key = SCHEMAS["VirtualKeyResolution"]["properties"]["virtual_key"]
+    assert {"rate_limits", "budget"} <= set(resolved_key["required"])
     assert _props("VirtualKeyWithSecret") == keys | {"key", "warning"}
     assert SCHEMAS["ResolveVirtualKeyRequest"]["properties"]["key"]["writeOnly"] is True
     resolution = SCHEMAS["VirtualKeyResolution"]
@@ -476,6 +488,7 @@ ADMIN_ROUTERS = (
     policies_api.router,
     payload_logging.admin_router,
     virtual_keys_api.router,
+    cost_reconciliation.admin_router,
 )
 
 
@@ -1012,6 +1025,9 @@ def test_cost_reconciliation_schema_matches_serializer():
         variance_pct=None,
         threshold_pct=5.0,
         flagged=False,
+        flagged_at=None,
+        acknowledged_at=None,
+        acknowledged_by=None,
         updated_at=datetime.now(UTC),
     )
     keys = set(cost_reconciliation.serialize(row))
@@ -1035,6 +1051,19 @@ def test_cost_reconciliation_routes_need_their_scopes():
     assert paths["/partner/v1/cost-reconciliations/run"]["post"]["security"][0] == {
         "OAuth2": [cost_reconciliation.RUN_SCOPE]
     }
+    ack = paths["/partner/v1/cost-reconciliations/{reconciliation_id}/acknowledge"]["post"]
+    assert ack["security"][0] == {"OAuth2": [cost_reconciliation.RUN_SCOPE]}
+
+
+def test_cost_reconciliation_admin_schemas_match_the_api():
+    from collector import cost_reconciliation
+
+    run = cost_reconciliation.TenantRun(tenant_id="t", month="2026-10")
+    assert _props("CostReconciliationRun") == set(cost_reconciliation._run_body(run, []))
+    assert set(SCHEMAS["CostReconciliationRun"]["required"]) == _props("CostReconciliationRun")
+    assert _props("RunCostReconciliationRequest") == set(
+        cost_reconciliation.RunBody.model_fields
+    )
 
 
 def test_payload_logging_schemas_match_serializers():

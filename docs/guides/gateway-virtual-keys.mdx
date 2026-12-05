@@ -14,15 +14,12 @@ provider key never leaves the gateway's memory: it is not in responses,
 errors, logs or telemetry.
 
 <Note>
-First slice of #343. Shipped: issuing and revoking keys, binding,
-per-key model allowlists, pools with `round_robin` and
-`least_recently_limited`, 429/401/403 failover between a provider's
-credentials, telemetry attribution and the serving credential's
-fingerprint. Not yet: per-key limits and budgets set on the key itself (use
-the central policy's `rate_limits` with `scope: virtual_key` and the key id,
-or team/project budgets, which now hold because the key sets the team),
-`/v1/realtime` and configs (`x-portkey-config`) with virtual keys, and
-pool state shared between replicas.
+Part of #343. Shipped: issuing and revoking keys, binding, per-key model
+allowlists, rate limits and a budget on the key itself, pools with
+`round_robin` and `least_recently_limited`, 429/401/403 failover between a
+provider's credentials (health shared between replicas through Redis),
+telemetry attribution and the serving credential's fingerprint. Not yet:
+`/v1/realtime` and configs (`x-portkey-config`) with virtual keys.
 </Note>
 
 ## 1. Store provider keys in the vault
@@ -51,7 +48,9 @@ curl -X POST "$COLLECTOR/api/v1/admin/virtual-keys" \
     "credential_ids": ["<openai prod-1>", "<openai prod-2>", "<anthropic prod-1>"],
     "allowed_models": ["gpt-4o*", "claude-sonnet-*"],
     "strategy": "round_robin",
-    "expires_at": "2027-06-30T00:00:00Z"
+    "expires_at": "2027-06-30T00:00:00Z",
+    "rate_limits": {"rpm": 600, "tpm": 200000, "concurrency": 20},
+    "budget": {"window": "month", "limit_usd": 500, "mode": "block", "warn_at": 0.8}
   }'
 ```
 
@@ -65,9 +64,13 @@ only its SHA-256. Fields:
 | `credential_ids` | The pool, in order (1-20 credentials of the tenant). |
 | `allowed_models` | Model names or globs (`*`, `?`, `[...]`); `null` or omitted: any model. Checked on the model each target is actually sent, after routing and `override_params`, on every endpoint that names one. A key with `allowed_models` cannot call routes whose model the gateway cannot check: `POST /v1/batches` and the `/v1/proxy` / catch-all pass-through (except GET and DELETE), 403. |
 | `strategy` | `round_robin` (rotate the first credential per call) or `least_recently_limited` (credentials that never got 429 first, then the one limited longest ago). |
+| `rate_limits` | The key's own limits: any of `rpm` (requests per minute), `tpm` (tokens per minute), `tpd` (tokens per UTC day), `concurrency` (calls in flight), positive integers. `null` or omitted: none. |
+| `budget` | The key's own budget: `window` (`day`, `week`, `month`, UTC), exactly one of `limit_usd` and `limit_tokens`, `mode` (`warn`, `downgrade`, `block`; a token budget cannot downgrade) and `warn_at` (share of the limit, default 0.8), as a budget.v1 entry (`schemas/budget/`). `null` or omitted: none. |
 
-`PATCH /virtual-keys/{id}` changes the name, pool, models, strategy and
-expiry; `POST /virtual-keys/{id}/revoke` revokes; `DELETE` deletes. A team
+`PATCH /virtual-keys/{id}` changes the name, pool, models, strategy,
+expiry, limits and budget (gateways pick up the change within their
+30-second cache; spend already counted this period is kept, and the audit
+row records the new limits); `POST /virtual-keys/{id}/revoke` revokes; `DELETE` deletes. A team
 or project cannot be deleted while a virtual key is bound to it. Disabling
 or deleting a principal also revokes the virtual keys its tokens issued.
 Every change is on the audit trail (`virtual_key.*`).
@@ -93,6 +96,11 @@ curl -X POST "$COLLECTOR/api/v1/admin/api-keys" \
 | `PS_COLLECTOR_URL` | | The collector. https, or plain http to loopback or an in-cluster name only |
 | `PS_VIRTUAL_KEYS_ALLOW_HTTP` | `false` | Allow plain http to other hosts (development) |
 | `PS_VIRTUAL_KEYS_CACHE_SECONDS` | `30` | How long a replica caches an answer, active or not (0-30) |
+| `PS_VIRTUAL_KEYS_REDIS_URL` | `PS_RATELIMIT_REDIS_URL`, `PS_BUDGET_REDIS_URL`, `REDIS_CONNECTION_STRING` | The Redis replicas share pool credential health through; none: per replica |
+
+Helm: `gateway.virtualKeys` (`enabled`, `cacheSeconds`, `allowHttp`,
+`redis.url` / `redis.existingSecret`); put `PS_VIRTUAL_KEYS_API_KEY` in
+the gateway Secret.
 
 Collector: `PS_VIRTUAL_KEY_CREDENTIAL_CACHE_SECONDS` (default 300) is how
 long a decrypted credential stays in the collector's memory. Each decrypt
@@ -134,11 +142,40 @@ endpoints work.
   binding and replace whatever the caller sent, so team and project rate
   limits, budgets and guardrails, and cost attribution, hold. The
   `virtual_key` rate-limit scope uses the key's id.
+- **Limits and budget on the key.** `rate_limits` apply as one more rate
+  limit rule (`rule_id` `virtual-key`, scope `virtual_key`) and `budget` as
+  one more budget (`budget_id` `virtual-key`, scope `virtual_key`), both
+  counted on the key's id, so a caller cannot step out of them by changing
+  headers. They add to the central policy's (or local) rules and budgets,
+  including the budgets of the key's team and project:
+  the strictest one decides. They work with no other rule or budget
+  configured. A refusal is the usual 429 `rate_limit_exceeded` or
+  `budget_exceeded` with `Retry-After`. Counters live in the rate-limit and
+  budget stores: shared through Redis (`PS_RATELIMIT_REDIS_URL`,
+  `PS_BUDGET_REDIS_URL`, else `REDIS_CONNECTION_STRING`), otherwise per
+  replica. With Redis down (both are `on_store_error: open`), the key's
+  rate limits count in the replica's memory, but its budget is not checked
+  or counted until Redis answers again: calls pass. A key whose budget can
+  block or downgrade is refused (403 `virtual_key_budget_unmetered_route`)
+  on routes the budget does not meter: the pass-through proxy
+  (`/v1/proxy/*` and other `/v1/*` POSTs), `/v1/prompts/*`, and batch and
+  fine-tuning job creation.
 - **Failover.** A 429 from the provider moves the call to the provider's
   next pool credential, same model, before the router's model fallback or
   anything else. 401 and 403 move on too and mark the credential unhealthy
-  for 5 minutes (tried last). Streamed request bodies and uploads are not
-  replayed. Pool state is per replica.
+  for 5 minutes (tried last). Only the provider's own answers count, not
+  the gateway's refusals or cache hits. Streamed request bodies and uploads
+  are not replayed.
+- **Rejected credentials.** When the last credential tried gets 401 or 403,
+  the caller gets 502 `virtual_key_credentials_rejected` with a generic
+  message, never the provider's error body (which can quote a masked key).
+  The gateway logs a warning with the virtual key id.
+- **Shared pool health.** With a Redis (`PS_VIRTUAL_KEYS_REDIS_URL`, else
+  the rate-limit or budget Redis, else `REDIS_CONNECTION_STRING`), the 401/403
+  and 429 marks are shared: a credential rejected on one replica moves down
+  the order on all of them within a second, and a success anywhere clears
+  the mark. Only credential ids and times are stored. If Redis fails, each
+  replica uses its own marks and retries Redis after 5 seconds.
 - **Telemetry.** `api_key_fingerprint` is the serving credential's
   fingerprint (`sha256(key)[:16]`, the vault's `key_fingerprint`), whatever
   `PS_TELEMETRY_CREDENTIAL_FINGERPRINT` says; each attempt is in `attempts`.

@@ -48,6 +48,7 @@ export type WebhookEventType = OpenString<
   | 'asset.attested'
   | 'audit.*'
   | 'spend.anomaly'
+  | 'cost.reconciliation_gap'
   | 'budget.threshold_crossed'
   | 'spend.digest'
 >;
@@ -745,6 +746,15 @@ export interface CostReconciliation {
   thresholdPct: number;
   /** The gap is over the threshold: the alert. */
   flagged: boolean;
+  /**
+   * When the row last became flagged (the `cost.reconciliation_gap` webhook
+   * event was sent then); null while not flagged.
+   */
+  flaggedAt: string | null;
+  /** When the gap was acknowledged; kept across re-runs while it stays flagged. */
+  acknowledgedAt: string | null;
+  /** The credential that acknowledged it (`partner:<id>`, `admin_token:<id>`). */
+  acknowledgedBy: string | null;
   /** ISO 8601 timestamp. */
   updatedAt: string;
 }
@@ -764,6 +774,8 @@ export interface ListCostReconciliationsParams {
   month?: string;
   provider?: string;
   flagged?: boolean;
+  /** `flagged: true, acknowledged: false` lists the open gaps. */
+  acknowledged?: boolean;
   /** 1 to 1000. Server default is 500. */
   limit?: number;
 }
@@ -780,6 +792,8 @@ export interface CostReconciliationRun {
   /** `disabled` when the tenant turned reconciliation off. */
   skipped: string | null;
   flagged: number;
+  /** Rows that became flagged on this run (each sent as a `cost.reconciliation_gap` event). */
+  newlyFlagged: number;
   data: CostReconciliation[];
 }
 

@@ -6,12 +6,36 @@
  */
 
 import { Params, Message, ContentType } from '../../types/requestBody';
+import { AZURE_OPEN_AI, OPEN_AI } from '../../globals';
 
 /**
- * Transform Anthropic Messages API request to Chat Completions format
+ * PS fork (#73): a Messages request the Chat Completions adapter cannot
+ * translate faithfully (e.g. `tool_choice` naming a server tool). Answered
+ * with a 400 in Anthropic's error shape before any upstream call.
  */
-export function transformMessagesToChatCompletions(req: any): Params {
+export class MessagesAdapterRequestError extends Error {}
+
+/**
+ * PS fork (#73): providers whose Chat Completions API takes PDFs as `file`
+ * parts (`file_data` is a data URL). Every other provider gets the gateway's
+ * convention, an `image_url` part with the document's data URL or URL,
+ * which the Gemini, Vertex AI and Bedrock transforms read as a document.
+ */
+const FILE_PART_PROVIDERS = new Set([OPEN_AI, AZURE_OPEN_AI]);
+
+/**
+ * Transform Anthropic Messages API request to Chat Completions format.
+ * `provider` (the target) picks how documents are sent; see
+ * FILE_PART_PROVIDERS.
+ */
+export function transformMessagesToChatCompletions(
+  req: any,
+  provider?: string
+): Params {
   const messages: Message[] = [];
+  const ctx: TransformContext = {
+    fileParts: !!provider && FILE_PART_PROVIDERS.has(provider.toLowerCase()),
+  };
 
   // Transform system message
   if (req.system) {
@@ -24,7 +48,7 @@ export function transformMessagesToChatCompletions(req: any): Params {
 
   // Transform messages
   for (const msg of req.messages || []) {
-    const transformed = transformMessage(msg);
+    const transformed = transformMessage(msg, ctx);
     if (transformed) {
       if (Array.isArray(transformed)) {
         messages.push(...transformed);
@@ -53,30 +77,54 @@ export function transformMessagesToChatCompletions(req: any): Params {
     };
   }
 
-  // Transform tools
-  if (req.tools?.length) {
-    result.tools = req.tools.map((tool: any) => ({
+  // Transform tools. PS fork (#73): only custom (client) tools become
+  // functions. Server tools (`web_search_*`, `web_fetch_*`, code execution)
+  // and Anthropic-defined client tools (`bash_*`, `text_editor_*`,
+  // `computer_*`) have no input_schema and no Chat Completions equivalent;
+  // sent as parameterless functions, the model would call them and the
+  // client (e.g. Claude Code) would get a tool_use it never offered. They
+  // are dropped, as on the Messages → Responses route.
+  const droppedNames = new Set<string>();
+  const tools: any[] = [];
+  for (const tool of req.tools || []) {
+    if (!tool) continue;
+    if (tool.type && tool.type !== 'custom') {
+      if (tool.name) droppedNames.add(tool.name);
+      continue;
+    }
+    tools.push({
       type: 'function' as const,
       function: {
         name: tool.name,
         description: tool.description || '',
         parameters: tool.input_schema,
       },
-    }));
+    });
   }
+  if (tools.length) result.tools = tools;
 
-  // Transform tool_choice
-  if (req.tool_choice) {
-    if (req.tool_choice.type === 'none') {
+  // Transform tool_choice. PS fork (#73): naming a dropped tool is a 400;
+  // when every tool was dropped, auto / any / none are not sent either
+  // (OpenAI-compatible APIs reject tool_choice without tools).
+  const choice = req.tool_choice;
+  const allDropped = droppedNames.size > 0 && !tools.length;
+  if (choice?.type === 'tool' && droppedNames.has(choice.name)) {
+    throw new MessagesAdapterRequestError(
+      `tool_choice names tool '${choice.name}', a server tool or ` +
+        'Anthropic-defined tool, which is not available on this provider'
+    );
+  }
+  if (choice && !allDropped) {
+    if (choice.type === 'none') {
       result.tool_choice = 'none';
-    } else if (req.tool_choice.type === 'auto') {
+    } else if (choice.type === 'auto') {
       result.tool_choice = 'auto';
-    } else if (req.tool_choice.type === 'any') {
+    } else if (choice.type === 'any') {
       result.tool_choice = 'required';
-    } else if (req.tool_choice.type === 'tool' && req.tool_choice.name) {
+    } else if (choice.type === 'tool' && choice.name) {
       result.tool_choice = {
         type: 'function',
-        function: { name: req.tool_choice.name },
+        function: { name: choice.name },
       };
     }
   }
@@ -117,7 +165,15 @@ export function transformMessagesToChatCompletions(req: any): Params {
  * Transform a single Anthropic message to Chat Completions format
  * Returns an array when tool_result needs to be a separate message
  */
-function transformMessage(msg: any): Message | Message[] | null {
+interface TransformContext {
+  /** Send documents as `file` parts (see FILE_PART_PROVIDERS). */
+  fileParts: boolean;
+}
+
+function transformMessage(
+  msg: any,
+  ctx: TransformContext
+): Message | Message[] | null {
   // Simple string content
   if (typeof msg.content === 'string') {
     return { role: msg.role, content: msg.content };
@@ -129,6 +185,10 @@ function transformMessage(msg: any): Message | Message[] | null {
   const contentParts: ContentType[] = [];
   const toolCalls: any[] = [];
   const toolResults: Message[] = [];
+  // PS fork (#73): images and documents returned by tools. A Chat
+  // Completions `tool` message carries text only, so they follow the tool
+  // messages in a user message.
+  const toolMedia: ContentType[] = [];
 
   for (const block of msg.content) {
     switch (block.type) {
@@ -137,19 +197,13 @@ function transformMessage(msg: any): Message | Message[] | null {
         break;
 
       case 'image':
-        if (block.source?.type === 'url' && block.source.url) {
-          contentParts.push({
-            type: 'image_url',
-            image_url: { url: block.source.url },
-          });
-        } else if (block.source) {
-          contentParts.push({
-            type: 'image_url',
-            image_url: {
-              url: `data:${block.source.media_type};base64,${block.source.data}`,
-            },
-          });
-        }
+        contentParts.push(...imageParts(block));
+        break;
+
+      // PS fork (#73): documents (PDF, plain text, content blocks) were
+      // dropped.
+      case 'document':
+        contentParts.push(...documentParts(block, ctx));
         break;
 
       case 'tool_use':
@@ -166,25 +220,29 @@ function transformMessage(msg: any): Message | Message[] | null {
         }
         break;
 
-      case 'tool_result':
+      case 'tool_result': {
         // Tool results become separate messages with role: tool
+        const { text, media } = splitToolResult(block, ctx);
         toolResults.push({
           role: 'tool',
           tool_call_id: block.tool_use_id || '',
-          content: toolResultText(block),
+          content: text,
         });
+        toolMedia.push(...media);
         break;
+      }
     }
   }
 
   // Handle tool results (need to return array). PS fork (#73): content
   // sent alongside tool results follows them as its own message instead of
-  // being dropped.
+  // being dropped, after the images and documents the tools returned.
   if (toolResults.length > 0) {
-    if (contentParts.length > 0) {
+    const rest = [...toolMedia, ...contentParts];
+    if (rest.length > 0) {
       toolResults.push({
         role: msg.role,
-        content: simplifyContent(contentParts),
+        content: simplifyContent(rest),
       });
     }
     return toolResults;
@@ -230,19 +288,119 @@ function simplifyContent(parts: ContentType[]): string | ContentType[] {
   return parts;
 }
 
+function imageParts(block: any): ContentType[] {
+  const src = block.source;
+  if (src?.type === 'url' && src.url) {
+    return [{ type: 'image_url', image_url: { url: src.url } }];
+  }
+  if (src?.type === 'base64' && src.data) {
+    return [
+      {
+        type: 'image_url',
+        image_url: { url: `data:${src.media_type};base64,${src.data}` },
+      },
+    ];
+  }
+  // A Files API `file_id` means nothing to another provider.
+  return [];
+}
+
 /**
- * PS fork (#73): tool_result content as plain text. Text blocks are joined;
- * other block types fall back to JSON. Errors are flagged for the model.
+ * PS fork (#73): an Anthropic `document` block. Plain text and content
+ * sources become text (headed by the title, when there is one); a base64
+ * or URL PDF becomes a `file` part for OpenAI / Azure OpenAI and an
+ * `image_url` part otherwise (FILE_PART_PROVIDERS). A URL PDF is dropped
+ * for OpenAI, whose Chat Completions API cannot fetch one, as is a Files
+ * API `file_id`.
  */
-function toolResultText(block: any): string {
+function documentParts(block: any, ctx: TransformContext): ContentType[] {
+  const src = block.source;
+  const title = typeof block.title === 'string' && block.title;
+  const heading = (text: string) => (title ? `${title}\n\n${text}` : text);
+  if (src?.type === 'text' && typeof src.data === 'string') {
+    return [{ type: 'text', text: heading(src.data) }];
+  }
+  if (src?.type === 'content') {
+    const blocks =
+      typeof src.content === 'string'
+        ? [{ type: 'text', text: src.content }]
+        : Array.isArray(src.content)
+          ? src.content
+          : [];
+    const parts: ContentType[] = [];
+    for (const b of blocks) {
+      if (b?.type === 'text') parts.push({ type: 'text', text: b.text || '' });
+      else if (b?.type === 'image') parts.push(...imageParts(b));
+    }
+    if (title && parts[0]?.type === 'text') {
+      parts[0] = { type: 'text', text: heading(parts[0].text || '') };
+    }
+    return parts;
+  }
+  const mediaType = src?.media_type || 'application/pdf';
+  if (src?.type === 'base64' && src.data) {
+    const url = `data:${mediaType};base64,${src.data}`;
+    if (ctx.fileParts) {
+      return [
+        {
+          type: 'file',
+          file: {
+            file_data: url,
+            filename: title || 'document.pdf',
+          } as any,
+        },
+      ];
+    }
+    return [{ type: 'image_url', image_url: { url, mime_type: mediaType } }];
+  }
+  if (src?.type === 'url' && src.url && !ctx.fileParts) {
+    return [
+      { type: 'image_url', image_url: { url: src.url, mime_type: mediaType } },
+    ];
+  }
+  return [];
+}
+
+/**
+ * PS fork (#73): a tool_result as the `tool` message text plus the images
+ * and documents it returned (e.g. Claude Code's Read tool on a screenshot
+ * or a PDF), which were JSON-encoded into the text before: the model never
+ * saw them, and the base64 cost a token per few bytes. Text blocks are
+ * joined; the text notes how many attachments follow. Other block types
+ * fall back to JSON. Errors are flagged for the model.
+ */
+function splitToolResult(
+  block: any,
+  ctx: TransformContext
+): { text: string; media: ContentType[] } {
   const c = block.content;
+  const media: ContentType[] = [];
   let text: string;
   if (c == null) text = '';
   else if (typeof c === 'string') text = c;
-  else if (Array.isArray(c) && c.every((b: any) => b?.type === 'text')) {
-    text = c.map((b: any) => b.text || '').join('\n');
+  else if (Array.isArray(c)) {
+    const texts: string[] = [];
+    for (const b of c) {
+      if (b?.type === 'text') texts.push(b.text || '');
+      else if (b?.type === 'image') media.push(...imageParts(b));
+      else if (b?.type === 'document') {
+        for (const part of documentParts(b, ctx)) {
+          if (part.type === 'text') texts.push(part.text || '');
+          else media.push(part);
+        }
+      } else texts.push(JSON.stringify(b));
+    }
+    if (media.length) {
+      const n = media.length;
+      texts.push(
+        n === 1
+          ? '[1 attachment from this tool result follows in the next message]'
+          : `[${n} attachments from this tool result follow in the next message]`
+      );
+    }
+    text = texts.join('\n');
   } else text = JSON.stringify(c);
-  return block.is_error ? `Error: ${text}` : text;
+  return { text: block.is_error ? `Error: ${text}` : text, media };
 }
 
 export default transformMessagesToChatCompletions;

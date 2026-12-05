@@ -13,8 +13,10 @@ Every tenant admin route declares one scope from `ADMIN_SCOPES` with
     ``PS_ADMIN_REQUIRE_SCOPED_TOKENS=false``: the scopes in
     ``TENANT_KEY_SCOPES``, i.e. every admin scope but member management
     (#338), governance policies (#340) and the inference credential vault
-    (#342) and virtual keys (#343): ``admin:members``, ``admin:policies``,
-    ``admin:inference-credentials`` and ``admin:virtual-keys`` are never reachable with an ingest key. Only a key holding every ingest key scope (tenant_keys
+    (#342), virtual keys (#343) and cost reconciliation (#348):
+    ``admin:members``, ``admin:policies``, ``admin:inference-credentials``,
+    ``admin:virtual-keys`` and ``admin:costs`` are never reachable with an
+    ingest key. Only a key holding every ingest key scope (tenant_keys
     ALL_KEY_SCOPES: every key from before scopes existed, #341) gets in; a
     narrowed key, such as a new ``ingest:write``-only key, is refused (403).
 
@@ -113,17 +115,23 @@ ADMIN_SCOPES: dict[str, str] = {
         "Issue, change, revoke and delete gateway virtual keys and their "
         "credential pools (a key is shown once, at issue)"
     ),
+    "admin:costs": (
+        "List and run the monthly cost reconciliation and acknowledge "
+        "flagged gaps"
+    ),
 }
 
 # What a full-scope tenant ingest key reaches while
 # PS_ADMIN_REQUIRE_SCOPED_TOKENS is off: every admin scope but member
 # management (#338), governance policies (#340), the inference credential
-# vault (#342) and virtual keys (#343), which only admin tokens get.
+# vault (#342), virtual keys (#343) and cost reconciliation (#348), which
+# only admin tokens get.
 TENANT_KEY_SCOPES: frozenset[str] = frozenset(ADMIN_SCOPES) - {
     "admin:members",
     "admin:policies",
     "admin:inference-credentials",
     "admin:virtual-keys",
+    "admin:costs",
 }
 
 READ_SCOPE = "admin:read"

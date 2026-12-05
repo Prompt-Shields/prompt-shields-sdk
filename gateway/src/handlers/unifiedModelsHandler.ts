@@ -13,9 +13,26 @@
  * `GET /v1/models/{id}` gets the same treatment for a single model object.
  *
  * Error responses and bodies we cannot recognise pass through untouched.
+ *
+ * Model catalog: a request that names no provider (no `x-portkey-provider`,
+ * no `x-portkey-config`) is answered from the gateway's model catalog
+ * (`modelCatalog.json`, generated from `schemas/catalog/source.v1.json` by
+ * `scripts/build_catalog.py`) instead of failing validation.
+ * `PS_MODELS_SOURCE` picks the source: `auto` (default; catalog only when no
+ * provider is named), `catalog` (always; a named provider narrows the list
+ * to its models) or `provider` (never; a request without a provider is a
+ * 400, as before). Deprecated models (deprecation date passed) are left out,
+ * and the Anthropic shape lists chat models only.
+ *
+ * Virtual keys (#343): with a key that has `allowed_models`, both sources
+ * list only the models the key may call, and retrieving any other model is
+ * a 404 without calling the provider.
+ *
  * Prompt Shields addition; not part of upstream Portkey.
  */
-import { Context } from 'hono';
+import { Context, Next } from 'hono';
+import { env } from 'hono/adapter';
+import catalogJson from './modelCatalog.json';
 import {
   constructConfigFromRequestHeaders,
   tryTargetsRecursively,
@@ -26,6 +43,9 @@ import {
   configHasHooks,
   proxyGuardrailsUnsupportedResponse,
 } from './proxyGuardrails';
+import { virtualKeyOfContext } from '../middlewares/psVirtualKeys';
+import { modelAllowed } from '../middlewares/psVirtualKeys/pool';
+import { policyProviderId } from '../middlewares/psServedTarget';
 
 export interface OpenAIModel {
   id: string;
@@ -199,6 +219,238 @@ export function wantsAnthropicShape(headers: Headers): boolean {
   return !!headers.get('anthropic-version');
 }
 
+// ---------------------------------------------------------------------------
+// Model catalog source
+// ---------------------------------------------------------------------------
+
+export interface CatalogModel {
+  id: string;
+  /** Catalog provider id (route-policy id, e.g. `mistral`, not `mistral-ai`). */
+  provider: string;
+  mode: string;
+  maxInputTokens?: number;
+  maxOutputTokens?: number;
+  /** ISO date (YYYY-MM-DD) after which the model is no longer listed. */
+  deprecationDate?: string;
+}
+
+export const MODEL_CATALOG: readonly CatalogModel[] = (
+  catalogJson as { models: CatalogModel[] }
+).models;
+export const MODEL_CATALOG_VERSION: string = (
+  catalogJson as { catalogVersion: string }
+).catalogVersion;
+
+export type ModelsSource = 'auto' | 'provider' | 'catalog';
+const MODELS_SOURCES: readonly ModelsSource[] = ['auto', 'provider', 'catalog'];
+let warnedSource: string | undefined;
+
+/** `PS_MODELS_SOURCE`; anything unrecognised is `auto` (logged once). */
+export function modelsSource(
+  vars: Record<string, unknown> | undefined
+): ModelsSource {
+  const raw = vars?.PS_MODELS_SOURCE;
+  if (raw === undefined || raw === null || raw === '') return 'auto';
+  const v = String(raw).trim().toLowerCase();
+  if ((MODELS_SOURCES as readonly string[]).includes(v))
+    return v as ModelsSource;
+  if (warnedSource !== v) {
+    warnedSource = v;
+    console.warn(
+      `[PS models] PS_MODELS_SOURCE=${JSON.stringify(v)} is not one of ${MODELS_SOURCES.join(', ')}; using auto`
+    );
+  }
+  return 'auto';
+}
+
+/** Gateway providers whose catalog id is neither theirs nor the route-policy id. */
+const CATALOG_PROVIDER_ALIASES: Record<string, string> = {
+  'vertex-ai': 'google',
+};
+
+/** The catalog provider id of a gateway provider id. */
+export function catalogProviderId(gatewayProvider: string): string {
+  const id = policyProviderId(gatewayProvider);
+  return CATALOG_PROVIDER_ALIASES[id] ?? id;
+}
+
+/**
+ * The provider a request names: `x-portkey-provider`, else the top-level
+ * `provider` of an inline JSON `x-portkey-config`. Undefined otherwise
+ * (no routing headers, a saved config id, or a multi-target config).
+ */
+export function namedProvider(headers: Headers): string | undefined {
+  const header = headers.get('x-portkey-provider')?.trim().toLowerCase();
+  if (header) return header;
+  const config = headers.get('x-portkey-config');
+  if (!config) return undefined;
+  try {
+    const parsed = JSON.parse(config);
+    if (parsed && typeof parsed.provider === 'string' && parsed.provider)
+      return parsed.provider.trim().toLowerCase();
+  } catch {
+    // A saved config id, not JSON.
+  }
+  return undefined;
+}
+
+/** True when the request carries provider routing (provider or config). */
+export function hasProviderRouting(headers: Headers): boolean {
+  return (
+    !!headers.get('x-portkey-provider')?.trim() ||
+    !!headers.get('x-portkey-config')?.trim()
+  );
+}
+
+/**
+ * A creation time read from a `YYYYMMDD` date in the model id (Anthropic's
+ * dated ids such as `claude-sonnet-4-20250514`), else 0: the catalog does
+ * not record release dates.
+ */
+export function createdFromId(id: string): number {
+  const m = /(?:^|[^0-9])(20\d{2})(\d{2})(\d{2})(?![0-9])/.exec(id);
+  if (!m) return 0;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return 0;
+  const ms = Date.UTC(y, mo - 1, d);
+  const back = new Date(ms);
+  if (back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) return 0;
+  return Math.floor(ms / 1000);
+}
+
+export interface CatalogQuery {
+  /** Gateway provider id; narrows the list to that provider's models. */
+  provider?: string;
+  /** Anthropic shape: chat models only. */
+  anthropic: boolean;
+  /** Virtual-key `allowed_models`; null or undefined allows every model. */
+  allowed?: string[] | null;
+  now?: Date;
+}
+
+/**
+ * The catalog models a request may see, in catalog order, one entry per id
+ * (the first provider listing an id owns it when no provider is named).
+ */
+export function catalogModels(
+  q: CatalogQuery,
+  catalog: readonly CatalogModel[] = MODEL_CATALOG
+): NormalisedModel[] {
+  const today = (q.now ?? new Date()).toISOString().slice(0, 10);
+  const provider = q.provider ? catalogProviderId(q.provider) : undefined;
+  const seen = new Set<string>();
+  const out: NormalisedModel[] = [];
+  for (const m of catalog) {
+    if (provider && m.provider !== provider) continue;
+    if (m.deprecationDate && m.deprecationDate <= today) continue;
+    if (q.anthropic && m.mode !== 'chat') continue;
+    if (!modelAllowed(q.allowed, m.id)) continue;
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push({
+      id: m.id,
+      created: createdFromId(m.id),
+      ownedBy: m.provider,
+      displayName: m.id,
+    });
+  }
+  return out;
+}
+
+/** The calling virtual key's `allowed_models`, or null (no key, no list). */
+export function allowedModelsOf(c: Context): string[] | null {
+  return virtualKeyOfContext(c)?.virtualKey.allowed_models ?? null;
+}
+
+/** A 404 for an unknown or disallowed model, in the caller's error shape. */
+export function modelNotFound(id: string, anthropic: boolean): Response {
+  const body = anthropic
+    ? {
+        type: 'error',
+        error: { type: 'not_found_error', message: `model: ${id}` },
+      }
+    : {
+        error: {
+          message: `The model '${id}' does not exist or you do not have access to it.`,
+          type: 'invalid_request_error',
+          param: 'model',
+          code: 'model_not_found',
+        },
+      };
+  return new Response(JSON.stringify(body), {
+    status: 404,
+    headers: {
+      'content-type': 'application/json',
+      'x-ps-models-source': 'catalog',
+    },
+  });
+}
+
+function catalogJsonResponse(out: unknown): Response {
+  return new Response(JSON.stringify(out), {
+    status: 200,
+    headers: {
+      'content-type': 'application/json',
+      'x-ps-models-source': 'catalog',
+    },
+  });
+}
+
+function catalogQueryOf(c: Context): CatalogQuery {
+  return {
+    provider: namedProvider(c.req.raw.headers),
+    anthropic: wantsAnthropicShape(c.req.raw.headers),
+    allowed: allowedModelsOf(c),
+  };
+}
+
+/** `GET /v1/models` from the catalog. */
+export function catalogListResponse(c: Context): Response {
+  const q = catalogQueryOf(c);
+  const models = catalogModels(q);
+  return catalogJsonResponse(
+    q.anthropic
+      ? toAnthropicModelList(models, pageParamsOf(c))
+      : toOpenAIModelList(models)
+  );
+}
+
+/** `GET /v1/models/{id}` from the catalog. */
+export function catalogModelResponse(c: Context, id: string): Response {
+  const q = catalogQueryOf(c);
+  const model = catalogModels(q).find((m) => m.id === id);
+  if (!model) return modelNotFound(id, q.anthropic);
+  return catalogJsonResponse(
+    q.anthropic ? toAnthropicModel(model) : toOpenAIModel(model)
+  );
+}
+
+function pageParamsOf(c: Context): AnthropicPageParams {
+  return {
+    limit: c.req.query('limit'),
+    after_id: c.req.query('after_id'),
+    before_id: c.req.query('before_id'),
+  };
+}
+
+/**
+ * Mounted ahead of `requestValidator` on both models routes: answers from
+ * the catalog when `PS_MODELS_SOURCE` is not `provider` and the request
+ * names no provider or config (which `requestValidator` would refuse).
+ * Everything else goes on to validation and `unifiedModelsHandler` /
+ * `unifiedModelHandler`.
+ */
+export async function catalogModelsGate(
+  c: Context,
+  next: Next
+): Promise<Response | void> {
+  if (modelsSource(env(c) as Record<string, unknown>) === 'provider')
+    return next();
+  if (hasProviderRouting(c.req.raw.headers)) return next();
+  const id = c.req.param('id');
+  return id ? catalogModelResponse(c, id) : catalogListResponse(c);
+}
+
 /**
  * Rewrites a provider models response into the shape the caller expects.
  * Non-2xx responses and unrecognised bodies are returned unchanged.
@@ -206,7 +458,8 @@ export function wantsAnthropicShape(headers: Headers): boolean {
 export async function normaliseModelsResponse(
   res: Response,
   anthropic: boolean,
-  page: AnthropicPageParams
+  page: AnthropicPageParams,
+  allowed: string[] | null = null
 ): Promise<Response> {
   if (!res.ok) return res;
   let body: unknown;
@@ -217,16 +470,24 @@ export async function normaliseModelsResponse(
   }
 
   let out: unknown;
+  // A virtual key's allowed_models: drop the models it may not call. The
+  // upstream request was sent without the caller's cursor (see
+  // unifiedModelsHandler), so paging is always done here on the filtered
+  // list.
+  const keep = (models: NormalisedModel[]) =>
+    allowed === null
+      ? models
+      : models.filter((m) => modelAllowed(allowed, m.id));
   if (anthropic) {
     // Provider already paginated in Anthropic's shape (e.g. Anthropic itself).
-    if (isAnthropicModelList(body)) return res;
+    if (allowed === null && isAnthropicModelList(body)) return res;
     const models = extractModels(body);
     if (!models) return res;
-    out = toAnthropicModelList(models, page);
+    out = toAnthropicModelList(keep(models), page);
   } else {
     const models = extractModels(body);
     if (!models) return res;
-    out = toOpenAIModelList(models);
+    out = toOpenAIModelList(keep(models));
   }
 
   return jsonLike(res, out);
@@ -315,17 +576,60 @@ async function proxyModelsRequest(c: Context): Promise<Response> {
   }
 }
 
+/**
+ * Larger than any provider's model list. Sent upstream in place of the
+ * caller's `limit` when a virtual key's allowed_models filters the list, so
+ * the gateway pages over the whole filtered list (only when the caller sent
+ * `limit`, i.e. the provider already accepted that parameter).
+ */
+export const FILTERED_UPSTREAM_LIMIT = '1000';
+
+/**
+ * With a filter, the provider is asked for its whole list: `after_id` /
+ * `before_id` are removed (the cursor is applied locally after filtering)
+ * and `limit`, when sent, is raised to FILTERED_UPSTREAM_LIMIT.
+ */
+function requestFullUpstreamList(c: Context): void {
+  const url = new URL(c.req.url);
+  const params = url.searchParams;
+  if (
+    !params.has('after_id') &&
+    !params.has('before_id') &&
+    !params.has('limit')
+  )
+    return;
+  params.delete('after_id');
+  params.delete('before_id');
+  if (params.has('limit')) params.set('limit', FILTERED_UPSTREAM_LIMIT);
+  c.req.raw = new Request(url.toString(), c.req.raw);
+}
+
 export async function unifiedModelsHandler(c: Context): Promise<Response> {
+  if (modelsSource(env(c) as Record<string, unknown>) === 'catalog')
+    return catalogListResponse(c);
+  const page = pageParamsOf(c);
+  const allowed = allowedModelsOf(c);
+  if (allowed !== null) requestFullUpstreamList(c);
   const res = await proxyModelsRequest(c);
-  return normaliseModelsResponse(res, wantsAnthropicShape(c.req.raw.headers), {
-    limit: c.req.query('limit'),
-    after_id: c.req.query('after_id'),
-    before_id: c.req.query('before_id'),
-  });
+  return normaliseModelsResponse(
+    res,
+    wantsAnthropicShape(c.req.raw.headers),
+    page,
+    allowed
+  );
 }
 
 /** `GET /v1/models/{id}`: one model, in the caller's shape. */
 export async function unifiedModelHandler(c: Context): Promise<Response> {
+  const id = c.req.param('id') ?? '';
+  if (modelsSource(env(c) as Record<string, unknown>) === 'catalog')
+    return catalogModelResponse(c, id);
+  const anthropic = wantsAnthropicShape(c.req.raw.headers);
+  // A model the virtual key may not call does not exist for its holder;
+  // the provider is not asked.
+  const allowed = allowedModelsOf(c);
+  if (allowed !== null && !modelAllowed(allowed, id))
+    return modelNotFound(id, anthropic);
   const res = await proxyModelsRequest(c);
-  return normaliseModelResponse(res, wantsAnthropicShape(c.req.raw.headers));
+  return normaliseModelResponse(res, anthropic);
 }

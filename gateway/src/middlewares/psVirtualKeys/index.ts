@@ -33,11 +33,22 @@
  *    provider (./pool.ts order). On 429 the call is retried with the
  *    provider's next credential before anything else changes (no model
  *    change, no other provider); 401 and 403 also move on and mark the
- *    credential unhealthy. Streamed and multipart bodies are not replayed.
+ *    credential unhealthy. Only the provider's own answers count (not the
+ *    gateway's refusals, cache hits or hook results). When the last
+ *    credential tried gets 401/403, the caller gets a generic 502
+ *    `virtual_key_credentials_rejected`, never the provider's body (it can
+ *    quote the key). Marks are shared between replicas through Redis when
+ *    the gateway has one (./loader.ts, ./sharedHealth.ts). Streamed and
+ *    multipart bodies are not replayed.
  *    Telemetry's `api_key_fingerprint` is the serving credential's
  *    fingerprint (sha256(key)[:16], as the vault and SDK compute it), and
  *    `user_id` is the key's principal (`principal:<id>`) when the call has
  *    no OIDC subject.
+ *
+ * 6. Limits and a budget set on the key itself (`rate_limits`, `budget`)
+ *    are enforced by psRateLimit (rule `virtual-key`, scope `virtual_key`)
+ *    and psBudget (budget `virtual-key`, scope `virtual_key`), keyed on the
+ *    resolved key id, on top of the policy's rules and budgets.
  *
  * Provider keys exist only in memory: never in logs, telemetry, errors or
  * responses (the redaction in utils/redact.ts already covers Authorization
@@ -65,6 +76,26 @@ export const VIRTUAL_KEY_ID_HEADER = 'x-ps-virtual-key-id';
 export const OIDC_IDENTITY_KEY = 'psOidcIdentity';
 /** Statuses that move a call to the provider's next pool credential. */
 export const FAILOVER_STATUSES = new Set([401, 403, 429]);
+/** Statuses that mean the provider refused the credential itself. */
+const REJECTED_STATUSES = new Set([401, 403]);
+/**
+ * The status the provider answered for the attempt in progress
+ * (recordUpstreamStatus, called by tryPost after the upstream request);
+ * unset when the gateway answered itself (a policy refusal, a cache hit, a
+ * hook), which never moves to another credential or marks one.
+ */
+export const UPSTREAM_STATUS_KEY = 'psVirtualKeyUpstreamStatus';
+
+export function recordUpstreamStatus(
+  c: { set: (key: any, value: any) => void },
+  status: number | undefined
+): void {
+  try {
+    c.set(UPSTREAM_STATUS_KEY, status);
+  } catch {
+    /* no context: nothing to record */
+  }
+}
 
 export interface VirtualKeyContext {
   virtualKey: VirtualKeyInfo;
@@ -297,11 +328,15 @@ export function virtualKeyTargetDenied(
 }
 
 /**
- * Calls `run` with the target's pool credentials in order until one
- * answers something other than 401/403/429, or none is left (the last
- * answer is returned). `replayable` false (a streamed or multipart body)
- * makes a single attempt. Without a virtual key, `run` is called once
- * with undefined.
+ * Calls `run` with the target's pool credentials in order until the
+ * provider answers something other than 401/403/429, or none is left (the
+ * last answer is returned, except a 401/403: the provider's body can quote
+ * the key, masked or not, so the caller gets a generic 502
+ * `virtual_key_credentials_rejected` instead). An answer the gateway made
+ * itself (no upstream status recorded) is returned as it is. `replayable`
+ * false (a streamed or multipart body) makes a single attempt. Shared pool
+ * health is read first (PoolState.sync). Without a virtual key, `run` is
+ * called once with undefined.
  */
 export async function withPoolCredentials(
   c: Context,
@@ -312,10 +347,14 @@ export async function withPoolCredentials(
 ): Promise<Response> {
   const ctx = virtualKeyOfContext(c);
   if (!ctx) return run(undefined);
+  const p = (provider ?? '').toLowerCase();
+  await state.sync(
+    ctx.credentials.filter((x) => x.provider === p).map((x) => x.id)
+  );
   const order = state.order(
     ctx.virtualKey.id,
     ctx.virtualKey.strategy,
-    (provider ?? '').toLowerCase(),
+    p,
     ctx.credentials
   );
   const candidates = replayable ? order : order.slice(0, 1);
@@ -335,18 +374,44 @@ export async function withPoolCredentials(
     const cred = candidates[i];
     ctx.servedBy = cred;
     c.set(CREDENTIAL_FINGERPRINT_KEY as any, cred.key_fingerprint);
+    c.set(UPSTREAM_STATUS_KEY as any, undefined);
     response = await run(cred);
-    const status = response.status;
-    if (status === 429) state.markLimited(cred.id);
-    else if (status === 401 || status === 403) state.markUnhealthy(cred.id);
-    else if (response.ok) state.markHealthy(cred.id);
-    if (!FAILOVER_STATUSES.has(status) || i === candidates.length - 1)
-      return response;
-    // Moving on: drop this answer's body. Not awaited: the mapped body can
-    // be a transform whose cancel settles only when its source does.
+    const status = c.get(UPSTREAM_STATUS_KEY as any) as number | undefined;
+    if (status === undefined) return response;
+    if (status === 429) await state.markLimited(cred.id);
+    else if (REJECTED_STATUSES.has(status)) await state.markUnhealthy(cred.id);
+    else if (status >= 200 && status < 300) await state.markHealthy(cred.id);
+    if (!FAILOVER_STATUSES.has(status)) return response;
+    // Moving on, or replacing it: drop this answer's body. Not awaited: the
+    // mapped body can be a transform whose cancel settles only when its
+    // source does.
+    const last = i === candidates.length - 1;
+    if (last && !REJECTED_STATUSES.has(status)) return response;
     void response.body?.cancel().catch(() => undefined);
+    if (last) return credentialsRejected(c);
   }
   return response as Response;
+}
+
+/**
+ * Every credential tried was refused (401/403) by the provider. Its body is
+ * not passed on: it can quote the key (masked or not) or describe the
+ * account. The caller's virtual key is fine, so this is not a 401.
+ */
+function credentialsRejected(c: Context): Response {
+  console.warn(
+    `[PS virtual keys] the provider rejected every pool credential tried for virtual key ${
+      virtualKeyOfContext(c)?.virtualKey.id ?? '?'
+    }`
+  );
+  return c.json(
+    errorBody(
+      "The provider rejected this virtual key's pool credentials; ask the gateway operator to check them",
+      'server_error',
+      'virtual_key_credentials_rejected'
+    ),
+    502
+  );
 }
 
 /**

@@ -77,7 +77,8 @@ spec:
           {{- $tokenEnv := include "ps.metricsTokenEnv" (dict "ctx" $ "component" "gateway") }}
           {{- $redisSecret := and $g.budgets.enabled $g.budgets.redis.existingSecret }}
           {{- $rlRedisSecret := and $g.rateLimits.enabled $g.rateLimits.redis.existingSecret }}
-          {{- if or $tokenEnv $g.extraEnv $redisSecret $rlRedisSecret }}
+          {{- $vkRedisSecret := and $g.virtualKeys.enabled $g.virtualKeys.redis.existingSecret }}
+          {{- if or $tokenEnv $g.extraEnv $redisSecret $rlRedisSecret $vkRedisSecret }}
           env:
             {{- with $tokenEnv }}
             {{- . | nindent 12 }}
@@ -95,6 +96,13 @@ spec:
                 secretKeyRef:
                   name: {{ required "gateway.rateLimits.redis.existingSecret.name is required" $rlRedisSecret.name }}
                   key: {{ required "gateway.rateLimits.redis.existingSecret.key is required" $rlRedisSecret.key }}
+            {{- end }}
+            {{- if $vkRedisSecret }}
+            - name: PS_VIRTUAL_KEYS_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "gateway.virtualKeys.redis.existingSecret.name is required" $vkRedisSecret.name }}
+                  key: {{ required "gateway.virtualKeys.redis.existingSecret.key is required" $vkRedisSecret.key }}
             {{- end }}
             {{- with $g.extraEnv }}
             {{- toYaml . | nindent 12 }}

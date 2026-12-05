@@ -37,6 +37,16 @@ Events
                   cost tag (the showback groups), sent once after the month
                   ends by the same job. Subscribe with `spend.digest`; the
                   partner needs `usage:read` (the showback's scope).
+  cost.reconciliation_gap
+                  the monthly cost reconciliation
+                  (collector.cost_reconciliation) flagged a gap between the
+                  usage the SDK and gateway reported and the provider's own
+                  usage report for one month, provider and model. Sent once
+                  each time a row becomes flagged (re-running a month whose
+                  row stays flagged sends nothing). Subscribe with
+                  `cost.reconciliation_gap`; the partner needs `usage:read`.
+                  The payload is the reconciliation row (numbers only); its
+                  `id` acknowledges it through the Partner or admin API.
   audit.*         one per row of the tenant's hash-chained admin audit
                   trail (collector.audit_trail), typed `audit.<action>`,
                   e.g. `audit.provider_credential.rotate`. Subscribe with
@@ -149,10 +159,15 @@ SPEND_ALERTS_SCOPE = "spend-alerts:read"
 BUDGET_THRESHOLD_CROSSED = "budget.threshold_crossed"
 SPEND_DIGEST = "spend.digest"
 SPEND_DIGEST_SCOPE = "usage:read"
+# Cost reconciliation gaps (#348, collector.cost_reconciliation). Not a
+# default either; the partner needs the scope that lists the rows.
+COST_RECONCILIATION_GAP = "cost.reconciliation_gap"
+COST_RECONCILIATION_SCOPE = "usage:read"
 SUBSCRIBABLE_EVENT_TYPES: tuple[str, ...] = (
     *EVENT_TYPES,
     AUDIT_EVENTS,
     SPEND_ANOMALY,
+    COST_RECONCILIATION_GAP,
     BUDGET_THRESHOLD_CROSSED,
     SPEND_DIGEST,
 )
@@ -163,6 +178,7 @@ EventType = Literal[
     "asset.attested",
     "audit.*",
     "spend.anomaly",
+    "cost.reconciliation_gap",
     "budget.threshold_crossed",
     "spend.digest",
 ]
@@ -180,6 +196,7 @@ EVENT_SCOPES: dict[str, str] = {
     ASSET_RETIRED: "changes:read",
     ASSET_ATTESTED: "changes:read",
     SPEND_ANOMALY: SPEND_ALERTS_SCOPE,
+    COST_RECONCILIATION_GAP: COST_RECONCILIATION_SCOPE,
     BUDGET_THRESHOLD_CROSSED: SPEND_ALERTS_SCOPE,
     SPEND_DIGEST: SPEND_DIGEST_SCOPE,
 }
@@ -837,7 +854,8 @@ async def enqueue_tenant_event(
     created_at: datetime,
 ) -> int:
     """Queue one event that is not about an asset (``spend.anomaly``,
-    ``budget.threshold_crossed``, ``spend.digest``) to every eligible
+    ``cost.reconciliation_gap``, ``budget.threshold_crossed``,
+    ``spend.digest``) to every eligible
     subscription of the tenant that names it and whose partner holds the
     event's scope. Does not commit. Returns the number of deliveries queued.
     """
@@ -901,6 +919,29 @@ async def enqueue_spend_anomaly_event(
     """
     return await enqueue_tenant_event(
         db, tenant_id, SPEND_ANOMALY, alert_id, {"alert": alert}, created_at
+    )
+
+
+async def enqueue_cost_reconciliation_gap_event(
+    db: AsyncSession,
+    tenant_id: UUID,
+    event_id: UUID,
+    reconciliation: dict,
+    created_at: datetime,
+) -> int:
+    """Queue one `cost.reconciliation_gap` event
+    (collector.cost_reconciliation) to every eligible subscription of the
+    tenant that names it. Does not commit. ``event_id`` is stable for one
+    flagging of one row (cost_reconciliation.gap_event_id), so retries and
+    re-runs de-duplicate; ``data.reconciliation.id`` is the row to
+    acknowledge."""
+    return await enqueue_tenant_event(
+        db,
+        tenant_id,
+        COST_RECONCILIATION_GAP,
+        event_id,
+        {"reconciliation": reconciliation},
+        created_at,
     )
 
 
