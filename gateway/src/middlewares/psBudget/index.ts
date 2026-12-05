@@ -40,6 +40,13 @@
  * enforcement against the caller: with a verified OIDC identity the owner
  * is the identity's subject hash and X-PS-Owner is ignored, and `user` is
  * that subject hash (a `user` budget never matches without OIDC).
+ *
+ * PS fork (#343): a call made with a Prompt Shields virtual key also meets
+ * the budget set on that key (scope `virtual_key`, budget id `virtual-key`,
+ * counted on the resolved key id, which the caller cannot change), whether
+ * or not any other budget is configured. Its counter lives in the same store
+ * (Redis shared by every replica when PS_BUDGET_REDIS_URL or
+ * REDIS_CONNECTION_STRING is set).
  */
 import { Context, Next } from 'hono';
 import { env } from 'hono/adapter';
@@ -95,7 +102,12 @@ import {
   budgetStoreErrorsTotal,
 } from './metrics';
 import { notifyThresholds, thresholdCrossings } from './notify';
-import { BudgetRuntime, getBudgetRuntime } from './runtime';
+import {
+  BudgetRuntime,
+  getBudgetRuntime,
+  virtualKeyBudgetRuntime,
+} from './runtime';
+import { virtualKeyOfContext } from '../psVirtualKeys';
 
 export type BudgetState = 'ok' | 'warn' | 'unknown' | 'exceeded';
 
@@ -473,7 +485,8 @@ function actualUsage(
 
 function recordSpend(s: Status, estimate: Record<BudgetUnit, number>) {
   if (s.spent === null) return;
-  if (s.budget.subject === '*') return;
+  // One gauge per budget id: not for per-subject counters.
+  if (s.budget.subject === '*' || s.budget.scope === 'virtual_key') return;
   const gauge = s.budget.unit === 'tokens' ? budgetSpendTokens : budgetSpendUsd;
   gauge.set(
     { budget: s.budget.id, window: s.budget.window },
@@ -554,10 +567,15 @@ export function psBudget(options: PsBudgetOptions = {}) {
       defaultPolicy;
     const path = c.req.path;
     if (isMcpProxyPath(path) || !BILLED_PATHS.has(path)) return next();
-    const rt: BudgetRuntime | null = getBudgetRuntime(
-      env<Record<string, string | undefined>>(c)
-    );
-    if (!rt) return next();
+    const vars = env<Record<string, string | undefined>>(c);
+    const policyRuntime: BudgetRuntime | null = getBudgetRuntime(vars);
+    const keyCtx = virtualKeyOfContext(c);
+    const keyBudget = keyCtx?.virtualKey.budget ?? null;
+    if (!policyRuntime && !keyBudget) return next();
+    const rt: BudgetRuntime = policyRuntime ?? virtualKeyBudgetRuntime(vars);
+    const config: BudgetConfig = keyBudget
+      ? { ...rt.config, budgets: [...rt.config.budgets, keyBudget] }
+      : rt.config;
 
     const nowMs = now();
     const headers = Object.fromEntries(c.req.raw.headers) as Record<
@@ -583,12 +601,15 @@ export function psBudget(options: PsBudgetOptions = {}) {
       route?.requestedModel ??
       (typeof body?.model === 'string' ? body.model : undefined);
     const matched = matchBudgets(
-      rt.config,
-      attributesOf(headers, verifiedOwner, requested),
+      config,
+      {
+        ...attributesOf(headers, verifiedOwner, requested),
+        virtual_key: keyCtx?.virtualKey.id,
+      },
       nowMs
     );
     if (!matched.length) return next();
-    const { onStoreError } = rt.config;
+    const { onStoreError } = config;
     const storeError = (op: string, err: unknown) => {
       budgetStoreErrorsTotal.inc({ store: rt.store.kind, op });
       console.warn(`[PS Budget] store ${op} failed:`, (err as Error)?.message);
@@ -786,7 +807,7 @@ export function psBudget(options: PsBudgetOptions = {}) {
             );
             return thresholdCrossings(
               matched.filter((x) => x.key === key),
-              rt.config.namespace,
+              config.namespace,
               after - Math.max(value, 0),
               after,
               now()

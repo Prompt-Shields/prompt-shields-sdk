@@ -276,6 +276,99 @@ async def test_update_revoke_delete_and_validation(env):
     assert (await c.get(one, headers=H(tok))).status_code == 404
 
 
+async def test_rate_limits_and_budget_on_the_key(env):
+    """Limits and a budget set on the key: validated, returned, patched,
+    audited, and handed to the gateway with the resolution."""
+    c, tok, f = env["c"], env["tok"], env["f"]
+    out = await _issue(
+        env,
+        rate_limits={"rpm": 600, "concurrency": 4},
+        budget={"window": "month", "limit_usd": 250, "mode": "block", "warn_at": 0.9},
+    )
+    assert out["rate_limits"] == {"rpm": 600, "concurrency": 4}
+    assert out["budget"] == {"window": "month", "limit_usd": 250.0, "mode": "block", "warn_at": 0.9}
+    resolved = await _resolve(c, env["resolver"], out["key"])
+    assert resolved["virtual_key"]["rate_limits"] == out["rate_limits"]
+    assert resolved["virtual_key"]["budget"] == out["budget"]
+
+    one = f"{BASE}/{out['id']}"
+    resp = await c.patch(
+        one,
+        headers=H(tok),
+        json={"rate_limits": {"tpm": 100000}, "budget": {"window": "day", "limit_tokens": 5000, "mode": "warn"}},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["rate_limits"] == {"tpm": 100000}
+    assert resp.json()["budget"] == {"window": "day", "limit_tokens": 5000, "mode": "warn"}
+    resp = await c.patch(one, headers=H(tok), json={"rate_limits": None, "budget": None})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["rate_limits"] is None and resp.json()["budget"] is None
+    vk.credential_cache().clear()
+    resolved = await _resolve(c, env["resolver"], out["key"])
+    assert resolved["virtual_key"]["rate_limits"] is None
+    assert resolved["virtual_key"]["budget"] is None
+
+    async with f() as s:
+        updates = [
+            r.details
+            for r in (
+                await s.execute(
+                    select(AuditEvent)
+                    .where(AuditEvent.action == "virtual_key.update")
+                    .order_by(AuditEvent.seq)
+                )
+            ).scalars()
+        ]
+    assert updates[0]["rate_limits"] == {"tpm": 100000}
+    assert updates[0]["budget"]["limit_tokens"] == 5000
+    assert updates[1]["rate_limits"] is None and updates[1]["budget"] is None
+
+    # Refused: semantic checks answer 400, type errors 422.
+    for patch in (
+        {"rate_limits": {}},
+        {"budget": {"window": "year", "limit_usd": 1, "mode": "block"}},
+        {"budget": {"window": "day", "mode": "block"}},
+        {"budget": {"window": "day", "limit_usd": 1, "limit_tokens": 1, "mode": "block"}},
+        {"budget": {"window": "day", "limit_tokens": 10, "mode": "downgrade"}},
+        {"budget": {"window": "day", "limit_usd": 1, "mode": "spend"}},
+    ):
+        resp = await c.patch(one, headers=H(tok), json=patch)
+        assert resp.status_code == 400, (patch, resp.text)
+    for patch in (
+        {"rate_limits": {"rpm": 0}},
+        {"rate_limits": {"rpm": 1.5}},
+        {"rate_limits": {"rpm": "10"}},
+        {"rate_limits": {"rps": 10}},
+        {"budget": {"window": "day", "limit_usd": -1, "mode": "block"}},
+        {"budget": {"window": "day", "limit_usd": 1, "mode": "warn", "warn_at": 0}},
+        {"budget": {"window": "day", "limit_usd": 1, "mode": "warn", "subject": "x"}},
+    ):
+        resp = await c.patch(one, headers=H(tok), json=patch)
+        assert resp.status_code == 422, (patch, resp.text)
+    await _issue(env, name="bad-limits", rate_limits={}, status=400)
+
+
+def test_limit_validators():
+    assert vk.validate_rate_limits(None) is None
+    assert vk.validate_rate_limits({"rpm": 5, "tpm": None}) == {"rpm": 5}
+    for bad in ({}, {"rpm": True}, {"rpm": 0}, {"rpm": 2**53}, {"x": 1}):
+        with pytest.raises(ValueError):
+            vk.validate_rate_limits(bad)
+    assert vk.validate_budget(None) is None
+    assert vk.validate_budget({"window": "week", "limit_tokens": 0, "mode": "block"}) == {
+        "window": "week",
+        "limit_tokens": 0,
+        "mode": "block",
+    }
+    for bad in (
+        {"window": "week", "limit_usd": float("nan"), "mode": "block"},
+        {"window": "week", "limit_usd": True, "mode": "block"},
+        {"window": "week", "limit_usd": 1, "mode": "block", "warn_at": 1.5},
+    ):
+        with pytest.raises(ValueError):
+            vk.validate_budget(bad)
+
+
 async def test_scopes_admin_tokens_only_and_resolve_never_implicit(env):
     c, tid = env["c"], env["tid"]
     assert "admin:virtual-keys" in ADMIN_SCOPES
@@ -361,6 +454,8 @@ async def test_resolve_returns_binding_and_decrypted_pool(env):
         "allowed_models": ["gpt-*"],
         "strategy": "round_robin",
         "expires_at": None,
+        "rate_limits": None,
+        "budget": None,
     }
     assert [(x["provider"], x["api_key"]) for x in res["credentials"]] == [
         ("openai", OPENAI_1),
@@ -540,6 +635,16 @@ def _load_migration_059():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_migration_061_adds_the_limit_columns():
+    pytest.importorskip("alembic")
+    path = Path(__file__).resolve().parents[2] / "db" / "alembic" / "versions" / "061_virtual_key_limits.py"
+    spec = importlib.util.spec_from_file_location("m061", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.down_revision == "059" and module.TABLE == VirtualKey.__tablename__
+    assert {"rate_limits", "budget"} <= set(VirtualKey.__table__.columns.keys())
 
 
 def test_migration_059_covers_every_scope():

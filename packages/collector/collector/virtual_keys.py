@@ -14,7 +14,14 @@ gateway without holding a provider key. It is
   - backed by a pool of inference credentials from the vault (#342), several
     per provider, used ``round_robin`` or ``least_recently_limited`` by the
     gateway, which fails over to the next credential of the same provider
-    on 429 (and marks a credential that gets 401/403 unhealthy).
+    on 429 (and marks a credential that gets 401/403 unhealthy);
+  - optionally limited by its own ``rate_limits`` (rpm, tpm, tpd,
+    concurrency) and ``budget`` (USD or tokens per UTC day, ISO week or
+    month; warn, downgrade or block), which the gateway enforces with its
+    rate-limit and budget machinery (scope ``virtual_key``, keyed on the key
+    id, so a caller cannot move out of them) on top of the central policy's
+    rules and budgets. Changing them takes effect within the gateways' 30 s
+    cache; spend already counted in the current period is kept.
 
 Storage: ``key_hash`` is SHA-256 of the key (256 random bits after the
 prefix, so a fast hash is safe and resolution needs no bcrypt) and
@@ -37,6 +44,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import math
 import re
 import secrets
 import threading
@@ -75,6 +83,12 @@ MODEL_PATTERN_RE = re.compile(r"[A-Za-z0-9._:/@*?\[\]-]{1,200}")
 MAX_VIRTUAL_KEYS_PER_TENANT = 1000
 MAX_POOL_SIZE = 20
 MAX_ALLOWED_MODELS = 100
+RATE_LIMIT_KINDS = ("rpm", "tpm", "tpd", "concurrency")
+# The gateway reads limits as safe integers (Number.isSafeInteger).
+MAX_LIMIT = 2**53 - 1
+BUDGET_WINDOWS = ("day", "week", "month")
+BUDGET_MODES = ("warn", "downgrade", "block")
+MAX_BUDGET_USD = 1e12
 # Gateways cache a resolution (active or not) this long.
 GATEWAY_CACHE_TTL_SECONDS = 30
 
@@ -137,6 +151,78 @@ def validate_allowed_models(value: list[str] | None) -> list[str] | None:
     return out
 
 
+def validate_rate_limits(value: dict | None) -> dict | None:
+    """None: no limits of its own. Else a positive integer for at least
+    one of rpm, tpm, tpd, concurrency (unset or null entries dropped)."""
+    if value is None:
+        return None
+    unknown = sorted(set(value) - set(RATE_LIMIT_KINDS))
+    if unknown:
+        raise ValueError(f"rate_limits: unknown keys {unknown}")
+    out: dict = {}
+    for kind in RATE_LIMIT_KINDS:
+        v = value.get(kind)
+        if v is None:
+            continue
+        if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= MAX_LIMIT:
+            raise ValueError(f"rate_limits.{kind} must be a positive integer")
+        out[kind] = v
+    if not out:
+        raise ValueError(
+            "rate_limits needs at least one of rpm, tpm, tpd, concurrency "
+            "(use null for no limits)"
+        )
+    return out
+
+
+def validate_budget(value: dict | None) -> dict | None:
+    """None: no budget of its own. Else a budget.v1 entry without id, scope
+    and subject (schemas/budget/): window, exactly one of limit_usd and
+    limit_tokens, mode, and warn_at in (0, 1] (default 0.8). A token budget
+    cannot downgrade."""
+    if value is None:
+        return None
+    unknown = sorted(set(value) - {"window", "limit_usd", "limit_tokens", "mode", "warn_at"})
+    if unknown:
+        raise ValueError(f"budget: unknown keys {unknown}")
+    window = value.get("window")
+    if window not in BUDGET_WINDOWS:
+        raise ValueError(f"budget.window must be one of {', '.join(BUDGET_WINDOWS)}")
+    mode = value.get("mode")
+    if mode not in BUDGET_MODES:
+        raise ValueError(f"budget.mode must be one of {', '.join(BUDGET_MODES)}")
+    usd, tokens = value.get("limit_usd"), value.get("limit_tokens")
+    if (usd is None) == (tokens is None):
+        raise ValueError("budget needs exactly one of limit_usd, limit_tokens")
+    out: dict = {"window": window, "mode": mode}
+    if usd is not None:
+        if (
+            isinstance(usd, bool)
+            or not isinstance(usd, int | float)
+            or not math.isfinite(usd)
+            or not 0 <= usd <= MAX_BUDGET_USD
+        ):
+            raise ValueError("budget.limit_usd must be a number from 0 to 1e12")
+        out["limit_usd"] = usd
+    else:
+        if isinstance(tokens, bool) or not isinstance(tokens, int) or not 0 <= tokens <= MAX_LIMIT:
+            raise ValueError("budget.limit_tokens must be a non-negative integer")
+        if mode == "downgrade":
+            raise ValueError('a token budget\'s mode must be "warn" or "block"')
+        out["limit_tokens"] = tokens
+    warn_at = value.get("warn_at")
+    if warn_at is not None:
+        if (
+            isinstance(warn_at, bool)
+            or not isinstance(warn_at, int | float)
+            or not math.isfinite(warn_at)
+            or not 0 < warn_at <= 1
+        ):
+            raise ValueError("budget.warn_at must be in (0, 1]")
+        out["warn_at"] = warn_at
+    return out
+
+
 def validate_expires_at(value: datetime | None, now: datetime | None = None) -> datetime | None:
     if value is None:
         return None
@@ -175,6 +261,10 @@ def _sid(value: UUID | None) -> str | None:
     return str(value) if value else None
 
 
+def _json_or_none(value: dict | None) -> dict | None:
+    return dict(value) if value else None
+
+
 def serialize(
     row: VirtualKey, pool: list[InferenceCredential], now: datetime | None = None
 ) -> dict:
@@ -189,6 +279,8 @@ def serialize(
         "principal_id": _sid(row.principal_id),
         "allowed_models": list(row.allowed_models) if row.allowed_models is not None else None,
         "strategy": row.strategy,
+        "rate_limits": _json_or_none(row.rate_limits),
+        "budget": _json_or_none(row.budget),
         "credentials": [
             {
                 "id": str(c.id),
@@ -399,6 +491,8 @@ async def create(
     strategy: str,
     expires_at: datetime | None,
     created_by: str | None,
+    rate_limits: dict | None = None,
+    budget: dict | None = None,
 ) -> tuple[VirtualKey, str]:
     """Add a key and its pool (inputs already validated). Returns the row
     and the plaintext key. Does not commit."""
@@ -413,6 +507,8 @@ async def create(
         principal_id=binding.principal_id,
         allowed_models=allowed_models,
         strategy=strategy,
+        rate_limits=rate_limits,
+        budget=budget,
         created_by=created_by,
         expires_at=expires_at,
         created_at=_utcnow(),
@@ -591,6 +687,10 @@ async def resolve(
             ),
             "strategy": row.strategy,
             "expires_at": _iso(row.expires_at),
+            # Enforced by the gateway on this key's id (psRateLimit rule
+            # `virtual-key`, psBudget budget `virtual-key`).
+            "rate_limits": _json_or_none(row.rate_limits),
+            "budget": _json_or_none(row.budget),
         },
         "credentials": credentials,
         "unavailable_credentials": unavailable,

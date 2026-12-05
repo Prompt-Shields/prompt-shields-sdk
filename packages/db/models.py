@@ -943,6 +943,10 @@ class VirtualKey(Base):
     disabled principal does not resolve. ``created_by`` takes the values of
     ``AdminToken.created_by`` so disabling a principal revokes the keys its
     tokens created (collector/idp_sync.py).
+
+    ``rate_limits`` (``{rpm?, tpm?, tpd?, concurrency?}``) and ``budget`` (a
+    budget.v1 entry without id/scope/subject) are the key's own limits,
+    enforced by the gateway on the key id (migration 061); NULL = none.
     """
 
     __tablename__ = "virtual_keys"
@@ -960,6 +964,8 @@ class VirtualKey(Base):
     allowed_models = Column(ARRAY(Text))
     # round_robin | least_recently_limited (collector/virtual_keys.py)
     strategy = Column(Text, nullable=False, default="round_robin", server_default="round_robin")
+    rate_limits = Column(JSONB)
+    budget = Column(JSONB)
     created_by = Column(Text)
     expires_at = Column(TIMESTAMP(timezone=True))
     revoked_at = Column(TIMESTAMP(timezone=True))
