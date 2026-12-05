@@ -83,7 +83,9 @@ secrets:
     # named in the MCP config (auth.token_env / auth.value_env). Callers send
     # their own provider keys per request, except with gateway.oidc: then
     # PS_OIDC_PROVIDER_KEYS (JSON object, provider -> API key) and
-    # PS_OIDC_SUBJECT_SALT go here.
+    # PS_OIDC_SUBJECT_SALT go here. PS_USER_HASH_SALT (secret key for the
+    # user hash on GenAI spans, X-PS-User-Id) also goes here; unset, spans
+    # carry an unsalted SHA-256 and the gateway warns once.
     existingSecret: ""
     values: {}
 
