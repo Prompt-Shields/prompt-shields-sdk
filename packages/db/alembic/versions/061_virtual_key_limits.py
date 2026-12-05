@@ -9,10 +9,10 @@ the key id. The table keeps its RLS policy from 059. Downgrade drops both
 columns.
 
 Revision ID: 061
-Revises: 059
+Revises: 063
 Create Date: 2026-12-05
 
-Chained from main's head (059); re-chain at merge if another migration
+Chained from 063 (cost reconciliation, #418); ids are not in order. Was
 lands first.
 """
 
@@ -23,7 +23,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "061"
-down_revision: str | None = "059"
+down_revision: str | None = "063"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
