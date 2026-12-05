@@ -4,7 +4,11 @@
  * calling service, requested model or the whole deployment, by UTC day, ISO
  * week or month, from PS_BUDGETS or PS_BUDGETS_FILE, or the central policy's
  * `budgets` section. Spend lives in the shared counters (./keys.ts), in Redis
- * for every replica and the SDK.
+ * for every replica and the SDK. The central `budgets` sections of the team
+ * and project a call names in X-PS-Team / X-PS-Project (#340; set from the
+ * key's binding on a virtual-key call) apply on top, with counters of their
+ * own (./runtime.ts budgetLayers): a header can add budgets, never remove
+ * the tenant's.
  *
  * Per billed call, mounted after psRouter (it sees the routed model and its
  * estimate) and before psTelemetry (served calls carry budget_state; a
@@ -95,7 +99,7 @@ import {
   budgetStoreErrorsTotal,
 } from './metrics';
 import { notifyThresholds, thresholdCrossings } from './notify';
-import { BudgetRuntime, getBudgetRuntime } from './runtime';
+import { BudgetRuntime, budgetLayers, getBudgetRuntime } from './runtime';
 
 export type BudgetState = 'ok' | 'warn' | 'unknown' | 'exceeded';
 
@@ -145,6 +149,8 @@ export type BudgetAttributes = Partial<
 
 export interface Matched {
   budget: Budget;
+  /** The counter namespace (a team or project layer has its own). */
+  namespace: string;
   subject: string;
   period: string;
   key: string;
@@ -195,6 +201,7 @@ export function matchBudgets(
     const period = periodOf(budget.window, nowMs);
     out.push({
       budget,
+      namespace: config.namespace,
       subject,
       period,
       key: counterKey(
@@ -554,16 +561,24 @@ export function psBudget(options: PsBudgetOptions = {}) {
       defaultPolicy;
     const path = c.req.path;
     if (isMcpProxyPath(path) || !BILLED_PATHS.has(path)) return next();
-    const rt: BudgetRuntime | null = getBudgetRuntime(
-      env<Record<string, string | undefined>>(c)
-    );
-    if (!rt) return next();
-
-    const nowMs = now();
+    const vars = env<Record<string, string | undefined>>(c);
+    const base: BudgetRuntime | null = getBudgetRuntime(vars);
     const headers = Object.fromEntries(c.req.raw.headers) as Record<
       string,
       string
     >;
+    // The central budgets of the team and project the call names (#340),
+    // on top of the tenant's or the local document's.
+    const named = (h: string) => headers[h]?.trim() || undefined;
+    const runtimes: BudgetRuntime[] = [
+      ...(base ? [base] : []),
+      ...budgetLayers(vars, named('x-ps-team'), named('x-ps-project')),
+    ];
+    if (!runtimes.length) return next();
+    // Every layer shares the base store (./runtime.ts).
+    const rt = runtimes[0];
+
+    const nowMs = now();
     let verifiedOwner: string | undefined;
     try {
       verifiedOwner = oidcIdentityOf(c)?.subjectHash;
@@ -582,13 +597,19 @@ export function psBudget(options: PsBudgetOptions = {}) {
     const requested =
       route?.requestedModel ??
       (typeof body?.model === 'string' ? body.model : undefined);
-    const matched = matchBudgets(
-      rt.config,
-      attributesOf(headers, verifiedOwner, requested),
-      nowMs
+    const attributes = attributesOf(headers, verifiedOwner, requested);
+    const matched = runtimes.flatMap((r) =>
+      matchBudgets(r.config, attributes, nowMs)
     );
     if (!matched.length) return next();
-    const { onStoreError } = rt.config;
+    // Closed when any layer with a budget on this call says closed.
+    const onStoreError: 'open' | 'closed' = runtimes.some(
+      (r) =>
+        r.config.onStoreError === 'closed' &&
+        matched.some((m) => m.namespace === r.config.namespace)
+    )
+      ? 'closed'
+      : 'open';
     const storeError = (op: string, err: unknown) => {
       budgetStoreErrorsTotal.inc({ store: rt.store.kind, op });
       console.warn(`[PS Budget] store ${op} failed:`, (err as Error)?.message);
@@ -786,7 +807,7 @@ export function psBudget(options: PsBudgetOptions = {}) {
             );
             return thresholdCrossings(
               matched.filter((x) => x.key === key),
-              rt.config.namespace,
+              m.namespace,
               after - Math.max(value, 0),
               after,
               now()
