@@ -20,10 +20,12 @@ project in `X-PS-Team` / `X-PS-Project` (by id or exact name), always on top
 of the tenant's. A virtual-key call (see
 [Gateway Virtual Keys](/guides/gateway-virtual-keys)) gets these headers from
 the key's binding, so its team cannot be chosen by the caller. A team's or
-project's `route` and `access` sections are not applied per call: each
-replaces the tenant's whole, so a caller-declared header could pick a laxer
-one. Per-group access rules work through the tenant `access` section's
-identity-provider groups.
+project's `route` section (model groups, sensitivity and data-policy
+stages) applies only to virtual-key calls bound to that team or project
+(the project's, else the team's, else the tenant's): it replaces the
+tenant's whole, so a caller-declared header must not pick it. A team's or
+project's `access` section is not applied per call. Per-group access rules
+work through the tenant `access` section's identity-provider groups.
 </Note>
 
 ## The policy document
@@ -212,6 +214,13 @@ What the gateway does with it:
   and the same ETag is not downloaded again.
 - **No policy at all** (nothing created, or nothing active): the bundle is
   empty and the gateway behaves exactly as it does today.
+- **Payload logging** (#352): while the tenant's [payload logging](/guides/payload-logging)
+  is not `off`, the bundle also carries a top-level `payload_logging` object
+  (mode, sample rate, `on_error_only`, routes and the sampling key). It is a
+  tenant setting, not a policy section, so it is changed with
+  `PUT /api/v1/admin/payload-logging`, not with a policy version; a change
+  still changes the bundle's ETag. The gateway posts payloads and sets
+  `x-ps-logging: full` from it.
 - Telemetry events carry `policy_version`: the effective version of the
   project, else the team, the call names in `X-PS-Project` / `X-PS-Team` when
   the bundle has an entry for it (`default@3+team-eu@2`), else the tenant's
@@ -249,10 +258,11 @@ enforcement rather than attribution.
 
 ## Not done yet
 
-- A team's or project's `route` and `access` sections are validated but not
-  applied per call: each replaces the tenant's section whole, so a
-  caller-declared `X-PS-Team` could select a laxer one. Applying them only to
-  virtual-key calls, whose team is bound, is possible later.
+- A team's or project's `access` section is validated but not applied per
+  call: it replaces the tenant's section whole, so a caller-declared
+  `X-PS-Team` could select a laxer one. A team's or project's `route` applies
+  to virtual-key calls bound to it only; calls that name a team in a header
+  (or through an SSO group) get the tenant's.
 - `pseudonymisation` and `prices` stay tenant-only (422 in a team or project
   policy). Pseudonymisation is reversible: the gateway must restore the same
   placeholders it wrote, and a team section would replace the tenant's whole

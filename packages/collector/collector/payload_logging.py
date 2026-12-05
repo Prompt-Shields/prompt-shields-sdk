@@ -38,6 +38,11 @@ Ingest (tenant ingest key, scope ``ingest:write``; one call per request)::
                           "error": false, "user_id": "...",
                           "request": <JSON>, "response": <JSON>}
 
+``request_bytes`` / ``response_bytes`` (optional, non-negative integers)
+give a side's size when its content is left out (null), as the gateway does
+in ``metadata`` mode so that no content leaves it; the stored size is
+otherwise measured from the content.
+
 The tenant's setting is read on every request (no cache), so turning
 logging off stops writes at once. The answer (202) says whether the payload
 was stored and, if not, why. A call id already stored is not stored again.
@@ -239,6 +244,11 @@ class PayloadIn:
     user_id: str | None
     request: Any
     response: Any
+    request_bytes: int | None = None
+    response_bytes: int | None = None
+
+
+MAX_DECLARED_BYTES = 2**53 - 1
 
 
 def parse_payload(body: Any) -> PayloadIn:
@@ -247,7 +257,18 @@ def parse_payload(body: Any) -> PayloadIn:
     if not isinstance(body, dict):
         raise _problem(400, "Bad Request", "Expected a JSON object")
     unknown = sorted(
-        set(body) - {"call_id", "route", "status_code", "error", "user_id", "request", "response"}
+        set(body)
+        - {
+            "call_id",
+            "route",
+            "status_code",
+            "error",
+            "user_id",
+            "request",
+            "response",
+            "request_bytes",
+            "response_bytes",
+        }
     )
     if unknown:
         raise _problem(400, "Bad Request", f"Unknown fields: {unknown[:10]}")
@@ -276,6 +297,16 @@ def parse_payload(body: Any) -> PayloadIn:
         raise _problem(
             400, "Bad Request", f"user_id must be a string of 1-{MAX_USER_ID_LENGTH} characters"
         )
+    declared: dict[str, int | None] = {}
+    for name in ("request_bytes", "response_bytes"):
+        value = body.get(name)
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 0 <= value <= MAX_DECLARED_BYTES
+        ):
+            raise _problem(400, "Bad Request", f"{name} must be a non-negative integer")
+        declared[name] = value
     return PayloadIn(
         call_id=call_id,
         route=route,
@@ -284,12 +315,14 @@ def parse_payload(body: Any) -> PayloadIn:
         user_id=user_id,
         request=body.get("request"),
         response=body.get("response"),
+        request_bytes=declared["request_bytes"],
+        response_bytes=declared["response_bytes"],
     )
 
 
-def _size(value: Any) -> int:
+def _size(value: Any, declared: int | None = None) -> int:
     if value is None:
-        return 0
+        return declared or 0
     return len(json.dumps(value, separators=(",", ":")).encode())
 
 
@@ -334,8 +367,8 @@ async def store_payload(
         "route": payload.route,
         "status_code": payload.status_code,
         "is_error": payload.error,
-        "request_bytes": _size(payload.request),
-        "response_bytes": _size(payload.response),
+        "request_bytes": _size(payload.request, payload.request_bytes),
+        "response_bytes": _size(payload.response, payload.response_bytes),
         "redactions": {},
         "storage": STORAGE_DATABASE,
         "key_id": None,

@@ -38,6 +38,9 @@ def test_valid_section_is_accepted():
             {"id": "no-keys", "check": "secrets", "action": "deny"},
             {"id": "inj", "check": "injection", "stages": ["input"], "action": "log"},
             {"id": "health", "check": "pii", "categories": ["health_data"], "action": "deny"},
+            {"id": "pseudo-phone", "check": "pii", "categories": ["phone"],
+             "action": "pseudonymise"},
+            {"id": "pseudo-in", "check": "pii", "stages": ["input"], "action": "pseudonymise"},
         ],
     }
     assert validate_document(doc(section)) == doc(section)
@@ -76,6 +79,18 @@ def test_guardrails_is_no_longer_reserved():
         (
             {"version": 1, "rules": [rule(action="redact", categories=["email", "health_data"])]},
             "cannot be redacted",
+        ),
+        (
+            {"version": 1, "rules": [rule(action="pseudonymise", stages=["output"])]},
+            "pseudonymise applies to input only",
+        ),
+        (
+            {"version": 1, "rules": [rule(action="pseudonymise", categories=["financial_data"])]},
+            "cannot be pseudonymised",
+        ),
+        (
+            {"version": 1, "rules": [rule(check="secrets", action="pseudonymise")]},
+            "action must be one of ['deny', 'redact', 'log'] for secrets",
         ),
         ({"version": 1, "rules": [rule(models=["bad\nmodel"])]}, "models must be"),
         ({"version": 1, "rules": [rule(x=1)]}, "unknown keys ['x']"),

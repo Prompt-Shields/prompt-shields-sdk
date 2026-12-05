@@ -52,23 +52,28 @@ declare module 'hono' {
 
 /**
  * `policy` is a RoutePolicy, or a function returning the active one per
- * request (PS_ROUTE_POLICY_FILE, #336, which can be reloaded). A function
- * that returns undefined means the policy is not loaded: model calls are
- * refused with a 503 rather than routed without it.
+ * request (PS_ROUTE_POLICY_FILE, #336, which can be reloaded; a virtual
+ * key's team or project policy, #349). A function that returns undefined
+ * means the policy is not loaded: model calls are refused with a 503
+ * rather than routed without it.
  */
 export function psRouter(
-  policy?: RoutePolicy | (() => RoutePolicy | undefined),
+  policy?: RoutePolicy | ((c: Context) => RoutePolicy | undefined),
   strategy?: RouterStrategy
 ) {
   const provide =
     typeof policy === 'function' ? policy : () => policy ?? defaultPolicy;
-  let built: RoutePolicy | undefined;
-  let mw: ReturnType<typeof psRouterMiddleware> | undefined;
+  // One middleware per policy object: calls of different teams may run
+  // under different policies, and a reload makes a new object.
+  const built = new WeakMap<
+    RoutePolicy,
+    ReturnType<typeof psRouterMiddleware>
+  >();
 
   return async (c: Context, next: Next) => {
     // MCP proxy traffic is not a model call (#63).
     if (isMcpProxyPath(c.req.path)) return next();
-    const active = provide();
+    const active = provide(c);
     if (!active) {
       return c.json(
         {
@@ -80,11 +85,11 @@ export function psRouter(
         503
       );
     }
-    if (!mw || built !== active) {
-      mw = psRouterMiddleware(active, strategy as RouterStrategy);
-      built = active;
+    let router = built.get(active);
+    if (!router) {
+      router = psRouterMiddleware(active, strategy as RouterStrategy);
+      built.set(active, router);
     }
-    const router = mw;
     // The semantic cache keys entries by the active policy's version (#33),
     // and ps-telemetry looks up served_jurisdiction in it (#20).
     c.set(PS_ROUTE_POLICY_KEY as any, active);

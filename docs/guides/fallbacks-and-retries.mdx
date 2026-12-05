@@ -219,9 +219,31 @@ attempt spans under it. The attempt spans carry no `gen_ai.*` attribute on
 purpose: a backend that bills GenAI spans, the Prompt Shields collector
 included, still counts one call. The collector's trace store keeps the
 attempt spans with their provider, model, status and error, so
-`GET /partner/v1/traces/{trace_id}` shows them. The GenAI span's own
-`gen_ai.provider.name` is the request's provider (the first target's, for a
-config). The provider that answered is the one on the last attempt.
+`GET /partner/v1/traces/{trace_id}` shows them.
+
+The GenAI span's own `gen_ai.provider.name` is the request's provider (the
+first target's, for a config), the same vendor the gateway's usage event is
+priced under, so it is left as is. The provider and model that answered are
+on the GenAI span as **`ps.served.provider`** and **`ps.served.model`**
+whenever the gateway knows which attempt answered (its last attempt, when it
+succeeded): after a fallback, and also with a load-balanced config that
+picked another target on the first attempt. The collector stores them on
+the span (`served_provider`, `served_model` in
+`GET /partner/v1/traces/{trace_id}`) and as the `served_provider` of the
+usage event it makes from an OTLP span; the event's vendor and price still
+follow `gen_ai.provider.name`.
+
+**SDK failover.** `ShieldsRouter` and `AsyncShieldsRouter` in local mode
+(see [Routing](/guides/routing#failover)) build the same shape with the
+`opentelemetry` extra: one `chat {model}` GenAI span per routed call, and one
+`attempt <n>` child span per attempt (the same attributes, the router's
+provider names) when the call was retried or failed over. The GenAI span
+carries the usage and cost of the attempt that answered,
+`ps.served.provider` / `ps.served.model`, `ps.attempt.count` and
+`ps.fallback_chain`; a call served by its first attempt is one span. A call
+that fails as a whole ends its GenAI span with an error status and
+`error.type` (for example `NoCompliantCandidate`). A streamed call's span
+ends when the stream does.
 
 ## Checking it
 

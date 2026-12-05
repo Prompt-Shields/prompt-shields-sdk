@@ -44,11 +44,18 @@
  * enforcement against the caller: with a verified OIDC identity the owner
  * is the identity's subject hash and X-PS-Owner is ignored, and `user` is
  * that subject hash (a `user` budget never matches without OIDC).
+ *
+ * PS fork (#343): a call made with a Prompt Shields virtual key also meets
+ * the budget set on that key (scope `virtual_key`, budget id `virtual-key`,
+ * counted on the resolved key id, which the caller cannot change), whether
+ * or not any other budget is configured. Its counter lives in the same store
+ * (Redis shared by every replica when PS_BUDGET_REDIS_URL or
+ * REDIS_CONNECTION_STRING is set).
  */
 import { Context, Next } from 'hono';
 import { env } from 'hono/adapter';
 import { isMcpProxyPath } from '../../mcp/paths';
-import { oidcIdentityOf } from '../psOidc/identity';
+import { errorBody, oidcIdentityOf } from '../psOidc/identity';
 import { HEADER_KEYS, RESPONSE_HEADER_KEYS } from '../../globals';
 import { ServedTarget, tierServesTarget } from '../psServedTarget';
 import { observeStream, StreamSummary } from '../psStreamObserver';
@@ -99,7 +106,14 @@ import {
   budgetStoreErrorsTotal,
 } from './metrics';
 import { notifyThresholds, thresholdCrossings } from './notify';
-import { BudgetRuntime, budgetLayers, getBudgetRuntime } from './runtime';
+import {
+  BudgetRuntime,
+  budgetLayers,
+  getBudgetRuntime,
+  virtualKeyBudgetRuntime,
+} from './runtime';
+import { virtualKeyOfContext } from '../psVirtualKeys';
+import { isRateLimitedPath } from '../psRateLimit';
 
 export type BudgetState = 'ok' | 'warn' | 'unknown' | 'exceeded';
 
@@ -142,6 +156,18 @@ const BILLED_PATHS = new Set([
   '/v1/audio/translations',
   '/v1/ocr',
 ]);
+
+/**
+ * POST routes that make a provider spend psBudget does not meter: every
+ * model call psRateLimit counts (the proxy catch-alls, /v1/prompts/...)
+ * outside BILLED_PATHS, plus batch and fine-tuning job creation.
+ */
+export function budgetUnmeteredPath(path: string): boolean {
+  if (BILLED_PATHS.has(path) || isMcpProxyPath(path)) return false;
+  if (/^\/v1\/batches\/?$/.test(path)) return true;
+  if (/^\/v1\/fine_tuning\/jobs\/?$/.test(path)) return true;
+  return isRateLimitedPath(path);
+}
 
 export type BudgetAttributes = Partial<
   Record<Exclude<BudgetScope, 'global'>, string>
@@ -480,7 +506,8 @@ function actualUsage(
 
 function recordSpend(s: Status, estimate: Record<BudgetUnit, number>) {
   if (s.spent === null) return;
-  if (s.budget.subject === '*') return;
+  // One gauge per budget id: not for per-subject counters.
+  if (s.budget.subject === '*' || s.budget.scope === 'virtual_key') return;
   const gauge = s.budget.unit === 'tokens' ? budgetSpendTokens : budgetSpendUsd;
   gauge.set(
     { budget: s.budget.id, window: s.budget.window },
@@ -560,6 +587,22 @@ export function psBudget(options: PsBudgetOptions = {}) {
       (c.get(PS_ROUTE_POLICY_KEY as any) as RoutePolicy | undefined) ??
       defaultPolicy;
     const path = c.req.path;
+    // PS fork (#343): the budget set on the call's virtual key, if any.
+    const keyCtx = virtualKeyOfContext(c);
+    const keyBudget = keyCtx?.virtualKey.budget ?? null;
+    // A key whose budget can block or downgrade is refused on the routes
+    // that spend through its pool credentials without being metered here
+    // (the pass-through proxy, prompt completions, batches, fine-tuning):
+    // otherwise its holder could step around the key's budget there.
+    if (keyBudget && keyBudget.mode !== 'warn' && budgetUnmeteredPath(path))
+      return c.json(
+        errorBody(
+          "This route is not metered against the virtual key's budget; use a model endpoint (/v1/chat/completions, /v1/messages, /v1/responses, ...)",
+          'permission_error',
+          'virtual_key_budget_unmetered_route'
+        ),
+        403
+      );
     if (isMcpProxyPath(path) || !BILLED_PATHS.has(path)) return next();
     const vars = env<Record<string, string | undefined>>(c);
     const base: BudgetRuntime | null = getBudgetRuntime(vars);
@@ -574,6 +617,16 @@ export function psBudget(options: PsBudgetOptions = {}) {
       ...(base ? [base] : []),
       ...budgetLayers(vars, named('x-ps-team'), named('x-ps-project')),
     ];
+    // The key's budget is one more layer (scope virtual_key, keyed on the
+    // key id): it adds to the tenant's and the key's team/project budgets
+    // (psVirtualKeys set X-PS-Team / X-PS-Project from the key's binding).
+    if (keyBudget) {
+      const keyRuntime = virtualKeyBudgetRuntime(vars);
+      runtimes.push({
+        ...keyRuntime,
+        config: { ...keyRuntime.config, budgets: [keyBudget] },
+      });
+    }
     if (!runtimes.length) return next();
     // Every layer shares the base store (./runtime.ts).
     const rt = runtimes[0];
@@ -597,7 +650,10 @@ export function psBudget(options: PsBudgetOptions = {}) {
     const requested =
       route?.requestedModel ??
       (typeof body?.model === 'string' ? body.model : undefined);
-    const attributes = attributesOf(headers, verifiedOwner, requested);
+    const attributes = {
+      ...attributesOf(headers, verifiedOwner, requested),
+      virtual_key: keyCtx?.virtualKey.id,
+    };
     const matched = runtimes.flatMap((r) =>
       matchBudgets(r.config, attributes, nowMs)
     );
@@ -805,6 +861,15 @@ export function psBudget(options: PsBudgetOptions = {}) {
               value,
               m.ttlSeconds
             );
+            // Refresh the spend gauges with the settled counter (#387), so
+            // a call that crosses 80 % shows on the next scrape, not only
+            // after the next checked call.
+            for (const x of matched)
+              if (x.key === key)
+                recordSpend(
+                  { ...x, spent: after, state: 'ok' },
+                  { usd: 0, tokens: 0 }
+                );
             return thresholdCrossings(
               matched.filter((x) => x.key === key),
               m.namespace,

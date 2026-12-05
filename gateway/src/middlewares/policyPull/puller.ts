@@ -210,6 +210,8 @@ function describe(policy: CentralPolicy): string {
     );
   if (policy.guardrails)
     parts.push(`${policy.guardrails.rules.length} guardrail rules`);
+  if (policy.payloadLogging)
+    parts.push(`payload logging ${policy.payloadLogging.mode}`);
   if (policy.teams || policy.projects)
     parts.push(
       `${policy.teams} team / ${policy.projects} project policies (validated; only their rate limits and guardrails apply)`

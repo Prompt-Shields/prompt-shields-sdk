@@ -296,6 +296,19 @@ lifecycle:
 {{- fail "gateway.rateLimits.redis.url must not hold credentials (it renders into a ConfigMap): use gateway.rateLimits.redis.existingSecret" -}}
 {{- end -}}
 {{- end -}}
+{{- $vk := .Values.gateway.virtualKeys -}}
+{{- if and .Values.gateway.enabled $vk.enabled -}}
+{{- $secs := float64 $vk.cacheSeconds -}}
+{{- if or (lt $secs 0.0) (gt $secs 30.0) -}}
+{{- fail "gateway.virtualKeys.cacheSeconds must be 0-30" -}}
+{{- end -}}
+{{- if and $vk.redis.url $vk.redis.existingSecret -}}
+{{- fail "set one of gateway.virtualKeys.redis.url and gateway.virtualKeys.redis.existingSecret" -}}
+{{- end -}}
+{{- if regexMatch "://[^/]*@" (toString $vk.redis.url) -}}
+{{- fail "gateway.virtualKeys.redis.url must not hold credentials (it renders into a ConfigMap): use gateway.virtualKeys.redis.existingSecret" -}}
+{{- end -}}
+{{- end -}}
 {{- $c := .Values.collector -}}
 {{- if and $c.enabled $c.probes.readiness.enabled (le (float64 $c.probes.readiness.timeoutSeconds) (float64 $c.readyzTimeoutSeconds)) -}}
 {{- fail "collector.probes.readiness.timeoutSeconds must be above collector.readyzTimeoutSeconds" -}}

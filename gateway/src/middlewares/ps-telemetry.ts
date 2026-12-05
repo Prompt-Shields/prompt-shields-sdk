@@ -51,6 +51,8 @@ import {
 } from './psServedTarget';
 import { RoutePolicy } from './router/types';
 import { centralPolicyVersionFor, centralPriceBook } from './policyPull/state';
+import { capturePayload } from './psPayloadLogging';
+import { scrubOutput } from './psGuardrails/scrub';
 import { COST_SOURCE_NEGOTIATED, negotiatedCost } from './policyPull/prices';
 import {
   COST_SOURCE_CACHE,
@@ -138,6 +140,9 @@ interface TelemetryEvent {
   // PII categories the central policy's input guardrails found (#349),
   // as the SDK reports them.
   detected_pii_types?: string[];
+  // PII categories the central policy's output guardrails found in the
+  // response (#349), JSON or streamed; categories only, never values.
+  detected_output_pii_types?: string[];
   // Distinct PII values the gateway pseudonymised in the prompt (#350), a
   // count only; absent when it replaced none.
   pseudonymised_entities?: number;
@@ -665,6 +670,40 @@ export function cacheStatusOf(res: Response): string {
   return parts[parts.length - 1].trim();
 }
 
+/** How long an event waits for the output guardrails' scan (#349). */
+export const OUTPUT_PII_WAIT_MS = 10_000;
+
+/**
+ * Sends `send()` once psGuardrails (mounted above) has scanned the output,
+ * with the categories it found as `detected_output_pii_types`
+ * (psGuardrails GUARDRAIL_OUTPUT_PII_KEY). Without output guardrails it
+ * sends at once. A scan that has not finished after OUTPUT_PII_WAIT_MS
+ * sends the event without the field rather than holding it.
+ */
+function afterOutputScan(
+  c: any,
+  event: TelemetryEvent,
+  send: () => Promise<unknown>
+): Promise<unknown> {
+  const pending = c.get('psGuardrailOutputPii') as
+    | { done?: Promise<string[]> }
+    | undefined;
+  if (!pending?.done) return send();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), OUTPUT_PII_WAIT_MS);
+    (timer as any)?.unref?.();
+  });
+  return Promise.race([pending.done, timeout])
+    .then((pii) => {
+      if (Array.isArray(pii) && pii.length)
+        event.detected_output_pii_types = pii;
+    })
+    .catch(() => {})
+    .finally(() => clearTimeout(timer))
+    .then(send);
+}
+
 /** `waitUntil` of the Workers execution context; a no-op on Node. */
 function waitUntilOf(c: any): (p: Promise<unknown>) => void {
   try {
@@ -1024,6 +1063,20 @@ export function psTelemetry() {
       const priced = (e: TelemetryEvent, m?: string) =>
         cacheHit ? withCacheHit(e, cacheStatus, m) : withCost(e, m);
       const stream = observeStream(c);
+      // Payload logging (#352): posts the request and answer (a stream's
+      // assembled text once it ends) when the tenant's setting says so;
+      // after the response, bounded and fail-open (psPayloadLogging).
+      const payload = capturePayload({
+        callId,
+        route: path,
+        status: c.res.status,
+        userId: event.user_id,
+        request: requestBody,
+        response: stream ? undefined : responseBody,
+        stream,
+        scrub: (obj) => scrubOutput(c, obj),
+      });
+      if (payload) waitUntil(payload);
       // A cache hit is not a model call: its stop reasons and refusals
       // belong to the call that filled the cache (which reported them), so
       // it carries no outcome signals rather than counting them twice.
@@ -1037,29 +1090,32 @@ export function psTelemetry() {
               fallbackChain: event.fallback_chain,
             })
           : event;
-        waitUntil(sendTelemetry(priced(outcome, served)).catch(() => {}));
+        waitUntil(
+          afterOutputScan(c, outcome, () =>
+            sendTelemetry(priced(outcome, served))
+          ).catch(() => {})
+        );
         return;
       }
       waitUntil(
         stream
-          .then((summary) =>
-            sendTelemetry(
-              priced(
-                streamOutcome(
-                  withStreamSummary(
-                    event,
-                    summary,
-                    !!route,
-                    !adapted,
-                    zeroFilled
-                  ),
-                  summary,
-                  generation
-                ),
-                summary.model || served
+          .then((summary) => {
+            const summarised = withStreamSummary(
+              event,
+              summary,
+              !!route,
+              !adapted,
+              zeroFilled
+            );
+            return afterOutputScan(c, summarised, () =>
+              sendTelemetry(
+                priced(
+                  streamOutcome(summarised, summary, generation),
+                  summary.model || served
+                )
               )
-            )
-          )
+            );
+          })
           .catch(() => {})
       );
     } catch (err) {

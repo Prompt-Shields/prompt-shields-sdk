@@ -359,6 +359,72 @@ describe('buildGenAISpan', () => {
     expect(third.startTimeUnixNano).toBe(`${base.startMs + 100}000000`);
     expect(third.endTimeUnixNano).toBe(`${base.startMs + 200}000000`);
   });
+
+  test('names the provider that answered, beside the request provider (#390)', () => {
+    const fallback = {
+      ...base,
+      headers: {
+        ...base.headers,
+        'x-portkey-provider': undefined,
+        'x-portkey-config': JSON.stringify({
+          strategy: { mode: 'fallback' },
+          targets: [{ provider: 'openai' }, { provider: 'anthropic' }],
+        }),
+      },
+      attempts: [
+        {
+          attempt: 1,
+          provider: 'openai',
+          model: 'gpt-4o',
+          status: 503,
+          latency_ms: 20,
+          error_class: 'server_error',
+        },
+        {
+          attempt: 2,
+          provider: 'anthropic',
+          model: 'claude-x',
+          status: 200,
+          latency_ms: 30,
+        },
+      ],
+      attemptCount: 2,
+    };
+    const a = attrsOf(buildGenAISpan(fallback)!.span);
+    // The request's provider is unchanged: it is the event's vendor and price.
+    expect(a['gen_ai.provider.name']).toBe('openai');
+    expect(a['ps.served.provider']).toBe('anthropic');
+    expect(a['ps.served.model']).toBe('claude-x');
+
+    // One attempt (e.g. a load-balanced pick): still named.
+    const one = attrsOf(
+      buildGenAISpan({
+        ...base,
+        attempts: [
+          { attempt: 1, provider: 'azure-openai', status: 200, latency_ms: 5 },
+        ],
+        attemptCount: 1,
+      })!.span
+    );
+    expect(one['gen_ai.provider.name']).toBe('aws.bedrock');
+    expect(one['ps.served.provider']).toBe('azure.ai.openai');
+    expect(one['ps.served.model']).toBeUndefined();
+
+    // Not known: no attempts, a failed call, a failed last attempt, or
+    // attempts beyond the recorded ones.
+    const last = fallback.attempts[1];
+    for (const input of [
+      base,
+      { ...fallback, status: 503 },
+      { ...fallback, attempts: [fallback.attempts[0]], attemptCount: 1 },
+      { ...fallback, attemptCount: 3 },
+      { ...fallback, attempts: [{ ...last, status: 500 }] },
+    ]) {
+      const attrs = attrsOf(buildGenAISpan(input)!.span);
+      expect(attrs['ps.served.provider']).toBeUndefined();
+      expect(attrs['ps.served.model']).toBeUndefined();
+    }
+  });
 });
 
 describe('helpers', () => {
