@@ -12,7 +12,7 @@ is in the erasure order. Nullable with no default: existing rows and spans
 without the attributes are unaffected.
 
 Revision ID: 065
-Revises: 059
+Revises: 070
 Create Date: 2026-12-05
 """
 
@@ -22,7 +22,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "065"
-down_revision: str | None = "059"
+down_revision: str | None = "070"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
