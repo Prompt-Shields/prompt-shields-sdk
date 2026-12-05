@@ -686,6 +686,16 @@ cronJobs:
       enabled: false
       schedule: "27 4 * * *"
       args: ["python", "-m", "collector.provider_usage_admin", "--all-tenants"]
+    # Monthly cost reconciliation (#348) of last month (UTC), every tenant:
+    # SDK and gateway usage against the provider usage pull, flagging gaps
+    # and queueing cost.reconciliation_gap webhook events. Needs the
+    # provider usage pull (providerUsage, or the worker's interval) to have
+    # run for the month, so it runs on the 3rd, after the providers' last
+    # daily buckets settle. Re-running a month is safe.
+    costReconciliation:
+      enabled: false
+      schedule: "47 5 3 * *"
+      args: ["python", "-m", "collector.cost_reconciliation", "--all-tenants"]
     # Per-tenant connectors take --tenant, e.g.:
     # leanixAcme:
     #   enabled: true
