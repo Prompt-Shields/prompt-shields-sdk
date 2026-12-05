@@ -1674,10 +1674,28 @@ paths:
         provider does not paginate); everyone else gets OpenAI's shape.
         Provider errors keep their status and body.
 
+        **Model catalog.** A request that names no provider (no
+        `x-portkey-provider`, no `x-portkey-config`) is answered from the
+        gateway's model catalog (generated from
+        `schemas/catalog/source.v1.json`) with the
+        `x-ps-models-source: catalog` response header, and no provider is
+        called. Models past their deprecation date are left out, and the
+        Anthropic shape lists chat models only. `PS_MODELS_SOURCE` changes
+        this: `auto` (default) as described, `catalog` always answers from
+        the catalog (a named provider narrows the list to its models), and
+        `provider` never does (a request without a provider is a 400).
+
+        **Virtual keys.** With a virtual key that has `allowed_models`,
+        only the models the key may call are listed, whichever source
+        answers. The gateway asks the provider for its whole list (the
+        cursor is applied after filtering).
+
         Claude Code discovers models this way: point `ANTHROPIC_BASE_URL`
         at the gateway (without `/v1`) and pass the provider with
         `ANTHROPIC_CUSTOM_HEADERS`, for example `x-portkey-provider: anthropic`
-        or `x-portkey-config: <config id or JSON>`.
+        or `x-portkey-config: <config id or JSON>`, or set
+        `ANTHROPIC_API_KEY` to a virtual key whose pool holds one provider.
+        Without either, it gets the catalog.
       parameters:
         - $ref: '#/components/parameters/AnthropicVersion'
         - name: limit
@@ -1713,6 +1731,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/OpenAIModelList'
                   - $ref: '#/components/schemas/AnthropicModelList'
+        '404':
+          $ref: '#/components/responses/ModelNotFound'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1740,6 +1760,11 @@ paths:
         object for callers that send `anthropic-version`, OpenAI's for
         everyone else. Ids may contain slashes. Provider errors keep their
         status and body.
+
+        Without a provider (or with `PS_MODELS_SOURCE=catalog`) the model
+        is looked up in the catalog; an unknown id is a 404. A model a
+        virtual key's `allowed_models` does not allow is a 404 too, and the
+        provider is not called.
       parameters:
         - $ref: '#/components/parameters/AnthropicVersion'
       security:
@@ -1756,6 +1781,8 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/OpenAIModel'
                   - $ref: '#/components/schemas/AnthropicModel'
+        '404':
+          $ref: '#/components/responses/ModelNotFound'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2902,6 +2929,17 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    ModelNotFound:
+      description: |
+        Unknown model (catalog source), or a model the virtual key's
+        `allowed_models` does not allow. Anthropic's error shape for
+        callers that send `anthropic-version`, OpenAI's otherwise.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/ErrorResponse'
+              - $ref: '#/components/schemas/AnthropicErrorResponse'
     NotFound:
       description: Not found (also returned by `/metrics` when metrics are disabled)
       content:
@@ -3058,6 +3096,24 @@ components:
               type: [string, 'null']
               description: e.g. `unsupported_guardrail`
           additionalProperties: true
+      additionalProperties: true
+    AnthropicErrorResponse:
+      type: object
+      description: Anthropic-shaped error
+      required: [type, error]
+      properties:
+        type:
+          type: string
+          const: error
+        error:
+          type: object
+          required: [type, message]
+          properties:
+            type:
+              type: string
+              description: e.g. `not_found_error`
+            message:
+              type: string
       additionalProperties: true
     HookResults:
       type: object
