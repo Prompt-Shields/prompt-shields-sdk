@@ -349,6 +349,20 @@ def test_inference_credential_schema_matches_serializer():
     ]
     for name in ("CreateInferenceCredentialRequest", "RotateInferenceCredentialRequest"):
         assert SCHEMAS[name]["properties"]["api_key"]["writeOnly"] is True
+    assert SCHEMAS["InferenceCredential"]["properties"]["kek_provider"]["enum"] == list(
+        cv.kms.PROVIDERS
+    )
+
+
+def test_credential_expiring_webhook_is_documented():
+    from collector import partner_scopes
+
+    scopes = SPEC["components"]["securitySchemes"]["OAuth2"]["flows"]["clientCredentials"]["scopes"]
+    assert "credential-alerts:read" in scopes and "credential-alerts:read" in partner_scopes.SCOPES
+    assert "credential.expiring" in SCHEMAS["WebhookEventType"]["enum"]
+    description = SCHEMAS["WebhookEventType"]["description"]
+    for field in ("id", "provider", "label", "expires_at", "days_remaining", "notice_days"):
+        assert f"`{field}`" in description
 
 
 def test_virtual_key_schemas_match_serializer():

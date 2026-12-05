@@ -8,7 +8,10 @@ bound to its row), the internal ``get_credential`` API and its use audit,
 KEK rotation (local keyring, local to Azure Key Vault, Azure key versions)
 rewrapping every data key without touching the ciphertext, the CLI, tenant
 isolation with row-level security enforced and the migration's scope
-backfill. Azure Key Vault is the in-process mock from tests/test_kms.py.
+backfill. Azure Key Vault is the in-process mock from tests/test_kms.py;
+AWS KMS, Cloud KMS and Vault Transit are the fakes from
+tests/test_kms_cloud.py (rewrap across every provider). Also covers the
+``credential.expiring`` webhooks of ``expiry-check``.
 """
 
 from __future__ import annotations
@@ -27,12 +30,31 @@ from collector.admin_auth import ADMIN_SCOPES, TENANT_KEY_SCOPES
 from collector.app import app
 from collector.config import settings
 from db.api_keys import api_key_lookup_prefix, hash_api_key
-from db.models import AdminToken, AuditEvent, InferenceCredential, Tenant
+from db.models import (
+    AdminToken,
+    AuditEvent,
+    InferenceCredential,
+    PartnerCredential,
+    Tenant,
+    WebhookDelivery,
+    WebhookSubscription,
+)
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.test_kms import KEY_URL, V1, V2, FakeKeyVault, azure_provider
+from tests.test_kms_cloud import (
+    ARN,
+    GKEY,
+    JWT,
+    FakeAwsKms,
+    FakeCloudKms,
+    FakeVault,
+    aws_provider,
+    gcp_provider,
+    vault_provider,
+)
 
 pytestmark = pytest.mark.scoped_admin_default
 
@@ -557,6 +579,249 @@ async def test_cli_rewraps_every_tenant_under_its_own_context(env, monkeypatch):
             await rls.disable(conn)
 
 
+async def test_rewrap_across_every_provider(env, monkeypatch, tmp_path):
+    """local -> AWS KMS -> Cloud KMS -> Vault Transit -> Azure Key Vault,
+    each hop with the CLI's rewrap path: every row unwraps with the provider
+    its kek_ref names and still decrypts at the end."""
+    c, tok, f, tid = env["c"], env["tok"], env["f"], env["tid"]
+    await _create(c, tok, label="a")
+    await _create(c, tok, label="b", key=API_KEY_2)
+    jwt = tmp_path / "token"
+    jwt.write_text(JWT)
+
+    aws = FakeAwsKms(ARN)
+    gcp = FakeCloudKms()
+    gcp.add_version(GKEY)
+    vault = FakeVault()
+    vault.add_version("transit/credential-kek")
+    azure = FakeKeyVault()
+    azure.add_version("credential-kek", V1)
+    hops = [
+        ("aws-kms", aws_provider(aws), f"aws-kms:{ARN}"),
+        ("gcp-kms", gcp_provider(gcp), f"gcp-kms:{GKEY}/cryptoKeyVersions/1"),
+        (
+            "vault-transit",
+            vault_provider(vault, str(jwt)),
+            "vault-transit:transit/credential-kek:v1",
+        ),
+        (
+            "azure-keyvault",
+            azure_provider(azure, KEY_URL),
+            f"azure-keyvault:RSA-OAEP-256:{KEY_URL}/{V1}",
+        ),
+    ]
+    for name, provider, ref in hops:
+        kms.use_provider(provider)
+        monkeypatch.setattr(settings, "credential_kek_provider", name)
+        assert (await cv.check_provider())["ok"] is True
+        async with f() as s:
+            await rls.set_tenant(s, tid)
+            result = await cv.rewrap_tenant(s, tid, actor=ACTOR)
+        assert (result["rewrapped"], result["failed"]) == (2, 0), result
+        rows = await _rows(f)
+        assert {r.kek_ref for r in rows} == {ref}
+        assert sorted([await cv.open_row(r) for r in rows]) == sorted([API_KEY, API_KEY_2])
+    # Only 32-byte data keys ever reached a KMS, never a stored key.
+    sent = b"".join(
+        [str(kw).encode() for _, kw in aws.calls]
+        + [r.content for fake in (gcp, vault, azure) for r in fake.requests]
+    )
+    assert API_KEY.encode() not in sent and API_KEY_2.encode() not in sent
+    async with f() as s:
+        details = [
+            a.details
+            for a in (
+                await s.execute(
+                    select(AuditEvent).where(AuditEvent.action == "inference_credential.rewrap")
+                )
+            ).scalars()
+        ]
+    assert [(d["from_kek_providers"], d["to_kek_provider"]) for d in details] == [
+        (["local"], "aws-kms"),
+        (["aws-kms"], "gcp-kms"),
+        (["gcp-kms"], "vault-transit"),
+        (["vault-transit"], "azure-keyvault"),
+    ]
+
+
+async def test_check_provider_reports_without_key_material(monkeypatch):
+    out = await cv.check_provider()
+    assert out == {
+        "provider": "local",
+        "ok": True,
+        "current_kek_ref": "local:k1",
+        "kek_ref": "local:k1",
+    }
+    monkeypatch.setattr(settings, "credential_kek_provider", "aws-kms")
+    monkeypatch.setattr(settings, "aws_kms_key_arn", "")
+    out = await cv.check_provider()
+    assert out == {"provider": "aws-kms", "ok": False, "error": "PS_AWS_KMS_KEY_ARN is not set"}
+
+
+def test_cli_check_exits_non_zero_when_the_provider_fails(monkeypatch, capsys):
+    assert cv.main(["check"]) == 0
+    monkeypatch.setattr(settings, "credential_kek_provider", "vault-transit")
+    monkeypatch.setattr(settings, "vault_addr", "")
+    assert cv.main(["check"]) == 1
+    assert "PS_VAULT_ADDR is not set" in capsys.readouterr().out
+
+
+# ── credential.expiring ───────────────────────────────────────────────
+
+
+async def _subscribe(f, tid, scopes, event_types=("credential.expiring",)) -> uuid.UUID:
+    async with f() as s:
+        partner = PartnerCredential(
+            tenant_id=tid,
+            partner_name=f"p-{uuid.uuid4().hex[:6]}",
+            client_id=f"c-{uuid.uuid4().hex[:6]}",
+            client_secret_hash="x",
+            scopes=list(scopes),
+            is_active="true",
+        )
+        s.add(partner)
+        await s.flush()
+        sub = WebhookSubscription(
+            tenant_id=tid,
+            partner_id=partner.id,
+            url="https://hooks.partner.example/creds",
+            event_types=list(event_types),
+            secret_ciphertext="unused",
+        )
+        s.add(sub)
+        await s.commit()
+        return sub.id
+
+
+async def _deliveries(f, sub_id=None) -> list[WebhookDelivery]:
+    async with f() as s:
+        q = select(WebhookDelivery).where(WebhookDelivery.event_type == "credential.expiring")
+        if sub_id:
+            q = q.where(WebhookDelivery.subscription_id == sub_id)
+        return list((await s.execute(q.order_by(WebhookDelivery.created_at))).scalars())
+
+
+async def _expiry_check(f, tid, now):
+    async with f() as s:
+        await rls.set_tenant(s, tid)
+        return await cv.expiry_check_tenant(s, tid, now=now)
+
+
+async def test_expiring_credentials_send_14_and_3_day_notices(env):
+    c, tok, f, tid = env["c"], env["tok"], env["f"], env["tid"]
+    now = datetime.now(UTC)
+
+    def at(days: int) -> str:
+        return (now + timedelta(days=days)).isoformat()
+
+    soon = await _create(c, tok, label="soon", expires_at=at(10))
+    urgent = await _create(c, tok, label="urgent", expires_at=at(2))
+    await _create(c, tok, label="later", expires_at=at(20))
+    await _create(c, tok, label="never")
+    off = await _create(c, tok, label="off", expires_at=at(1))
+    r = await c.patch(f"{BASE}/{off['id']}", headers=H(tok), json={"disabled": True})
+    assert r.status_code == 200
+    sub = await _subscribe(f, tid, ["credential-alerts:read"])
+    no_scope = await _subscribe(f, tid, ["changes:read"])
+    not_named = await _subscribe(f, tid, ["credential-alerts:read"], ("asset.created",))
+
+    assert await _expiry_check(f, tid, now) == {"notified": 2, "webhooks_queued": 2}
+    events = await _deliveries(f)
+    assert {d.subscription_id for d in events} == {sub}
+    assert no_scope != not_named
+    by_label = {d.payload["data"]["credential"]["label"]: d.payload for d in events}
+    assert set(by_label) == {"soon", "urgent"}
+    p = by_label["soon"]
+    assert p["type"] == "credential.expiring" and p["tenant_id"] == str(tid)
+    assert p["data"]["credential"] == {
+        "id": soon["id"],
+        "provider": "openai",
+        "label": "soon",
+        "expires_at": soon["expires_at"],
+        "days_remaining": 10,
+        "notice_days": 14,
+    }
+    # First seen 2 days out: the 3-day notice only, not both.
+    assert by_label["urgent"]["data"]["credential"]["notice_days"] == 3
+    assert by_label["urgent"]["data"]["credential"]["id"] == urgent["id"]
+    # Never the key, its hint, fingerprint or KEK.
+    text_ = "\n".join(str(d.payload) for d in events)
+    for secret in (API_KEY, API_KEY[-4:], soon["key_fingerprint"], "local:k1"):
+        assert secret not in text_
+
+    # A re-run (same day) sends nothing new.
+    assert await _expiry_check(f, tid, now + timedelta(hours=6)) == {
+        "notified": 0,
+        "webhooks_queued": 0,
+    }
+    # Eight days on, "soon" is 2 days out: its 3-day notice; "later" is 12
+    # days out: its 14-day notice; "urgent" has expired.
+    assert await _expiry_check(f, tid, now + timedelta(days=8)) == {
+        "notified": 2,
+        "webhooks_queued": 2,
+    }
+    latest = {
+        d.payload["data"]["credential"]["label"]: d.payload["data"]["credential"]["notice_days"]
+        for d in (await _deliveries(f))[2:]
+    }
+    assert latest == {"soon": 3, "later": 14}
+    # A new expiry starts the notices over.
+    new_expiry = (now + timedelta(days=30)).isoformat()
+    r = await c.patch(f"{BASE}/{soon['id']}", headers=H(tok), json={"expires_at": new_expiry})
+    assert r.status_code == 200, r.text
+    # Day 17: "soon" (now 13 days out) gets a 14-day notice again; "later"
+    # (3 days out) its 3-day notice.
+    assert await _expiry_check(f, tid, now + timedelta(days=17)) == {
+        "notified": 2,
+        "webhooks_queued": 2,
+    }
+    latest = {
+        d.payload["data"]["credential"]["label"]: d.payload["data"]["credential"]["notice_days"]
+        for d in (await _deliveries(f, sub))[4:]
+    }
+    assert latest == {"soon": 14, "later": 3}
+
+
+async def test_expiry_check_cli_runs_every_tenant_under_rls(env, monkeypatch):
+    c, tok, tid, engine, f = env["c"], env["tok"], env["tid"], env["engine"], env["f"]
+    b = await _add_tenant_b(engine)
+    tok_b = await _token(c, b, ["admin:inference-credentials"])
+    in_5 = (datetime.now(UTC) + timedelta(days=5)).isoformat()
+    await _create(c, tok, label="a", expires_at=in_5)
+    await _create(c, tok_b, label="b", expires_at=in_5)
+    sub_a = await _subscribe(f, tid, ["credential-alerts:read"])
+    sub_b = await _subscribe(f, b, ["credential-alerts:read"])
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await rls.enable(conn)
+    try:
+        out = await cv.run(factory, "expiry-check", None)
+    finally:
+        async with engine.begin() as conn:
+            await rls.disable(conn)
+    assert out["failed"] == 0
+    assert out["tenants"] == {
+        str(tid): {"notified": 1, "webhooks_queued": 1},
+        str(b): {"notified": 1, "webhooks_queued": 1},
+    }
+    (da,) = await _deliveries(f, sub_a)
+    (db_,) = await _deliveries(f, sub_b)
+    assert da.tenant_id == tid and db_.tenant_id == b
+    assert da.payload["data"]["credential"]["label"] == "a"
+    assert db_.payload["data"]["credential"]["label"] == "b"
+
+
+def test_notice_days_setting(monkeypatch):
+    assert cv.notice_days("3,14,14") == (14, 3)
+    assert cv.notice_days() == (14, 3)
+    for bad in ("", "0", "400", "x", "7,-1"):
+        with pytest.raises(ValueError, match="PS_CREDENTIAL_EXPIRY_NOTICE_DAYS"):
+            cv.notice_days(bad)
+    monkeypatch.setattr(settings, "credential_expiry_notice_days", "abc")
+    with pytest.raises(ValueError):
+        cv.main(["expiry-check", "--all-tenants"])
+
+
 # ── tenant isolation ──────────────────────────────────────────────────
 
 
@@ -636,12 +901,14 @@ async def test_migration_044_upgrade_and_downgrade(env):
             rows = await s.execute(select(AdminToken.scopes).order_by(AdminToken.created_at))
             return [set(x) for x in rows.scalars()]
 
-    # The virtual key pool (059, #343) references the table: take 059 down
-    # first and back up last, as alembic would.
+    # The virtual key pool (059, #343) references the table and 070 adds
+    # columns to it: take them down first and back up last, as alembic would.
     m059 = _load_migration("059_virtual_keys.py")
+    m070 = _load_migration("070_credential_expiry_notices.py")
 
     # The test schema comes from the models; let the migration build it.
     async with engine.begin() as conn:
+        await conn.run_sync(run, m070.downgrade)
         await conn.run_sync(run, m059.downgrade)
         await conn.run_sync(run, m.downgrade)  # drops the table, strips the scope
     assert all("admin:inference-credentials" not in s for s in await token_scopes())
@@ -650,6 +917,7 @@ async def test_migration_044_upgrade_and_downgrade(env):
     async with engine.begin() as conn:
         await conn.run_sync(run, m.upgrade)
         await conn.run_sync(run, m059.upgrade)
+        await conn.run_sync(run, m070.upgrade)
         policies = (
             await conn.execute(
                 text("SELECT policyname FROM pg_policies WHERE tablename = 'inference_credentials'")

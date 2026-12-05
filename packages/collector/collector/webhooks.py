@@ -24,6 +24,15 @@ Events
                   baseline. Subscribe with `spend.anomaly`; the partner
                   needs `spend-alerts:read`. The event id is the alert id;
                   the payload is the alert (numbers only).
+  credential.expiring
+                  an inference credential (collector.credential_vault)
+                  expires within PS_CREDENTIAL_EXPIRY_NOTICE_DAYS (14 and
+                  3 days by default); one event per credential and notice
+                  day, from the scheduled `credential_vault expiry-check`.
+                  Subscribe with `credential.expiring`; the partner needs
+                  `credential-alerts:read`. The payload names the
+                  credential (id, provider, label, expires_at); never the
+                  key, its hint or fingerprint.
   audit.*         one per row of the tenant's hash-chained admin audit
                   trail (collector.audit_trail), typed `audit.<action>`,
                   e.g. `audit.provider_credential.rotate`. Subscribe with
@@ -131,7 +140,16 @@ AUDIT_SCOPE = "audit:read"
 # a default: it needs its own scope.
 SPEND_ANOMALY = "spend.anomaly"
 SPEND_ALERTS_SCOPE = "spend-alerts:read"
-SUBSCRIBABLE_EVENT_TYPES: tuple[str, ...] = (*EVENT_TYPES, AUDIT_EVENTS, SPEND_ANOMALY)
+# Inference credentials nearing expiry (#342, collector.credential_vault).
+# Not a default either: it needs its own scope.
+CREDENTIAL_EXPIRING = "credential.expiring"
+CREDENTIAL_ALERTS_SCOPE = "credential-alerts:read"
+SUBSCRIBABLE_EVENT_TYPES: tuple[str, ...] = (
+    *EVENT_TYPES,
+    AUDIT_EVENTS,
+    SPEND_ANOMALY,
+    CREDENTIAL_EXPIRING,
+)
 EventType = Literal[
     "asset.created",
     "asset.changed",
@@ -139,6 +157,7 @@ EventType = Literal[
     "asset.attested",
     "audit.*",
     "spend.anomaly",
+    "credential.expiring",
 ]
 
 # Scope a partner must hold to receive each event type. Asset events carry
@@ -154,6 +173,7 @@ EVENT_SCOPES: dict[str, str] = {
     ASSET_RETIRED: "changes:read",
     ASSET_ATTESTED: "changes:read",
     SPEND_ANOMALY: SPEND_ALERTS_SCOPE,
+    CREDENTIAL_EXPIRING: CREDENTIAL_ALERTS_SCOPE,
 }
 
 
@@ -851,6 +871,65 @@ async def enqueue_spend_anomaly_event(
                 subscription_id=sub_id,
                 event_id=alert_id,
                 event_type=SPEND_ANOMALY,
+                asset_id=None,
+                payload=payload,
+                next_attempt_at=created_at,
+                created_at=created_at,
+            )
+        )
+    return len(targets)
+
+
+async def enqueue_credential_expiring_event(
+    db: AsyncSession,
+    tenant_id: UUID,
+    event_id: UUID,
+    credential: dict,
+    created_at: datetime,
+) -> int:
+    """Queue one `credential.expiring` event (collector.credential_vault) to
+    every eligible subscription of the tenant that names it. Does not
+    commit. ``credential`` must hold no key material (the caller builds it
+    from metadata only).
+    """
+    subs = (
+        await db.execute(
+            select(
+                WebhookSubscription.id,
+                WebhookSubscription.event_types,
+                PartnerCredential.scopes,
+            )
+            .join(PartnerCredential, PartnerCredential.id == WebhookSubscription.partner_id)
+            .where(
+                WebhookSubscription.tenant_id == tenant_id,
+                WebhookSubscription.is_active.is_(True),
+                PartnerCredential.tenant_id == tenant_id,
+                *_eligible_partner_clause(created_at),
+            )
+        )
+    ).all()
+    targets = [
+        s.id
+        for s in subs
+        if CREDENTIAL_EXPIRING in s.event_types
+        and CREDENTIAL_ALERTS_SCOPE in expand_scopes(s.scopes)
+    ]
+    if not targets:
+        return 0
+    payload = {
+        "id": str(event_id),
+        "type": CREDENTIAL_EXPIRING,
+        "created_at": created_at.isoformat(),
+        "tenant_id": str(tenant_id),
+        "data": {"credential": credential},
+    }
+    for sub_id in targets:
+        db.add(
+            WebhookDelivery(
+                tenant_id=tenant_id,
+                subscription_id=sub_id,
+                event_id=event_id,
+                event_type=CREDENTIAL_EXPIRING,
                 asset_id=None,
                 payload=payload,
                 next_attempt_at=created_at,

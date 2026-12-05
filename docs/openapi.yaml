@@ -59,9 +59,12 @@ tags:
     description: |
       Write-only inference API keys in the credential vault (#342), for
       virtual keys. Envelope encryption: each key is encrypted under its own
-      data key, wrapped by a key-encryption key in Azure Key Vault
-      (`PS_CREDENTIAL_KEK_PROVIDER=azure-keyvault`) or, for development only,
-      a local keyring (`PS_CREDENTIAL_KEK_KEYS`). Tenant admin only
+      data key, wrapped by a key-encryption key in Azure Key Vault, AWS KMS,
+      Google Cloud KMS or HashiCorp Vault Transit
+      (`PS_CREDENTIAL_KEK_PROVIDER=azure-keyvault|aws-kms|gcp-kms|vault-transit`)
+      or, for development only, a local keyring (`PS_CREDENTIAL_KEK_KEYS`).
+      Credentials nearing `expires_at` raise `credential.expiring` partner
+      webhook events (14 and 3 days ahead by default). Tenant admin only
       (`admin:inference-credentials`; GET also `admin:read`). Keys are never
       returned, logged or audited; 400 and 422 bodies never echo them.
   - name: Virtual Keys
@@ -157,6 +160,7 @@ components:
             spend-alerts:read: List spend anomaly alerts and receive them as `spend.anomaly` webhook events (never granted by default)
             members:read: List the tenant's teams and projects (never granted by default)
             spend-alerts:acknowledge: Acknowledge spend anomaly alerts (never granted by default)
+            credential-alerts:read: Receive `credential.expiring` webhook events for inference credentials nearing their expiry (never granted by default)
             usage:export: Bulk export AI usage cost in the FinOps FOCUS format and the usage time series (never granted by default)
             usage:reconcile: Run the monthly cost reconciliation against the provider usage pull (never granted by default)
             registry:read: Legacy Phase 1 scope; equals the six read scopes above
@@ -2431,9 +2435,14 @@ components:
         `spend.anomaly` delivers spend anomaly alerts (see `SpendAlert`);
         the event id is the alert id and `data.alert` the alert. It needs
         `spend-alerts:read` and is not part of the default list either.
+        `credential.expiring` reports an inference credential nearing its
+        `expires_at` (by default 14 and 3 days ahead, one event per notice):
+        `data.credential` holds `id`, `provider`, `label`, `expires_at`,
+        `days_remaining` and `notice_days`, never key material. It needs
+        `credential-alerts:read` and is not a default.
         New values are added over time: clients should treat this as an
         open string and ignore types they do not handle.
-      enum: [asset.created, asset.changed, asset.retired, asset.attested, audit.*, spend.anomaly]
+      enum: [asset.created, asset.changed, asset.retired, asset.attested, audit.*, spend.anomaly, credential.expiring]
 
     CreateWebhookSubscriptionRequest:
       type: object
@@ -2445,8 +2454,9 @@ components:
           description: >-
             Partner credential (of this tenant) that receives the events. It
             needs `changes:read`, plus `assets:read` for `asset.attested`,
-            `audit:read` for `audit.*` and `spend-alerts:read` for
-            `spend.anomaly`.
+            `audit:read` for `audit.*`, `spend-alerts:read` for
+            `spend.anomaly` and `credential-alerts:read` for
+            `credential.expiring`.
         url:
           type: string
           maxLength: 2048
@@ -2456,7 +2466,7 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/WebhookEventType'
-          description: Defaults to every asset event type (not `audit.*` or `spend.anomaly`)
+          description: Defaults to every asset event type (not `audit.*`, `spend.anomaly` or `credential.expiring`)
         description:
           type: string
           maxLength: 200
@@ -2630,14 +2640,18 @@ components:
           example: 0123456789abcdef
         kek_provider:
           type: string
-          enum: [local, azure-keyvault]
-          description: Key provider whose key-encryption key wraps this credential's data key
+          enum: [local, azure-keyvault, aws-kms, gcp-kms, vault-transit]
+          description: >-
+            Key provider whose key-encryption key wraps this credential's data
+            key. New values may be added: treat unknown values as opaque.
         kek_ref:
           type: string
           description: >-
-            The key-encryption key: `local:<kid>` or
-            `azure-keyvault:<algorithm>:<versioned Key Vault key id>`. Changes
-            when the data key is rewrapped (KEK rotation).
+            The key-encryption key: `local:<kid>`,
+            `azure-keyvault:<algorithm>:<versioned Key Vault key id>`,
+            `aws-kms:<key ARN>`, `gcp-kms:<crypto key version name>` or
+            `vault-transit:<mount>/<key>:v<version>`. Changes when the data
+            key is rewrapped (KEK rotation or a move between providers).
           example: azure-keyvault:RSA-OAEP-256:https://contoso-kek.vault.azure.net/keys/ps-credentials/0123456789abcdef0123456789abcdef
         expires_at:
           type: string
@@ -5263,8 +5277,9 @@ components:
       description: >-
         The credential vault's key provider is not configured
         (`PS_CREDENTIAL_KEK_PROVIDER`, `PS_CREDENTIAL_KEK_KEYS`,
-        `PS_AZURE_KEYVAULT_KEY_ID`) or failed (Key Vault unreachable or
-        refused). The message names settings and status codes, never keys.
+        `PS_AZURE_KEYVAULT_KEY_ID`, `PS_AWS_KMS_KEY_ARN`, `PS_GCP_KMS_KEY_NAME`,
+        `PS_VAULT_ADDR`, ...) or failed (KMS unreachable or refused). The
+        message names settings, status and error codes, never keys.
       content:
         application/json:
           schema:

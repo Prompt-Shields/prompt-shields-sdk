@@ -42,7 +42,13 @@ export type AttestationState = OpenString<'unreviewed' | 'attested' | 'disputed'
 export type AttestableField = OpenString<'asset' | 'owner' | 'data_classification'>;
 export type AttestationActorType = OpenString<'tenant' | 'partner'>;
 export type WebhookEventType = OpenString<
-  'asset.created' | 'asset.changed' | 'asset.retired' | 'asset.attested' | 'audit.*' | 'spend.anomaly'
+  | 'asset.created'
+  | 'asset.changed'
+  | 'asset.retired'
+  | 'asset.attested'
+  | 'audit.*'
+  | 'spend.anomaly'
+  | 'credential.expiring'
 >;
 export type WebhookDeliveryStatus = OpenString<'pending' | 'succeeded' | 'dead'>;
 
