@@ -195,10 +195,14 @@ from collector.spend_anomalies import partner_router as spend_alerts_partner_rou
 app.include_router(spend_alerts_partner_router)
 # Monthly cost reconciliation against the provider usage pull (#348)
 from collector.cost_reconciliation import (
+    admin_router as cost_reconciliation_admin_router,
+)
+from collector.cost_reconciliation import (
     partner_router as cost_reconciliation_partner_router,
 )
 
 app.include_router(cost_reconciliation_partner_router)
+app.include_router(cost_reconciliation_admin_router)
 
 # Platform signal: provider org usage pull (admin trigger)
 from collector.provider_usage_admin import router as provider_usage_router

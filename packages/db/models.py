@@ -175,6 +175,10 @@ class AIUsageEvent(Base):
     # provider_reported, or a framework name when the framework's own cost
     # was used.
     cost_source = Column(Text)
+    # The catalog list price of the call when `cost` is a negotiated price
+    # (#348, cost_source "negotiated"); NULL when `cost` is the list price
+    # itself or the list price is not known. FOCUS ListCost.
+    list_cost = Column(Numeric(10, 6))
     service_tier = Column(Text)
     # SDK framework integration that reported the call (langchain, ...).
     framework = Column(Text)
@@ -1296,6 +1300,14 @@ class CostReconciliation(Base):
     variance_pct = Column(Float)
     threshold_pct = Column(Float, nullable=False)
     flagged = Column(Boolean, nullable=False, default=False, server_default="false")
+    # When the row last became flagged (063); the cost.reconciliation_gap
+    # webhook event is keyed on it. NULL while not flagged.
+    flagged_at = Column(TIMESTAMP(timezone=True))
+    # A person (through an admin token or partner credential) saw the gap.
+    # Kept across re-runs while the row stays flagged. acknowledged_by names
+    # the credential (partner:<id>, admin_token:<id>), never a person.
+    acknowledged_at = Column(TIMESTAMP(timezone=True))
+    acknowledged_by = Column(Text)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
 
