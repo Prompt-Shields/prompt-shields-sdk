@@ -212,6 +212,13 @@ class AIUsageEvent(Base):
     # What the call would have cost on the baseline model (baseline_id).
     counterfactual_cost = Column(Numeric(10, 6))
     baseline_id = Column(Text)
+    # The remaining §7.12 per-call fields (#25): the price catalog version
+    # the cost came from; the cost split by component ({"input": 0.0001,
+    # "output": 0.0003, ...}, USD, numbers only; none_as_null: absent stores
+    # SQL NULL); and the shadow evaluation's quality score in [0, 1].
+    price_catalog_version = Column(Text)
+    cost_breakdown = Column(JSONB(none_as_null=True))
+    shadow_eval_score = Column(Numeric(7, 6))
     # Per-call id from the SDK or gateway (#43): what call feedback names.
     call_id = Column(Text)
     # Spend budgets (#28 gateway, #29 SDK; schemas/budget/README.md), all
