@@ -723,7 +723,17 @@ class AttemptSpan(ChatSpan):
         # fails as a whole gets error.type on the call span (end()).
         return
 
-    def finish(self, fields: Mapping[str, Any] | None = None) -> None:
+    def finish(
+        self,
+        fields: Mapping[str, Any] | None = None,
+        *,
+        messages: Any = None,
+        outputs: Any = None,
+        end_time: int | None = None,
+    ) -> None:
+        # Same signature as ChatSpan.finish: the clients pass messages and
+        # outputs for content capture (#416). end_time is ignored: the call
+        # span ends when the routed call ends.
         if self._ended:
             return
         self._ended = True
@@ -733,6 +743,9 @@ class AttemptSpan(ChatSpan):
         try:
             self._routed._served(self._record, self._vendor)
             self.record(fields)
+            if messages is not None or outputs is not None:
+                self.record_content(messages, outputs,
+                                    (fields or {}).get("finish_reasons"))
         except Exception:
             logger.debug("routed span finish failed", exc_info=True)
         self._routed.end()
