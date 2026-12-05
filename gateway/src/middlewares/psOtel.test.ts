@@ -156,6 +156,17 @@ describe('buildGenAISpan', () => {
     expect(environment).toBe('prod');
   });
 
+  test('the count of pseudonymised values (#350), only when set', () => {
+    expect(
+      attrsOf(buildGenAISpan({ ...base, pseudonymisedEntities: 3 })!.span)[
+        'ps.pseudonymised.entities'
+      ]
+    ).toBe(3);
+    expect(
+      attrsOf(buildGenAISpan(base)!.span)['ps.pseudonymised.entities']
+    ).toBeUndefined();
+  });
+
   test('content is never attached by default', () => {
     const json = JSON.stringify(buildGenAISpan(base));
     expect(json).not.toContain('secret');

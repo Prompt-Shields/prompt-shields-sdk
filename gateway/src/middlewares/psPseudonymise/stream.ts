@@ -15,6 +15,7 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 /*
  * Restorer keys (one restorer per streamed field):
  *   c|r <choice>           chat delta content / refusal
+ *   x <choice>             legacy completions choice text
  *   t <choice> <tool>      chat tool-call arguments (JSON)
  *   f <choice>             chat legacy function_call arguments (JSON)
  *   a|j <block>            Anthropic text / partial_json (JSON)
@@ -23,7 +24,7 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
  *   C <out>                Responses custom_tool_call_input delta
  */
 const JSON_CODES = new Set(['t', 'f', 'j', 'J']);
-const CHAT_CODES = new Set(['c', 'r', 't', 'f']);
+const CHAT_CODES = new Set(['c', 'r', 't', 'f', 'x']);
 const RESPONSES_CODES = new Set(['o', 'R', 'J', 'C']);
 
 // Responses delta event -> [code, its done event, the done event's field].
@@ -138,7 +139,8 @@ export class ChunkRestorer {
       return [chunk];
     }
 
-    // Chat Completions chunks.
+    // Chat Completions chunks (and legacy completions chunks, whose
+    // choices carry `text` instead of a delta).
     if (!Array.isArray(chunk.choices)) return [chunk];
     for (const choice of chunk.choices) {
       if (!isObj(choice)) continue;
@@ -146,6 +148,11 @@ export class ChunkRestorer {
       const delta = choice.delta;
       // Where each field of this choice was written in this chunk.
       const fed = new Map<string, [Json, string]>();
+      if (typeof choice.text === 'string') {
+        const key = `x|${index}`;
+        choice.text = this.#feed(key, choice.text, chunk);
+        fed.set(key, [choice, 'text']);
+      }
       if (isObj(delta)) {
         for (const [code, name] of [
           ['c', 'content'],
@@ -225,6 +232,11 @@ function synthetic(key: string, last: Json, text: string): Json {
   const choice = choiceOf(chunk, a);
   chunk.choices = [choice];
   choice.finish_reason = null;
+  if (code === 'x') {
+    choice.text = text;
+    if (choice.logprobs !== undefined) choice.logprobs = null;
+    return chunk;
+  }
   const delta = choice.delta;
   for (const name of ['content', 'refusal', 'tool_calls', 'function_call'])
     if (delta[name] !== undefined && delta[name] !== null) delta[name] = null;

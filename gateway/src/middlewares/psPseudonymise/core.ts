@@ -69,8 +69,24 @@ export interface PseudonymisationStats {
   unknown: number;
 }
 
-/** The request shapes the gateway pseudonymises. */
-export type Surface = 'chat' | 'messages' | 'responses';
+/**
+ * The request shapes the gateway pseudonymises. `completions` (legacy
+ * /v1/completions) and `embeddings` (#350 follow-up) have no SDK
+ * counterpart, so no cross-language vectors; embeddings answer with
+ * vectors only, so nothing is restored.
+ */
+export type Surface =
+  | 'chat'
+  | 'messages'
+  | 'responses'
+  | 'completions'
+  | 'embeddings';
+
+/** The prompt fields of the completions and embeddings surfaces, in walk order. */
+export const TEXT_INPUT_FIELDS: Partial<Record<Surface, string[]>> = {
+  completions: ['prompt', 'suffix'],
+  embeddings: ['input'],
+};
 
 export class Pseudonymisation {
   #byToken = new Map<string, string>();
@@ -185,10 +201,22 @@ export class Pseudonymisation {
    * A request body for `surface`, pseudonymised (a new object; the input
    * is not changed). Chat Completions: `messages` and `prediction`.
    * Anthropic Messages: `system` and `messages`. Responses: `instructions`,
-   * then `input`, then `prompt.variables`.
+   * then `input`, then `prompt.variables`. Completions: `prompt`, then
+   * `suffix`. Embeddings: `input` (strings, and the `text` of multimodal
+   * inputs). Token-id prompts and inputs are kept as they are (see
+   * `hasTokenInput`).
    */
   pseudonymiseBody(surface: Surface, body: Json): Json {
     if (!isObj(body)) return body;
+    const textFields = TEXT_INPUT_FIELDS[surface];
+    if (textFields) {
+      for (const name of textFields) walkTextInput(body[name], this.reserve);
+      const next: Json = { ...body };
+      for (const name of textFields)
+        if (body[name] !== undefined)
+          next[name] = walkTextInput(body[name], this.replace);
+      return next;
+    }
     if (surface === 'responses') {
       walkResponsesRequest(body, this.reserve);
       return walkResponsesRequest(body, this.replace);
@@ -240,7 +268,7 @@ export class Pseudonymisation {
   /**
    * A whole (not streamed) response, restored in place and returned. Chat
    * Completions: each choice's `content`, `refusal` and tool-call
-   * `arguments`. Anthropic Messages: `text` blocks and `tool_use` input.
+   * `arguments` (legacy completions: each choice's `text`). Anthropic Messages: `text` blocks and `tool_use` input.
    * Responses: output messages' text and refusal parts, function-call
    * arguments and custom tool input, and `output_text`. Thinking and
    * reasoning are left as they are.
@@ -249,6 +277,9 @@ export class Pseudonymisation {
     if (!isObj(response)) return response;
     if (Array.isArray(response.choices)) {
       for (const choice of response.choices) {
+        // Legacy completions: the choice's text.
+        if (isObj(choice) && typeof choice.text === 'string')
+          choice.text = this.restore(choice.text);
         const message = isObj(choice) ? choice.message : undefined;
         if (!isObj(message)) continue;
         for (const name of ['content', 'refusal'])
@@ -539,4 +570,38 @@ export function walkResponsesRequest(body: Json, text: TextFn): Json {
     out.prompt = { ...body.prompt, variables: replaced };
   }
   return out;
+}
+
+/**
+ * A completions `prompt` / `suffix` or embeddings `input` with `text`
+ * applied: a string, a list of strings, or (embeddings) multimodal inputs,
+ * whose `text`, `image.text` and `video.text` are walked. Token ids
+ * (numbers), images and videos are kept as they are.
+ */
+export function walkTextInput(value: Json, text: TextFn, depth = 0): Json {
+  if (typeof value === 'string') return text(value);
+  if (depth >= MAX_DEPTH) return value;
+  if (Array.isArray(value))
+    return value.map((v) => walkTextInput(v, text, depth + 1));
+  if (!isObj(value)) return value;
+  const out: Json = { ...value };
+  if (typeof out.text === 'string') out.text = text(out.text);
+  for (const name of ['image', 'video'])
+    if (isObj(out[name]) && typeof out[name].text === 'string')
+      out[name] = { ...out[name], text: text(out[name].text) };
+  return out;
+}
+
+/**
+ * True when a completions or embeddings request sends token ids (a number,
+ * an array of numbers or of arrays of numbers) as its prompt or input: the
+ * gateway cannot see the text those tokens spell, so it cannot replace it.
+ */
+export function hasTokenInput(surface: Surface, body: Json): boolean {
+  const fields = TEXT_INPUT_FIELDS[surface];
+  if (!fields || !isObj(body)) return false;
+  const tokens = (v: Json, depth: number): boolean =>
+    typeof v === 'number' ||
+    (depth < 2 && Array.isArray(v) && v.some((x) => tokens(x, depth + 1)));
+  return fields.some((name) => tokens(body[name], 0));
 }

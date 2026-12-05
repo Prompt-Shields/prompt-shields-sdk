@@ -5,6 +5,10 @@
  */
 
 import {
+  PSEUDONYMISED_KEY,
+  PseudonymisedMark,
+} from './psPseudonymise/contextKeys';
+import {
   inputTokensOf,
   observeStream,
   StreamSummary,
@@ -132,6 +136,9 @@ interface TelemetryEvent {
   // PII categories the central policy's input guardrails found (#349),
   // as the SDK reports them.
   detected_pii_types?: string[];
+  // Distinct PII values the gateway pseudonymised in the prompt (#350), a
+  // count only; absent when it replaced none.
+  pseudonymised_entities?: number;
   // Response cache (#33): the call's lookup, see cacheLookupFields.
   cache_status?: string;
   est_tokens_saved?: number;
@@ -964,6 +971,12 @@ export function psTelemetry() {
       const guardrailPii = c.get('psGuardrailPii');
       if (Array.isArray(guardrailPii) && guardrailPii.length)
         event.detected_pii_types = guardrailPii;
+
+      const pseudonymised = c.get(PSEUDONYMISED_KEY as any) as
+        | PseudonymisedMark
+        | undefined;
+      if (pseudonymised?.entities)
+        event.pseudonymised_entities = pseudonymised.entities;
 
       const budget = c.get('psBudget');
       if (budget) {

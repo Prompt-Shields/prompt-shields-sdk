@@ -8,3 +8,14 @@
  * instead, so original values only ever reach the client.
  */
 export const UNRESTORED_RESPONSE_KEY = 'psPseudonymiseUnrestored';
+
+/**
+ * PSEUDONYMISED_KEY: set on a call whose prompt psPseudonymise replaced
+ * values in, to `{ entities }` (distinct values replaced, a count only).
+ * ps-telemetry reports it as `pseudonymised_entities`, psOtel as
+ * `ps.pseudonymised.entities`.
+ */
+export const PSEUDONYMISED_KEY = 'psPseudonymised';
+export interface PseudonymisedMark {
+  entities: number;
+}

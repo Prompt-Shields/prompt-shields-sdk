@@ -360,8 +360,9 @@ describe('psPseudonymise: on', () => {
   });
 
   test.each([
-    ['/v1/embeddings', { input: EMAIL }],
-    ['/v1/completions', { prompt: EMAIL }],
+    ['/v1/embeddings', { input: [1, 2, 3] }],
+    ['/v1/completions', { prompt: [[1, 2]] }],
+    ['/v1/images/generations', { prompt: EMAIL }],
     ['/v1/some/proxied/path', { x: EMAIL }],
     ['/v1/responses', { input: EMAIL, previous_response_id: 'resp_1' }],
     ['/v1/responses', { input: EMAIL, conversation: 'conv_1' }],
@@ -407,9 +408,9 @@ describe('psPseudonymise: on', () => {
       { enabled: true, onUnsupported: 'passthrough' },
       () => new Response('ok')
     );
-    expect((await post(app, '/v1/embeddings', { input: EMAIL })).status).toBe(
-      200
-    );
+    expect(
+      (await post(app, '/v1/images/generations', { prompt: EMAIL })).status
+    ).toBe(200);
     expect(seen.raw).toContain(EMAIL);
   });
 
