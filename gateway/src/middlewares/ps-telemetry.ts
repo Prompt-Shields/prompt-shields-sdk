@@ -46,7 +46,7 @@ import {
   servedTargetOf,
 } from './psServedTarget';
 import { RoutePolicy } from './router/types';
-import { activePolicyVersion, centralPriceBook } from './policyPull/state';
+import { centralPolicyVersionFor, centralPriceBook } from './policyPull/state';
 import { capturePayload } from './psPayloadLogging';
 import { scrubOutput } from './psGuardrails/scrub';
 import { COST_SOURCE_NEGOTIATED, negotiatedCost } from './policyPull/prices';
@@ -596,10 +596,14 @@ async function sendTelemetry(event: TelemetryEvent): Promise<void> {
   await psTelemetrySender.send(priced);
 }
 
-/** The event with `policy_version` (#340) when a policy version is known. */
+/**
+ * The event with `policy_version` (#340) when a policy version is known:
+ * the effective version of the project or team the call names when the
+ * central policy has one for it, else the tenant's (or the route file's).
+ */
 export function withPolicyVersion(event: TelemetryEvent): TelemetryEvent {
   if (event.policy_version) return event;
-  const version = activePolicyVersion();
+  const version = centralPolicyVersionFor(event.team, event.project);
   return version ? { ...event, policy_version: version } : event;
 }
 
