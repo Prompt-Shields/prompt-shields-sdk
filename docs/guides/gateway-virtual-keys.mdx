@@ -153,7 +153,13 @@ endpoints work.
   `budget_exceeded` with `Retry-After`. Counters live in the rate-limit and
   budget stores: shared through Redis (`PS_RATELIMIT_REDIS_URL`,
   `PS_BUDGET_REDIS_URL`, else `REDIS_CONNECTION_STRING`), otherwise per
-  replica. With Redis down, both count in the replica's memory (open).
+  replica. With Redis down (both are `on_store_error: open`), the key's
+  rate limits count in the replica's memory, but its budget is not checked
+  or counted until Redis answers again: calls pass. A key whose budget can
+  block or downgrade is refused (403 `virtual_key_budget_unmetered_route`)
+  on routes the budget does not meter: the pass-through proxy
+  (`/v1/proxy/*` and other `/v1/*` POSTs), `/v1/prompts/*`, and batch and
+  fine-tuning job creation.
 - **Failover.** A 429 from the provider moves the call to the provider's
   next pool credential, same model, before the router's model fallback or
   anything else. 401 and 403 move on too and mark the credential unhealthy

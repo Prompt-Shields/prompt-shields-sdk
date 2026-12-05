@@ -339,6 +339,55 @@ describe('psBudget: the key own budget', () => {
     expect((await chat(app)).status).toBe(200);
     expect(read).not.toHaveBeenCalled();
   });
+
+  test('a key with a blocking budget is refused on routes the budget cannot meter', async () => {
+    let key: Record<string, unknown> | undefined = {
+      id: 'vk-12',
+      budget: { window: 'day', limit_usd: 5, mode: 'block' },
+    };
+    const app = appWith(psBudget({ now: () => NOW }), () => key);
+    for (const path of [
+      '/v1/proxy/chat/completions',
+      '/v1/some/provider/path',
+      '/v1/prompts/p-1/completions',
+      '/v1/batches',
+      '/v1/fine_tuning/jobs',
+    ])
+      app.post(path, (c) => c.json({ ok: true }));
+    app.post('/v1/files', (c) => c.json({ ok: true }));
+    app.post('/v1/messages/count_tokens', (c) => c.json({ ok: true }));
+    const post = (path: string) =>
+      app.request(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+    for (const path of [
+      '/v1/proxy/chat/completions',
+      '/v1/some/provider/path',
+      '/v1/prompts/p-1/completions',
+      '/v1/batches',
+      '/v1/fine_tuning/jobs',
+    ]) {
+      const res = await post(path);
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as any).error.code).toBe(
+        'virtual_key_budget_unmetered_route'
+      );
+    }
+    // Calls that spend nothing, and metered model calls, still pass.
+    expect((await post('/v1/files')).status).toBe(200);
+    expect((await post('/v1/messages/count_tokens')).status).toBe(200);
+    expect((await chat(app)).status).toBe(200);
+    // A warn budget never blocks, so it does not refuse either; nor does a
+    // key without a budget, or no key.
+    for (key of [
+      { id: 'vk-13', budget: { window: 'day', limit_usd: 5, mode: 'warn' } },
+      { id: 'vk-14' },
+      undefined,
+    ])
+      expect((await post('/v1/proxy/chat/completions')).status).toBe(200);
+  });
 });
 
 class FakeShared implements SharedPoolHealth {
