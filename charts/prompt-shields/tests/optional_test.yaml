@@ -75,6 +75,26 @@ tests:
             secretRef:
               name: ps-collector
 
+  - it: runs the monthly cost reconciliation when enabled
+    template: templates/cronjobs.yaml
+    set:
+      cronJobs.jobs.auditPurge.enabled: false
+      cronJobs.jobs.retentionPurge.enabled: false
+      cronJobs.jobs.spendAnomaly.enabled: false
+      cronJobs.jobs.costReconciliation.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: ps-prompt-shields-cost-reconciliation
+      - equal:
+          path: spec.schedule
+          value: "47 5 3 * *"
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].command
+          value: ["python", "-m", "collector.cost_reconciliation", "--all-tenants"]
+
   - it: refuses webhook delivery in both the worker and a CronJob
     template: templates/worker-deployment.yaml
     set:

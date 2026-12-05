@@ -1150,6 +1150,25 @@ async def test_cost_reconciliation_job_and_partner_api_under_rls(rls_db, caplog)
         listed = await c.get("/partner/v1/cost-reconciliations?month=2026-10", headers=head)
         assert listed.status_code == 200, listed.text
         assert [x["flagged"] for x in listed.json()["data"]] == [True]
+    row_id = uuid.UUID(listed.json()["data"][0]["id"])
+
+    # Tenant B cannot see (so cannot acknowledge) A's row, even by id.
+    async with rls_db["plain"]() as s:
+        await rls.set_tenant(s, b)
+        assert await cost_reconciliation._load(s, a, row_id) is None
+    async with rls_db["plain"]() as s:
+        await rls.set_tenant(s, a)
+        row = await cost_reconciliation._load(s, a, row_id)
+        assert await cost_reconciliation.acknowledge(s, row, "partner:test")
+        await s.commit()
+    # A re-run under RLS updates the row in place and keeps the acknowledgement.
+    summary = await cost_reconciliation.run_all_tenants(
+        rls_db["plain"], month=date(2026, 10, 1), now=datetime(2026, 11, 3, tzinfo=UTC))
+    assert summary["tenants"][str(a)]["newly_flagged"] == 0
+    async with rls_db["plain"]() as s:
+        await rls.set_tenant(s, a)
+        row = await cost_reconciliation._load(s, a, row_id)
+        assert row is not None and row.acknowledged_by == "partner:test"
 
 
 async def test_usage_rollup_job_and_series_under_rls(rls_db, caplog):

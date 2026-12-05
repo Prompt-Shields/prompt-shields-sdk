@@ -75,7 +75,8 @@ export function toAnthropicStopReason(
 export function transformChatCompletionsToMessages(
   response: ChatCompletionResponse | ErrorResponse,
   responseStatus: number,
-  provider: string
+  provider: string,
+  requestedModel?: string
 ): MessagesResponse | ErrorResponse {
   // PS fork (#73): errors use the Anthropic error envelope; a body that is
   // not an object is a failed request (api_error), not a 500
@@ -188,7 +189,13 @@ export function transformChatCompletionsToMessages(
     type: 'message',
     role: 'assistant',
     content,
-    model: typeof body.model === 'string' ? body.model : (undefined as any),
+    // PS fork (#73): as in the stream (#208), a provider answer without a
+    // model (e.g. Gemini without modelVersion) reports the requested model;
+    // `model` is required in a Messages response.
+    model:
+      (typeof body.model === 'string' && body.model) ||
+      requestedModel ||
+      (undefined as any),
     stop_reason: toAnthropicStopReason(finishReason, toolBlocks.length > 0),
     stop_sequence: null,
     usage,

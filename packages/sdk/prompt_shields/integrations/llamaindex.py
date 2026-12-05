@@ -24,6 +24,12 @@ An LLM call made inside another one (`CustomLLM.chat` calling `complete`,
 a structured LLM wrapping another LLM) is reported once, by the innermost
 call. See `prompt_shields.integrations` for delivery and double-counting
 rules.
+
+With the `opentelemetry` extra installed, each reported LLM call also gets a
+`chat {model}` span (prompt_shields.tracing), current while the call runs, so
+a provider SDK patched by `instrument()` adds no second span and an OTLP
+exporter puts its attributes on this one. A call inside another LlamaIndex
+call, or inside a LangChain chat run, is covered by the outer span.
 """
 
 import inspect
@@ -46,7 +52,7 @@ from llama_index.core.instrumentation.event_handlers import BaseEventHandler
 from llama_index.core.instrumentation.span import SimpleSpan
 from llama_index.core.instrumentation.span_handlers import BaseSpanHandler
 
-from prompt_shields import instrumentation
+from prompt_shields import instrumentation, otlp, tracing
 from prompt_shields.instrumentation import (
     _FRAMEWORK_CALL,
     FrameworkCall,
@@ -121,6 +127,8 @@ class PromptShieldsEventHandler(BaseEventHandler):
     _spans: Any = PrivateAttr(default_factory=OrderedDict)
     # span id -> runs started in it (one, unless spans are not unique)
     _runs: Any = PrivateAttr(default_factory=OrderedDict)
+    # OpenTelemetry chat spans (#385), keyed by run
+    _otel: Any = PrivateAttr(default_factory=tracing.RunSpans)
 
     @classmethod
     def class_name(cls) -> str:
@@ -146,9 +154,11 @@ class PromptShieldsEventHandler(BaseEventHandler):
                 runs = list(self._runs.get(id_) or ())
             if inspect.isgenerator(result) or inspect.isasyncgen(result):
                 # A stream: the provider is called when it is iterated,
-                # maybe in another context. Bind the call to the generator.
+                # maybe in another context. Bind the call to the generator;
+                # its span stays open but stops being current here.
                 for run in runs:
                     defer_framework_call(run.fc, result)
+                    self._otel.deactivate(run)
         except Exception as e:  # noqa: BLE001 - fail-open
             logger.debug(f"LlamaIndex handler error: {e}")
 
@@ -207,13 +217,22 @@ class PromptShieldsEventHandler(BaseEventHandler):
         run = _Run(fc, span_id, _vendor(model_dict.get("class_name")),
                    model_dict.get("model") or model_dict.get("model_name"),
                    messages)
+        dropped_runs = []
         with self._lock:
             self._runs.setdefault(span_id, []).append(run)
             while len(self._runs) > _MAX_TRACKED:
                 _, dropped = self._runs.popitem(last=False)
-                for old in dropped:
-                    old.fc.finished = True
-                    forget_framework_call(old.fc)
+                dropped_runs.extend(dropped)
+        for old in dropped_runs:
+            old.fc.finished = True
+            forget_framework_call(old.fc)
+            self._otel.end(old)
+        # One span per model call: none under an outer LlamaIndex call or
+        # another integration's chat span (LangChain's LlamaIndex LLM).
+        if outer is None and tracing.current_chat_span() is None:
+            self._otel.start(run, None, "chat", None, vendor=run.vendor,
+                             model=run.model if isinstance(run.model, str) else None)
+            fc.chat_span = self._otel.span_of(run)
 
     def _enclosing_run(self, entry: Any) -> "_Run | None":
         """The unfinished run of an ancestor span, if any (lock held)."""
@@ -255,17 +274,30 @@ class PromptShieldsEventHandler(BaseEventHandler):
 
     def _end(self, event: Any) -> None:
         run = self._take(getattr(event, "span_id", None))
-        if run is None or run.fc.captured:
+        if run is None:
             return
-        latency_ms = int((time.monotonic() - run.start) * 1000)
-        emit(run.fc, vendor=run.vendor, model=run.model, messages=run.messages,
-             latency_ms=latency_ms,
-             adapter_fields=_extract(getattr(event, "response", None), run.vendor))
+        response = getattr(event, "response", None)
+        fields = _extract(response, run.vendor)
+        try:
+            if not run.fc.captured:
+                latency_ms = int((time.monotonic() - run.start) * 1000)
+                # Before the span ends: the OTLP export attaches to it.
+                emit(run.fc, vendor=run.vendor, model=run.model,
+                     messages=run.messages, latency_ms=latency_ms,
+                     adapter_fields=fields,
+                     sdk_span=self._otel.span_of(run) or otlp._CURRENT)
+        finally:
+            self._otel.end(
+                run, fields=fields, messages=run.messages,
+                outputs=_outputs(response) if tracing.capture_content() else None)
 
     def _fail(self, event: Any) -> None:
         span_id = getattr(event, "span_id", None)
-        while self._take(span_id) is not None:
-            pass
+        error = getattr(event, "exception", None)
+        if not isinstance(error, BaseException):
+            error = "_OTHER"
+        while (run := self._take(span_id)) is not None:
+            self._otel.end(run, error=error)
 
 
 class PromptShieldsSpanHandler(BaseSpanHandler[SimpleSpan]):
@@ -308,6 +340,14 @@ def _role(message: Any) -> str | None:
     role = getattr(message, "role", None)
     role = getattr(role, "value", role)
     return role if isinstance(role, str) else None
+
+
+def _outputs(response: Any) -> list[str]:
+    """The answer text of a `ChatResponse` / `CompletionResponse`."""
+    text = getattr(response, "text", None)  # CompletionResponse
+    if not isinstance(text, str):
+        text = text_of(getattr(getattr(response, "message", None), "content", None))
+    return [text] if text else []
 
 
 def _vendor(class_name: Any) -> str:
@@ -498,3 +538,4 @@ def _remove(handlers: Any) -> None:
     for run in runs:
         run.fc.finished = True
         forget_framework_call(run.fc)
+        events._otel.end(run)
