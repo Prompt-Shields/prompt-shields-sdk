@@ -1101,7 +1101,8 @@ def test_payload_logging_schemas_match_serializers():
     out = payload_logging.call_payload_dict(row, {"request": 1, "response": 2})
     assert _props("CallPayload") == set(out) == set(SCHEMAS["CallPayload"]["required"])
     assert _props("PayloadIngestRequest") == {
-        "call_id", "route", "status_code", "error", "user_id", "request", "response"
+        "call_id", "route", "status_code", "error", "user_id", "request", "response",
+        "request_bytes", "response_bytes",
     }
     op = SPEC["paths"]["/partner/v1/calls/{call_id}"]["get"]
     assert op["security"][0] == {"OAuth2": [payload_logging.READ_SCOPE]}

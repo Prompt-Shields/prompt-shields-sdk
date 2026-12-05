@@ -54,14 +54,14 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from db.models import Policy, PolicyVersion, Project, Team
+from db.models import Policy, PolicyVersion, Project, Team, Tenant
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from collector import policy_doc, tenant_keys
+from collector import payload_policy, policy_doc, tenant_keys
 from collector.admin_auth import AdminPrincipal, add_audit, created_by, require_admin
 from collector.auth import resolve_tenant
 from collector.sanitize import BoundedJsonRoute, StorableStr
@@ -656,7 +656,28 @@ async def effective_bundle(db: AsyncSession, tenant_id: UUID) -> dict:
             )
         ).all()
     }
-    return policy_doc.build_bundle(tenant, teams, projects)
+    tenant_settings = (
+        await db.execute(select(Tenant.settings).where(Tenant.id == tenant_id))
+    ).scalar_one_or_none()
+    return policy_doc.build_bundle(
+        tenant, teams, projects, gateway_payload_logging(tenant_id, tenant_settings)
+    )
+
+
+def gateway_payload_logging(tenant_id: UUID, tenant_settings: Any) -> dict | None:
+    """The tenant's payload logging setting as the bundle carries it to
+    gateways (#352), or None while it is off. Retention is the collector's
+    business and is left out."""
+    config = payload_policy.config_from_settings(tenant_settings)
+    if config.mode == "off":
+        return None
+    return {
+        "mode": config.mode,
+        "sample_rate": config.sample_rate,
+        "on_error_only": config.on_error_only,
+        "routes": list(config.routes),
+        "sample_key": str(tenant_id),
+    }
 
 
 async def project_effective(

@@ -30,6 +30,7 @@ import {
   startPolicyPull,
 } from './middlewares/policyPull/puller';
 import { psMcpTelemetrySender } from './mcp/telemetry';
+import { payloadSender } from './middlewares/psPayloadLogging';
 import { initEgressGuard } from './utils/egressGuard';
 
 // Extract the port number from the command line arguments
@@ -310,6 +311,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
         Promise.all([
           psTelemetrySender.shutdown(),
           psMcpTelemetrySender.shutdown(),
+          payloadSender.shutdown(),
         ])
       )
       .then(() => flushSecurityLogsExporter())
