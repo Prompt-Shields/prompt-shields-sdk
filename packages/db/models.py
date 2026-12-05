@@ -900,7 +900,9 @@ class InferenceCredential(Base):
     ``sealed_key`` is the key encrypted with AES-256-GCM under a random data
     key of its own, authenticated with the tenant, row id and provider;
     ``wrapped_dek`` is that data key wrapped by the key-encryption key named
-    in ``kek_ref`` (``local:<kid>`` or ``azure-keyvault:<alg>:<key id>``).
+    in ``kek_ref`` (``local:<kid>``, ``azure-keyvault:<alg>:<key id>``,
+    ``aws-kms:<key ARN>``, ``gcp-kms:<key version>`` or
+    ``vault-transit:<mount>/<key>:v<n>``).
     Rotating the KEK rewraps ``wrapped_dek`` only. The key is write-only:
     the API returns ``key_hint`` (last four characters) and
     ``key_fingerprint`` (sha256(key)[:16], the SDK's api_key_fingerprint),
@@ -925,6 +927,11 @@ class InferenceCredential(Base):
     rotated_at = Column(TIMESTAMP(timezone=True))
     rewrapped_at = Column(TIMESTAMP(timezone=True))
     last_used_at = Column(TIMESTAMP(timezone=True))
+    # credential.expiring webhooks: the smallest notice (days before expiry)
+    # already sent, and the expires_at it was sent for. A new expires_at
+    # (PATCH, rotate) starts the notices over.
+    expiry_notice_days = Column(SmallInteger)
+    expiry_notice_for = Column(TIMESTAMP(timezone=True))
 
     __table_args__ = (
         UniqueConstraint(

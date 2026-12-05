@@ -8,7 +8,7 @@ description: Give callers a revocable gateway key instead of provider keys; the 
 A **virtual key** (`ps-vk-...`) is what a team, project or service account
 holds instead of a provider key. The gateway resolves it with the
 collector, sends the provider a key from the virtual key's **credential
-pool** (keys stored in the [inference credential vault](/api-reference)),
+pool** (keys stored in the [inference credential vault](/guides/credential-vault)),
 and attributes the call to the key's team, project and principal. The
 provider key never leaves the gateway's memory: it is not in responses,
 errors, logs or telemetry.
