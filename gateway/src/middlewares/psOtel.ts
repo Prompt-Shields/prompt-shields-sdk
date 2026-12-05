@@ -37,9 +37,13 @@
  * Langfuse and other OTLP backends (#386): each span also carries the call's
  * cost from the shared price table (`gen_ai.usage.cost`, `ps.cost.usd`), the
  * caller's `X-PS-Session-Id` (`gen_ai.conversation.id`, `session.id`) and a
- * SHA-256 hash of the user (`ps.user.hash`, `user.id`: the OIDC subject hash,
- * else the hash of the caller-declared, unverified `X-PS-User-Id`, which never
- * replaces a verified subject; the raw id is never sent). With
+ * hash of the user (`ps.user.hash`, `user.id`: the OIDC subject hash, else the
+ * hash of the caller-declared, unverified `X-PS-User-Id`, which never
+ * replaces a verified subject; the raw id is never sent). The `X-PS-User-Id`
+ * hash is HMAC-SHA-256 keyed with `PS_USER_HASH_SALT` (the same key and
+ * algorithm as the SDK's OTLP user hash, so both sides agree); unset, it stays
+ * plain SHA-256 as before, which can be reversed for guessable ids such as
+ * emails, and the gateway warns once. With
  * `PS_OTEL_LANGFUSE=true` the `langfuse.*` attributes Langfuse maps are added,
  * and the endpoint and Basic auth can come from `LANGFUSE_PUBLIC_KEY`,
  * `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST`. Captured content (opt-in) goes
@@ -84,6 +88,8 @@ export interface OtelConfig {
   maxQueue: number;
   /** Add the `langfuse.*` attributes (PS_OTEL_LANGFUSE=true). */
   langfuse?: boolean;
+  /** HMAC key for the `X-PS-User-Id` hash (PS_USER_HASH_SALT). */
+  userHashSalt?: string;
 }
 
 const truthy = (v?: string) => /^(1|true|yes|on)$/i.test((v || '').trim());
@@ -166,6 +172,7 @@ export function otelConfig(
     flushMs: posInt(env.PS_OTEL_FLUSH_MS, 5000),
     maxQueue: posInt(env.PS_OTEL_MAX_QUEUE, 2048),
     langfuse,
+    userHashSalt: (env.PS_USER_HASH_SALT || '').trim() || undefined,
   };
 }
 
@@ -712,26 +719,46 @@ export function sessionIdOf(
 }
 
 /** Hex SHA-256 of a user id (never sent itself). */
-export async function userIdHash(id: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(id)
-  );
+export async function userIdHash(id: string, salt?: string): Promise<string> {
+  const data = new TextEncoder().encode(id);
+  const digest = salt
+    ? await crypto.subtle.sign(
+        'HMAC',
+        await crypto.subtle.importKey(
+          'raw',
+          new TextEncoder().encode(salt),
+          { name: 'HMAC', hash: 'SHA-256' },
+          false,
+          ['sign']
+        ),
+        data
+      )
+    : await crypto.subtle.digest('SHA-256', data);
   return Array.from(new Uint8Array(digest), (b) =>
     b.toString(16).padStart(2, '0')
   ).join('');
 }
 
+let warnedUnsalted = false;
+
+/** Test helper: warn about an unsalted user hash again. */
+export function _resetUserHashWarningForTests() {
+  warnedUnsalted = false;
+}
+
 /**
  * The span's user hash: the OIDC subject hash (unless
- * PS_OIDC_TELEMETRY_SUBJECT=off), else the SHA-256 of `X-PS-User-Id`.
+ * PS_OIDC_TELEMETRY_SUBJECT=off), else the hash of `X-PS-User-Id`:
+ * HMAC-SHA-256 keyed with `salt` (PS_USER_HASH_SALT), or plain SHA-256 with a
+ * one-time warning when no salt is set (backwards compatible).
  */
 export async function userHashOf(
   headers: Record<string, string | undefined>,
   oidcIdentity?: {
     subjectHash?: string;
     config?: { telemetrySubject?: string };
-  }
+  },
+  salt?: string
 ): Promise<string | undefined> {
   if (oidcIdentity?.subjectHash) {
     return oidcIdentity.config?.telemetrySubject === 'off'
@@ -739,7 +766,16 @@ export async function userHashOf(
       : oidcIdentity.subjectHash;
   }
   const raw = (headers['x-ps-user-id'] || '').trim();
-  return raw ? userIdHash(raw) : undefined;
+  if (!raw) return undefined;
+  if (!salt && !warnedUnsalted) {
+    warnedUnsalted = true;
+    console.warn(
+      '[PS OTel] PS_USER_HASH_SALT is not set: X-PS-User-Id is exported as an ' +
+        'unsalted SHA-256, which can be reversed for guessable ids such as ' +
+        'emails. Set PS_USER_HASH_SALT to a secret to export an HMAC instead.'
+    );
+  }
+  return userIdHash(raw, salt);
 }
 
 /** The `langfuse.*` span attributes Langfuse's OTel ingestion maps. */
@@ -998,7 +1034,11 @@ export function psOtel(
 
       let userHash: string | undefined;
       try {
-        userHash = await userHashOf(headers, c.get('psOidcIdentity'));
+        userHash = await userHashOf(
+          headers,
+          c.get('psOidcIdentity'),
+          config.userHashSalt
+        );
       } catch {
         userHash = undefined;
       }
