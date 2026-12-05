@@ -819,8 +819,9 @@ components:
           nullable: true
           description: |
             Value of `group_by`: user id hash, team id, project id, use case,
-            calling service, model, provider, API surface, asset id or the
-            value of the tag. Null for `group_by=none` and for events that
+            calling service, model, provider, API surface, asset id, model
+            family, cloud project, cloud account or the value of the tag.
+            Null for `group_by=none` and for events that
             did not report the dimension (unattributed spend for team,
             project, service and tags).
           example: gpt-4o
@@ -905,7 +906,9 @@ components:
           properties:
             key:
               type: string
-              description: Team id, project id, user id hash, calling service or tag value
+              description: |
+                Team id, project id, user id hash, calling service, model
+                family, cloud project, cloud account or tag value
             name:
               type: string
               nullable: true
@@ -3506,9 +3509,8 @@ components:
           description: |
             Rows changed per table (`ai_usage_events`; `usage_rollups`, the
             hourly and daily rollup rows, when the user's hash is known;
-            `call_feedback`; `gateway_security_events`; `trace_spans`;
-            `call_payloads`; for a `user_id` also `mcp_tool_usage`); zeros
-            on a repeat
+            `call_feedback`; `mcp_tool_usage`; `gateway_security_events`;
+            `trace_spans`; `call_payloads`); zeros on a repeat
         audit_event_id:
           type: string
           format: uuid
@@ -7280,16 +7282,19 @@ paths:
           schema:
             type: string
             maxLength: 80
-            pattern: '^(none|user|team|project|use_case|service|model|provider|api_surface|asset|tag:[a-z0-9][a-z0-9_.:/-]{0,62})$'
+            pattern: '^(none|user|team|project|use_case|service|model|provider|api_surface|asset|model_family|cloud_project|cloud_account|tag:[a-z0-9][a-z0-9_.:/-]{0,62})$'
             default: none
-            x-group-by-values: [none, user, team, project, use_case, service, model, provider, api_surface, asset]
+            x-group-by-values: [none, user, team, project, use_case, service, model, provider, api_surface, asset, model_family, cloud_project, cloud_account]
           description: |
             Split each bucket by this dimension (`key` in each point): `user`
             (user id hash), `team`, `project` (the tenant's projects),
             `use_case` (the asset's use case), `service` (calling service),
-            `model`, `provider`, `api_surface`, `asset`, or `tag:<key>` for a
-            cost tag key listed in the tenant's `settings.cost_tag_keys`
-            (only those keys are kept in the rollups; 400 otherwise).
+            `model`, `provider`, `api_surface`, `asset`, `model_family` (the
+            model maker, e.g. `anthropic` for Claude on Vertex AI or
+            Bedrock), `cloud_project` (the Vertex AI project),
+            `cloud_account` (the AWS account), or `tag:<key>` for a cost tag
+            key listed in the tenant's `settings.cost_tag_keys` (only those
+            keys are kept in the rollups; 400 otherwise).
         - name: granularity
           in: query
           schema:
@@ -7364,9 +7369,9 @@ paths:
           schema:
             type: string
             maxLength: 80
-            pattern: '^(none|user|team|project|use_case|service|model|provider|api_surface|asset|tag:[a-z0-9][a-z0-9_.:/-]{0,62})$'
+            pattern: '^(none|user|team|project|use_case|service|model|provider|api_surface|asset|model_family|cloud_project|cloud_account|tag:[a-z0-9][a-z0-9_.:/-]{0,62})$'
             default: none
-            x-group-by-values: [none, user, team, project, use_case, service, model, provider, api_surface, asset]
+            x-group-by-values: [none, user, team, project, use_case, service, model, provider, api_surface, asset, model_family, cloud_project, cloud_account]
         - name: granularity
           in: query
           schema:
@@ -7427,7 +7432,8 @@ paths:
       summary: Get the monthly cost showback
       description: |
         Cost and usage of one UTC month per team, project, user (salted user
-        id hash), calling service or cost tag, read from the daily usage
+        id hash), calling service, model family, cloud project, cloud
+        account or cost tag, read from the daily usage
         rollups (refreshed every `PS_USAGE_ROLLUP_INTERVAL_SECONDS`). Spend
         that no group claims (no team, project, user, service or tag) is in
         `unallocated`, never dropped. `cost_cents` are allocated so the
@@ -7440,12 +7446,14 @@ paths:
           schema:
             type: string
             maxLength: 80
-            pattern: '^(team|project|user|service|tag:[a-z0-9][a-z0-9_.:/-]{0,62})$'
+            pattern: '^(team|project|user|service|model_family|cloud_project|cloud_account|tag:[a-z0-9][a-z0-9_.:/-]{0,62})$'
             default: team
-            x-group-by-values: [team, project, user, service]
+            x-group-by-values: [team, project, user, service, model_family, cloud_project, cloud_account]
           description: |
-            `team`, `project`, `user`, `service`, or `tag:<key>` for a key
-            listed in the tenant's `settings.cost_tag_keys`
+            `team`, `project`, `user`, `service`, `model_family`,
+            `cloud_project` (Vertex AI project), `cloud_account` (AWS
+            account), or `tag:<key>` for a key listed in the tenant's
+            `settings.cost_tag_keys`
         - name: period
           in: query
           schema:
@@ -11471,10 +11479,9 @@ paths:
         As `POST /api/v1/admin/users/erase`, by the stored
         `user_id_hash` (64 hex characters, the `user_id_hash` returned by
         that call or the target of a `user.erase` audit row). Reaches
-        everything the POST form does except MCP tool usage, which stores
-        only the id as sent (the hash cannot be turned back into it); call
-        feedback is reached through the call ids of the user's usage
-        events.
+        everything the POST form does: MCP tool usage through the salted
+        hash stored next to the id as sent, call feedback through the call
+        ids of the user's usage events.
       security:
         - TenantApiKey: []
         - AdminToken: []

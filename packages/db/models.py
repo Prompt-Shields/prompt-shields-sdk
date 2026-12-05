@@ -272,6 +272,15 @@ class AIUsageEvent(Base):
     # Where tokens_in / tokens_out came from (#389): "provider", or
     # "estimated" when the SDK or gateway estimated any of them.
     usage_source = Column(Text)
+    # Where the call ran (#388; Claude on Vertex AI / Bedrock): the model
+    # maker ("anthropic"), the Vertex project and the AWS account, as the
+    # SDK sends them. Identifiers only; rollup and showback dimensions.
+    model_family = Column(Text)
+    cloud_project = Column(Text)
+    cloud_account = Column(Text)
+    # Values the gateway replaced with placeholders before the provider saw
+    # the request (#350, pseudonymisation); a count, never the values.
+    pseudonymised_entities = Column(Integer)
     # Cost attribution (#347), all optional; see collector/cost_attribution.py.
     # team_id / project_id: the tenant's team and project (#338) the call is
     # attributed to, resolved at ingest (no foreign key: events outlive a
@@ -1069,6 +1078,12 @@ class McpToolUsage(Base):
     blocked_count = Column(BigInteger, nullable=False, default=0, server_default="0")
     user_hash = Column(Text, nullable=False, default="", server_default="")
     user_group = Column(Text, nullable=False, default="", server_default="")
+    # HMAC of user_hash with the tenant's salt (collector/user_identity.py),
+    # as ai_usage_events.user_id_hash, so erasure by the stored hash reaches
+    # these rows (#353). Derived from user_hash, so not in the upsert key;
+    # NULL when there is no user_hash (and on rows from before migration
+    # 068 until erasure or a later call fills it).
+    user_id_hash = Column(Text)
     # Sum over calls that reported a latency, and how many did (for a mean).
     latency_ms_total = Column(BigInteger, nullable=False, default=0, server_default="0")
     latency_count = Column(BigInteger, nullable=False, default=0, server_default="0")
@@ -1084,6 +1099,12 @@ class McpToolUsage(Base):
             unique=True,
         ),
         Index("ix_mcp_tool_usage_tenant_last_seen", "tenant_id", "last_seen"),
+        Index(
+            "ix_mcp_tool_usage_tenant_user_id_hash",
+            "tenant_id",
+            "user_id_hash",
+            postgresql_where=text("user_id_hash IS NOT NULL"),
+        ),
     )
 
 
@@ -1550,7 +1571,9 @@ class _UsageRollupColumns:
     """Columns shared by the hourly and daily usage rollups (#346).
 
     One row per (tenant, bucket, asset, model, provider, API surface, user
-    hash, team, project, calling service, cost tags). The dimensions are null when the events did not report them.
+    hash, team, project, calling service, cost tags, model family, cloud
+    project, cloud account). The dimensions are null when the events did not
+    report them.
     ``model`` is the served model, else the requested one; ``provider`` the
     served provider; ``user_id_hash`` the HMAC of the caller's user id
     (never the raw id). Sums of the events' columns, so a rollup is exactly
@@ -1575,6 +1598,11 @@ class _UsageRollupColumns:
     project_id = Column(UUID(as_uuid=True))
     calling_service = Column(Text)
     tags = Column(JSONB(none_as_null=True))
+    # Where the calls ran (#388): the events' model family, cloud project
+    # and cloud account.
+    model_family = Column(Text)
+    cloud_project = Column(Text)
+    cloud_account = Column(Text)
     requests = _rollup_count("requests")
     tokens_in = _rollup_count("tokens_in")
     tokens_out = _rollup_count("tokens_out")

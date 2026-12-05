@@ -7,7 +7,7 @@ about 25 months), separately from the raw events:
 
 * ``usage_rollup_hourly``: one row per (tenant, UTC hour, asset, model,
   provider, API surface, user id hash, team, project, calling service,
-  cost tags) with request, token, cost, cache and
+  cost tags, model family, cloud project, cloud account) with request, token, cost, cache and
   error counts, computed from the raw events of that hour.
 * ``usage_rollup_daily``: the same per UTC day, the sum of the day's hourly
   rows.
@@ -50,6 +50,10 @@ tags cut down to the tenant's ``settings.cost_tag_keys``, so the series can
 be split by ``team``, ``project`` (the tenant's projects; ``use_case`` is
 the asset's use case), ``service`` and ``tag:<key>``. Erasing an end user
 nulls the cost tags of their rollup rows as well as the hash.
+
+Cloud platforms (#388): the rollups also group by the events'
+``model_family``, ``cloud_project`` (Vertex AI) and ``cloud_account``
+(AWS), so the series and showback can be split by them.
 """
 
 from __future__ import annotations
@@ -113,6 +117,9 @@ GroupBy = Literal[
     "provider",
     "api_surface",
     "asset",
+    "model_family",
+    "cloud_project",
+    "cloud_account",
 ]
 GROUP_BY_VALUES: tuple[str, ...] = get_args(GroupBy)
 # group_by values whose keys are ids with a name (the point's ``name``).
@@ -150,7 +157,12 @@ DIMENSIONS = (
     "project_id",
     "calling_service",
     "tags",
+    "model_family",
+    "cloud_project",
+    "cloud_account",
 )
+# group_by values keyed on the rollup column of the same name.
+COLUMN_GROUPS = ("model", "provider", "api_surface", "model_family", "cloud_project", "cloud_account")
 
 
 def _ceil_hour(moment: datetime) -> datetime:
@@ -207,6 +219,7 @@ _HOURLY_INSERT = text(
                coalesce(ev.served_model, ev.requested_model) AS model,
                ev.served_provider AS provider, ev.api_surface, ev.user_id_hash,
                ev.team_id, ev.project_id, ev.calling_service,
+               ev.model_family, ev.cloud_project, ev.cloud_account,
                CASE WHEN jsonb_typeof(ev.tags) = 'object' THEN (
                    SELECT jsonb_object_agg(t.key, t.value)
                    FROM jsonb_each(ev.tags) AS t
@@ -586,7 +599,7 @@ def series_query(
         key = t.c.tags[tag_key].astext
     elif group_by == "asset":
         key = t.c.asset_id.cast(Text)
-    elif group_by in ("model", "provider", "api_surface"):
+    elif group_by in COLUMN_GROUPS:
         key = t.c[group_by]
     else:
         key = literal(None, Text)

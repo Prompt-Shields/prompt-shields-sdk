@@ -217,7 +217,9 @@ vendor `google-vertex-ai` or `aws-bedrock`, with `model_family: "anthropic"`,
 the client's `region`, a `served_jurisdiction` derived from it (a Bedrock
 `eu.` / `us.` / `jp.` ... inference profile wins over the client region;
 `global` gives none) and the Vertex `cloud_project` (or the AWS
-`cloud_account` of an inference profile ARN). `vendors=("anthropic",)`
+`cloud_account` of an inference profile ARN). The collector stores
+`model_family`, `cloud_project` and `cloud_account` on the event and the
+usage series and showback can be grouped by them. `vendors=("anthropic",)`
 covers them. boto3 `bedrock-runtime` calls keep vendor `bedrock` and get the
 same region and jurisdiction fields.
 

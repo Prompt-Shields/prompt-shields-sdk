@@ -31,9 +31,12 @@ What is erased, in the caller's tenant only:
   a call of one of the user's usage events (by ``call_id``, looked up
   before those events lose the user's hash): ``user_id`` is set to NULL
   (score and reason are kept). The call ids let the hash form reach them.
-* ``mcp_tool_usage`` rows with ``user_hash`` equal to the id as sent:
-  merged into the row for the same tool with no user (``user_hash = ''``),
-  so the counts stay and the user's key is gone.
+* ``mcp_tool_usage`` rows with ``user_hash`` equal to the id as sent, or
+  with its salted hash (``user_id_hash``, stored at ingest) equal to the
+  user's: merged into the row for the same tool with no user
+  (``user_hash = ''``), so the counts stay and the user's key is gone. Both
+  forms reach them. Rows written before the salted hash was stored
+  (migration 068) get it first, from the tenant's salt.
 * ``gateway_security_events`` rows with ``user_hash`` equal to the id as
   sent (the gateway's OIDC subject hash on policy denials), or with its
   salted hash (``user_id_hash``, stored at ingest) equal to the user's:
@@ -48,11 +51,9 @@ What is erased, in the caller's tenant only:
   payload kept in object storage has its object deleted first; if the
   store refuses, the request fails (503) and can be repeated.
 
-The MCP table stores the id as the gateway sent it (a hex hash), not the
-collector's salted hash, and has no call id, so only the POST form, which
-carries that id, reaches it. Feedback is reached by both forms through the
-user's call ids; feedback whose call has no usage event in the collector
-(and whose ``user_id`` is not given) is not.
+Feedback is reached by both forms through the user's call ids; feedback
+whose call has no usage event in the collector (and whose ``user_id`` is
+not given) is not.
 
 Both routes share a per-tenant rate limit
 (``PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE``, default 30 requests/minute;
@@ -180,7 +181,8 @@ _MERGE_MCP = text(
     """
     WITH moved AS (
         DELETE FROM mcp_tool_usage
-        WHERE tenant_id = :tenant_id AND user_hash = :user_hash
+        WHERE tenant_id = :tenant_id
+          AND (user_hash = :user_hash OR user_id_hash = :user_id_hash)
         RETURNING tenant_id, source, server_name, tool_name, calling_service,
                   environment, transport, call_count, error_count, blocked_count,
                   user_group, latency_ms_total, latency_count, first_seen, last_seen
@@ -222,25 +224,63 @@ _MERGE_MCP = text(
 )
 
 
-async def _merge_mcp_rows(db: AsyncSession, tenant_id: UUID, user_hash: str) -> int:
-    """Fold the user's ``mcp_tool_usage`` rows into the no-user rows of the
-    same tools, in one transaction. Returns how many user rows there were."""
+async def _fill_mcp_hashes(db: AsyncSession, tenant_id: UUID, salt: str) -> None:
+    """Give the tenant's ``mcp_tool_usage`` rows written before the salted
+    hash was stored (migration 068) their ``user_id_hash``, so an erasure
+    by the stored hash finds them. One statement per distinct user; none
+    once every row has its hash."""
+    t = McpToolUsage
+    users = (
+        await db.execute(
+            select(t.user_hash)
+            .where(t.tenant_id == tenant_id, t.user_hash != "", t.user_id_hash.is_(None))
+            .distinct()
+        )
+    ).scalars().all()
+    for user_hash in users:
+        await db.execute(
+            update(t)
+            .where(
+                t.tenant_id == tenant_id,
+                t.user_hash == user_hash,
+                t.user_id_hash.is_(None),
+            )
+            .values(user_id_hash=user_identity.hash_user_id(salt, user_hash))
+        )
+    if users:
+        await db.commit()
+
+
+async def _merge_mcp_rows(
+    db: AsyncSession, tenant_id: UUID, user_hash: str | None, user_id_hash: str | None
+) -> int:
+    """Fold the user's ``mcp_tool_usage`` rows (by the id as sent, or by
+    its salted hash) into the no-user rows of the same tools, in one
+    transaction. Returns how many user rows there were."""
     if db.get_bind().dialect.name != "postgresql":
         # SQLite unit tests: the same, row by row.
-        return await _merge_mcp_rows_portable(db, tenant_id, user_hash)
+        return await _merge_mcp_rows_portable(db, tenant_id, user_hash, user_id_hash)
     moved = (
-        await db.execute(_MERGE_MCP, {"tenant_id": tenant_id, "user_hash": user_hash})
+        await db.execute(
+            _MERGE_MCP,
+            {"tenant_id": tenant_id, "user_hash": user_hash, "user_id_hash": user_id_hash},
+        )
     ).scalar_one()
     await db.commit()
     return moved or 0
 
 
-async def _merge_mcp_rows_portable(db: AsyncSession, tenant_id: UUID, user_hash: str) -> int:
+async def _merge_mcp_rows_portable(
+    db: AsyncSession, tenant_id: UUID, user_hash: str | None, user_id_hash: str | None
+) -> int:
+    match = []
+    if user_hash is not None:
+        match.append(McpToolUsage.user_hash == user_hash)
+    if user_id_hash is not None:
+        match.append(McpToolUsage.user_id_hash == user_id_hash)
     rows = (
         await db.execute(
-            select(McpToolUsage).where(
-                McpToolUsage.tenant_id == tenant_id, McpToolUsage.user_hash == user_hash
-            )
+            select(McpToolUsage).where(McpToolUsage.tenant_id == tenant_id, or_(*match))
         )
     ).scalars().all()
     for row in rows:
@@ -260,6 +300,7 @@ async def _merge_mcp_rows_portable(db: AsyncSession, tenant_id: UUID, user_hash:
         ).scalar_one_or_none()
         if target is None:
             row.user_hash = ""
+            row.user_id_hash = None
             continue
         for name in ("call_count", "error_count", "blocked_count", "latency_ms_total", "latency_count"):
             setattr(target, name, (getattr(target, name) or 0) + (getattr(row, name) or 0))
@@ -293,9 +334,9 @@ async def erase_user(
     size = _batch_size(batch_size)
     input_: Input = "user_id" if user_id is not None else "user_id_hash"
 
+    # Read the salt, never create it: no salt means no hashed rows.
+    salt = await user_identity._salt(db, tenant_id)
     if user_id is not None:
-        # Read the salt, never create it: no salt means no hashed rows.
-        salt = await user_identity._salt(db, tenant_id)
         user_id_hash = user_identity.hash_user_id(salt, user_id) if salt else None
 
     # Ingest stores user_id_raw only next to user_id_hash (same salt), so
@@ -343,8 +384,13 @@ async def erase_user(
         rows[usage_rollups.ROWS_KEY] = await usage_rollups.erase_user_hash(
             db, tenant_id, user_id_hash, size
         )
-    if user_id is not None:
-        rows[McpToolUsage.__tablename__] = await _merge_mcp_rows(db, tenant_id, user_id)
+    # MCP usage: by the id as sent (user_hash) and by its salted hash
+    # (user_id_hash), so both forms reach it.
+    if salt:
+        await _fill_mcp_hashes(db, tenant_id, salt)
+    rows[McpToolUsage.__tablename__] = await _merge_mcp_rows(
+        db, tenant_id, user_id, user_id_hash
+    )
     # Security events: by the id as sent (user.hash) and by the salted hash
     # of it (user_id_hash), so both forms reach them.
     se = GatewaySecurityEvent
