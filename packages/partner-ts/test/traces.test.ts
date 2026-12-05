@@ -82,6 +82,8 @@ describe('client.traces', () => {
             provider: null,
             request_model: null,
             response_model: null,
+            served_provider: 'anthropic',
+            served_model: 'claude-x',
             tool_name: null,
             tokens_in: null,
             tokens_out: null,
@@ -97,6 +99,8 @@ describe('client.traces', () => {
     expect(trace.spans[0].spanId).toBe('00f067aa0ba902b7');
     expect(trace.spans[0].parentSpanId).toBeNull();
     expect(trace.spans[0].serviceName).toBe('support-agent');
+    expect(trace.spans[0].servedProvider).toBe('anthropic');
+    expect(trace.spans[0].servedModel).toBe('claude-x');
   });
 
   it('refuses an empty trace id', () => {
