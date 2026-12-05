@@ -503,7 +503,7 @@ export interface PolicyGuardrailFinding {
   ruleId: string;
   check: 'pii' | 'secrets' | 'injection';
   category: string;
-  action: 'deny' | 'redact' | 'log';
+  action: 'deny' | 'redact' | 'pseudonymise' | 'log';
   count: number;
   policyVersion?: string;
 }

@@ -128,7 +128,7 @@
           "description": "Central-policy guardrails (#349): the id of the rule that applied (hook_id ps.policy)."
         },
         "ps.guardrail.action": {
-          "enum": ["deny", "redact", "log"],
+          "enum": ["deny", "redact", "pseudonymise", "log"],
           "description": "Central-policy guardrails (#349): what the rule did with the findings."
         },
         "ps.guardrail.category": {
@@ -297,7 +297,7 @@
           "description": "Central-policy guardrails (#349): the id of the rule that applied (hook_id ps.policy)."
         },
         "ps.guardrail.action": {
-          "enum": ["deny", "redact", "log"],
+          "enum": ["deny", "redact", "pseudonymise", "log"],
           "description": "Central-policy guardrails (#349): what the rule did with the findings."
         },
         "ps.guardrail.category": {
@@ -468,7 +468,7 @@
           "description": "Central-policy guardrails (#349): the id of the rule that applied (hook_id ps.policy)."
         },
         "ps.guardrail.action": {
-          "enum": ["deny", "redact", "log"],
+          "enum": ["deny", "redact", "pseudonymise", "log"],
           "description": "Central-policy guardrails (#349): what the rule did with the findings."
         },
         "ps.guardrail.category": {

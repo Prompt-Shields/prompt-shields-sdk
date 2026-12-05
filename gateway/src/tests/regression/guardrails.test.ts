@@ -17,7 +17,10 @@ import {
   telemetryEvent,
   upstream,
   upstreamCalls,
+  virtualKeyCollector,
 } from './harness';
+import { defaultResolver } from '../../middlewares/psVirtualKeys/resolver';
+import { poolState } from '../../middlewares/psVirtualKeys/pool';
 import app from '../../index';
 import {
   _resetSecurityEventsForTests,
@@ -102,6 +105,52 @@ const bundle = {
   },
   projects: {},
 };
+// A team whose rule pseudonymises e-mail instead of redacting it.
+(bundle.teams as any)['team-2'] = {
+  name: 'support',
+  version: 'default@3+support@1',
+  sections: {
+    guardrails: {
+      version: 1,
+      rules: [
+        ...bundle.tenant.sections.guardrails.rules,
+        {
+          id: 'pseudo-email',
+          check: 'pii',
+          categories: ['email'],
+          action: 'pseudonymise',
+        },
+      ],
+    },
+  },
+};
+
+const VK = 'ps-vk-payments-0123456789abcdefghijklmnopqrstuvwxyz';
+const vkResolution = (team: string | null) => ({
+  active: true,
+  cache_ttl_seconds: 30,
+  virtual_key: {
+    id: 'vk-1',
+    name: 'payments',
+    team_id: team,
+    project_id: null,
+    principal_id: null,
+    user_id: null,
+    allowed_models: null,
+    strategy: 'round_robin',
+    expires_at: null,
+  },
+  credentials: [
+    {
+      id: 'c1',
+      provider: 'openai',
+      label: 'c1',
+      key_fingerprint: '0123456789abcdef',
+      api_key: 'sk-proj-pool-0001',
+    },
+  ],
+  unavailable_credentials: [],
+});
 
 const SCHEMA = JSON.parse(
   readFileSync(
@@ -129,6 +178,8 @@ beforeEach(() => {
 afterEach(() => {
   writeSpy.mockRestore();
   delete process.env.PS_SECURITY_EVENTS_LOG;
+  delete process.env.PS_VIRTUAL_KEYS_ENABLED;
+  delete process.env.PS_VIRTUAL_KEYS_ALLOW_HTTP;
   setCentralPolicy(undefined);
 });
 
@@ -431,5 +482,184 @@ describe('central-policy guardrails', () => {
         (e) => e['ps.guardrail.hook_id'] === 'ps.policy'
       )
     ).toEqual([]);
+  });
+});
+
+describe('the team from the credential', () => {
+  beforeEach(() => {
+    defaultResolver.clear();
+    poolState.reset();
+    process.env.PS_VIRTUAL_KEYS_ENABLED = 'true';
+    process.env.PS_VIRTUAL_KEYS_ALLOW_HTTP = 'true';
+  });
+
+  it.each([
+    ['names no team', {}],
+    ['names another team', { 'x-ps-team': 'someone-else' }],
+  ])(
+    "applies the virtual key's team rules when the caller %s",
+    async (_name, extra) => {
+      virtualKeyCollector(() => json(vkResolution('team-1')));
+      upstream(CHAT_URL, () => chatOk('done'));
+      const res = await post(
+        app,
+        '/v1/chat/completions',
+        chatBody('mail jane.doe@example.com now'),
+        {
+          authorization: `Bearer ${VK}`,
+          'x-portkey-provider': 'openai',
+          ...extra,
+        }
+      );
+      expect(res.status).toBe(200);
+      expect(upstreamCalls[0].body.messages[0].content).toBe(
+        'mail [EMAIL] now'
+      );
+      const verdict = (await securityEvents()).find(
+        (e) => e['ps.guardrail.rule_id'] === 'redact-email'
+      );
+      expect(verdict['ps.policy_version']).toBe('default@3+payments@2');
+    }
+  );
+
+  it("ignores a caller's team header when the key binds none", async () => {
+    virtualKeyCollector(() => json(vkResolution(null)));
+    upstream(CHAT_URL, () => chatOk('done'));
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatBody('mail jane.doe@example.com now'),
+      {
+        authorization: `Bearer ${VK}`,
+        'x-portkey-provider': 'openai',
+        'x-ps-team': 'payments',
+      }
+    );
+    expect(res.status).toBe(200);
+    // Only the tenant rules: the key, not the header, decides the team.
+    expect(upstreamCalls[0].body.messages[0].content).toBe(
+      'mail jane.doe@example.com now'
+    );
+  });
+});
+
+describe('output PII types in telemetry', () => {
+  it('reports the categories found in a JSON response', async () => {
+    upstream(CHAT_URL, () => chatOk('card 4111 1111 1111 1111 ok'));
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatBody('mail jane.doe@example.com'),
+      { ...openai(), 'x-ps-team': 'payments' }
+    );
+    expect(res.status).toBe(200);
+    await res.text();
+    const event = await telemetryEvent();
+    expect(event.detected_pii_types).toEqual(['email']);
+    expect(event.detected_output_pii_types).toEqual(['credit_card']);
+    expect(JSON.stringify(event)).not.toContain('4111');
+  });
+
+  it('reports the categories found in a streamed response', async () => {
+    const chunk = (content: string) =>
+      `data: ${JSON.stringify({
+        id: 'c',
+        object: 'chat.completion.chunk',
+        model: 'gpt-4o-mini',
+        choices: [{ index: 0, delta: { content }, finish_reason: null }],
+      })}\n\n`;
+    upstream(CHAT_URL, () =>
+      sse(
+        ['Card: 4111 1111', ' 1111 1111', ' ok.'].map(chunk).join('') +
+          'data: [DONE]\n\n'
+      )
+    );
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatBody('hi', true),
+      openai()
+    );
+    expect(await res.text()).not.toContain('1111');
+    const event = await telemetryEvent();
+    expect(event.detected_output_pii_types).toEqual(['credit_card']);
+    expect(event.detected_pii_types).toBeUndefined();
+  });
+
+  it('sends no field when the output is clean', async () => {
+    upstream(CHAT_URL, () => chatOk('nothing here'));
+    await (
+      await post(app, '/v1/chat/completions', chatBody('hi'), openai())
+    ).text();
+    const event = await telemetryEvent();
+    expect(event).not.toHaveProperty('detected_output_pii_types');
+  });
+});
+
+describe('the pseudonymise action', () => {
+  it('sends a placeholder upstream and gives the caller the value back', async () => {
+    upstream(CHAT_URL, (call: any) =>
+      chatOk(`Reply sent to ${call.body.messages[0].content.split(' ')[1]}`)
+    );
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatBody('mail jane.doe@example.com now'),
+      { ...openai(), 'x-ps-team': 'support' }
+    );
+    expect(res.status).toBe(200);
+    const sent = upstreamCalls[0].body.messages[0].content;
+    expect(sent).not.toContain('jane.doe');
+    expect(sent).toMatch(/^mail \u27e6EMAIL_1\u27e7 now$/);
+    const body: any = await res.json();
+    expect(body.choices[0].message.content).toBe(
+      'Reply sent to jane.doe@example.com'
+    );
+    const events = await securityEvents();
+    expect(
+      events.find((e) => e['ps.guardrail.rule_id'] === 'pseudo-email')
+    ).toMatchObject({
+      'ps.guardrail.action': 'pseudonymise',
+      'ps.guardrail.category': 'email',
+      'ps.guardrail.stage': 'input',
+    });
+    expect(events.some((e) => e['event.name'] === 'pii.pseudonymised')).toBe(
+      true
+    );
+    expect(JSON.stringify(events)).not.toContain('jane.doe');
+    const event = await telemetryEvent();
+    expect(event.pseudonymised_entities).toBe(1);
+  });
+
+  it('redacts instead where the request cannot be pseudonymised', async () => {
+    upstream(CHAT_URL, () => chatOk('done'));
+    // Prompt fields set by override_params would reach the provider
+    // unreplaced, so the pseudonymiser would refuse this call.
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatBody('mail jane.doe@example.com now'),
+      {
+        ...openai({ override_params: { instructions: 'be brief' } }),
+        'x-ps-team': 'support',
+      }
+    );
+    expect(res.status).toBe(200);
+    expect(upstreamCalls[0].body.messages[0].content).toBe('mail [EMAIL] now');
+    const verdict = (await securityEvents()).find(
+      (e) => e['ps.guardrail.rule_id'] === 'pseudo-email'
+    );
+    expect(verdict['ps.guardrail.action']).toBe('redact');
+  });
+
+  it('leaves a call without the value alone', async () => {
+    upstream(CHAT_URL, () => chatOk('done'));
+    const res = await post(app, '/v1/chat/completions', chatBody('hello'), {
+      ...openai(),
+      'x-ps-team': 'support',
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('x-ps-pseudonymised')).toBeNull();
+    expect(upstreamCalls[0].body.messages[0].content).toBe('hello');
   });
 });
