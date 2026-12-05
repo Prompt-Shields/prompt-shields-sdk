@@ -744,10 +744,27 @@ async def test_expiring_credentials_send_14_and_3_day_notices(env):
     # First seen 2 days out: the 3-day notice only, not both.
     assert by_label["urgent"]["data"]["credential"]["notice_days"] == 3
     assert by_label["urgent"]["data"]["credential"]["id"] == urgent["id"]
-    # Never the key, its hint, fingerprint or KEK.
+    # Never the key, its hint, fingerprint or KEK. The 4-character hint is
+    # too short for a substring check (it can occur inside a uuid or a
+    # timestamp's microseconds), so check no field carries it instead.
     text_ = "\n".join(str(d.payload) for d in events)
-    for secret in (API_KEY, API_KEY[-4:], soon["key_fingerprint"], "local:k1"):
+    for secret in (API_KEY, soon["key_fingerprint"], "local:k1", "key_hint"):
         assert secret not in text_
+
+    def _strings(value):
+        if isinstance(value, dict):
+            for v in value.values():
+                yield from _strings(v)
+        elif isinstance(value, list):
+            for v in value:
+                yield from _strings(v)
+        elif isinstance(value, str):
+            yield value
+
+    hint = API_KEY[-4:]
+    for d in events:
+        for s in _strings(d.payload):
+            assert s != hint and not s.endswith("…" + hint) and not s.endswith("..." + hint)
 
     # A re-run (same day) sends nothing new.
     assert await _expiry_check(f, tid, now + timedelta(hours=6)) == {
