@@ -40,9 +40,12 @@ the standard ``OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true``).
 When on, the input messages are sent as ``gen_ai.input.messages`` after the
 same PII redaction the gateway's ``/log/stream`` applies (each email, card,
 phone, SSN, IP address, IBAN and national id replaced by ``[EMAIL]``,
-``[CREDIT_CARD]``, ...). The user id is never sent: only a SHA-256 hash
-(HMAC with ``PS_OTLP_USER_HASH_SALT`` when set) as ``ps.user.hash`` /
-``user.id``.
+``[CREDIT_CARD]``, ...). The user id is never sent: only its hash as
+``ps.user.hash`` / ``user.id``, HMAC-SHA-256 keyed with ``PS_USER_HASH_SALT``
+(the gateway's variable, same algorithm, so a user hashes alike on both
+sides; ``PS_OTLP_USER_HASH_SALT`` still works and wins when both are set).
+Without a salt the hash stays a plain SHA-256 as before, which can be
+reversed for guessable ids such as emails, and a warning is logged once.
 
 Spans follow the attribute names of the SDK spans in ``prompt_shields.tracing``
 (``chat {model}``, CLIENT, ``gen_ai.*``, ``gen_ai.conversation.id``,
@@ -288,7 +291,8 @@ class OTLPConfig:
             "resource_attributes": resource,
             "capture_content": _truthy(env.get("PS_OTLP_CAPTURE_CONTENT"))
             or _truthy(env.get("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT")),
-            "user_hash_salt": env.get("PS_OTLP_USER_HASH_SALT") or None,
+            "user_hash_salt": (env.get("PS_OTLP_USER_HASH_SALT") or "").strip()
+            or (env.get("PS_USER_HASH_SALT") or "").strip() or None,
             "sdk_spans": (env.get("PS_OTLP_SDK_SPANS") or "").strip().lower()
             or SDK_SPANS_ATTACH,
         }
@@ -340,12 +344,29 @@ def langfuse_config(
 # --- span building ---------------------------------------------------------------
 
 
+_warned_unsalted = False
+
+
 def user_hash(user_id: str, salt: str | None = None) -> str:
-    """Hex SHA-256 of the user id (HMAC-SHA-256 keyed by ``salt`` when set)."""
+    """Hex HMAC-SHA-256 of the user id keyed by ``salt`` (``PS_USER_HASH_SALT``),
+    the value the gateway exports for the same id and salt. Without a salt,
+    the plain SHA-256 (backwards compatible, reversible for guessable ids)."""
     data = str(user_id).encode("utf-8")
     if salt:
         return hmac.new(salt.encode("utf-8"), data, hashlib.sha256).hexdigest()
     return hashlib.sha256(data).hexdigest()
+
+
+def _span_user_hash(user_id: str, salt: str | None) -> str:
+    global _warned_unsalted
+    if not salt and not _warned_unsalted:
+        _warned_unsalted = True
+        logger.warning(
+            "PS_USER_HASH_SALT is not set: user ids are exported in OTLP spans as an "
+            "unsalted SHA-256, which can be reversed for guessable ids such as "
+            "emails. Set PS_USER_HASH_SALT (or user_hash_salt=) to a secret to "
+            "export an HMAC instead.")
+    return user_hash(user_id, salt)
 
 
 def _active_parent() -> tuple[str, str] | None:
@@ -403,7 +424,8 @@ def span_attributes(event: Mapping[str, Any], messages: Iterable[Any],
     session = event.get("session_id")
     session = session if isinstance(session, str) and session else None
     uid = event.get("user_id")
-    uhash = user_hash(uid, config.user_hash_salt) if isinstance(uid, str) and uid else None
+    uhash = (_span_user_hash(uid, config.user_hash_salt)
+             if isinstance(uid, str) and uid else None)
     attrs: dict[str, Any] = {
         "gen_ai.operation.name": "chat",
         "gen_ai.provider.name": PROVIDER_NAMES.get(str(vendor or "").lower(),
