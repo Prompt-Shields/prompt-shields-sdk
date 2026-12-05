@@ -61,6 +61,15 @@ Guarantees:
     as a `FrameworkCall`; a patched call made inside it claims it, adds the
     framework fields to its event, and the integration then emits nothing.
 
+OpenTelemetry (#385, with the `opentelemetry` extra): each model call gets a
+`chat {model}` CLIENT span (`generate_content {model}` for Gemini), and each
+MCP `call_tool` an `execute_tool {name}` span, as `ShieldsClient` does (see
+`prompt_shields.tracing`). A call made while a framework integration's chat
+span is current (LangChain, LlamaIndex, LiteLLM) gets no second span. The
+`traceparent` is added to OpenAI and Anthropic requests whose `base_url` is
+an internal host (`propagate_trace`); Gemini, Mistral and Cohere requests
+(httpx) carry it with `tracing.instrument_http()`. OTLP exporters (#386) attach to the span.
+
 Events are built by the same code as `ShieldsClient` (`_build_event`) and
 streams are wrapped by the same `ShieldsStream` / `AsyncShieldsStream`.
 Discovery metadata comes from arguments or `PS_*` environment variables.
@@ -82,9 +91,13 @@ import weakref
 from types import SimpleNamespace
 from typing import Any
 
-from prompt_shields import cloud_platforms, mcp_instrumentation, otlp
+from prompt_shields import cloud_platforms, mcp_instrumentation, otlp, tracing
 from prompt_shields.feedback import attach_call_id, new_call_id
-from prompt_shields.outcome_signals import attach_outcome_signals, record_failure
+from prompt_shields.outcome_signals import (
+    attach_outcome_signals,
+    finish_reasons,
+    record_failure,
+)
 from prompt_shields.providers import (
     ADAPTERS,
     AzureOpenAIAdapter,
@@ -271,6 +284,11 @@ _METADATA_ENV = {
     "calling_service": "PS_CALLING_SERVICE",
 }
 
+# APIs whose request takes `extra_headers` (the traceparent goes there), and
+# the gen_ai.operation.name of APIs that are not "chat".
+_EXTRA_HEADERS_APIS = frozenset({"chat", "responses", "messages"})
+_OPERATIONS = {"gemini": "generate_content"}
+
 # Header set by the SDKs' `.with_raw_response` / `.with_streaming_response`;
 # those return HTTP wrappers we cannot read usage from, so they pass through.
 _RAW_RESPONSE_HEADER = "x-stainless-raw-response"
@@ -300,16 +318,21 @@ class FrameworkCall:
     (LlamaIndex) binds its call to the stream's generator with
     `defer_framework_call`: from then on only a patched call made while that
     generator runs can claim it, whichever context iterates it.
+
+    `chat_span`: the integration's OpenTelemetry chat span for the call
+    (#385), if any; a patched call that claims it adds no span of its own,
+    even when that span is not current (a stream iterated later).
     """
 
-    __slots__ = ("captured", "finished", "frame", "framework", "model",
-                 "previous", "seq", "tags", "use_case_hint")
+    __slots__ = ("captured", "chat_span", "finished", "frame", "framework",
+                 "model", "previous", "seq", "tags", "use_case_hint")
 
     def __init__(self, framework: str, use_case_hint: str | None = None,
                  model: str | None = None,
                  previous: "FrameworkCall | None" = None,
                  tags: dict[str, str] | None = None):
         self.framework = framework
+        self.chat_span = None
         self.use_case_hint = use_case_hint
         self.model = model
         self.previous = previous
@@ -467,8 +490,11 @@ class _State:
     def __init__(self, telemetry, atlas, metadata, scan_pii, send_prompt_text,
                  pricing_table, vendors=None, azure_deployments=None,
                  collector_url=None, api_key=None, mcp_mode="batch",
-                 credential_fingerprint=None):
+                 credential_fingerprint=None, propagate_trace=None):
         self.telemetry = telemetry
+        # traceparent to OpenAI / Anthropic base_urls (#385): None = internal
+        # hosts only, True = any, False = never.
+        self.propagate_trace = propagate_trace
         # Replaces the per-call key hash when set (#76, keyless auth).
         self.credential_fingerprint = credential_fingerprint
         self.collector_url = collector_url
@@ -530,6 +556,7 @@ def instrument(
     exit_flush_timeout: float | None = None,
     mcp_telemetry_mode: str | None = None,
     credential_fingerprint: str | None = None,
+    propagate_trace: bool | None = None,
 ) -> bool:
     """Patch installed provider SDKs so every call emits a telemetry event.
 
@@ -555,6 +582,10 @@ def instrument(
     `credential_fingerprint` (default `PS_CREDENTIAL_FINGERPRINT`) replaces
     the per-call `sha256(api_key)[:16]` with a stable identity fingerprint
     for keyless auth; see `prompt_shields.credentials`.
+    `propagate_trace` (OpenTelemetry, #385): whether an OpenAI or Anthropic
+    call's `traceparent` is sent to its `base_url`: None (default) only to
+    an internal host (a gateway: loopback, private address, single-label or
+    `.internal` / `.local` / `.svc` name), True to any, False never.
     Returns True if this call instrumented, False if already instrumented.
     Raises ValueError when no Prompt Shields API key is available, or for
     an unknown `mcp_telemetry_mode`.
@@ -614,6 +645,7 @@ def instrument(
                 or os.environ.get("PS_CREDENTIAL_FINGERPRINT")
                 or None
             ),
+            propagate_trace=propagate_trace,
         )
 
         lazy: dict[str, list[tuple]] = {}
@@ -827,7 +859,8 @@ def _make_wrapper(original: Any, vendor: str, api: str) -> Any:
             return original(self, *args, **kwargs)
         start = time.monotonic()
         try:
-            response = original(self, *args, **call["kwargs"])
+            with _activate(call):
+                response = original(self, *args, **call["kwargs"])
         except BaseException as e:
             _call_failed(call, e)
             raise
@@ -841,7 +874,8 @@ def _make_wrapper(original: Any, vendor: str, api: str) -> Any:
 
 async def _await_and_finish(call: dict, awaitable: Any, start: float) -> Any:
     try:
-        response = await awaitable
+        with _activate(call):
+            response = await awaitable
     except BaseException as e:
         _call_failed(call, e)
         raise
@@ -851,8 +885,67 @@ async def _await_and_finish(call: dict, awaitable: Any, start: float) -> Any:
 def _call_failed(call: dict, error: BaseException | None = None) -> None:
     """The upstream call raised: no event, but a re-send counts as a retry."""
     _release_framework_call(call)
+    _end_span(call, error=error if error is not None else "_OTHER")
     if error is None or isinstance(error, Exception):
         record_failure(call.get("model"), call.get("messages"))
+
+
+def _activate(call: dict):
+    """The call's chat span current while the request is made. The HTTP hook
+    (`tracing.instrument_http`) adds the traceparent only where `_prepare`
+    did not already (OpenAI / Anthropic)."""
+    return tracing.activate(call.get("span"),
+                            http=call.get("api") not in _EXTRA_HEADERS_APIS)
+
+
+def _start_span(call: dict, upstream: Any) -> None:
+    """The call's chat span (#385), unless a framework's chat span covers
+    it; with the traceparent in `extra_headers` for a gateway."""
+    covering = tracing.current_chat_span()
+    framework = call.get("framework")
+    if covering is None and framework is not None:
+        covering = tracing.live_chat_span(framework.chat_span)
+    call["covering_span"] = covering
+    if covering is not None or not tracing.AVAILABLE:
+        return
+    span = tracing.start_chat_span(
+        call["vendor"], call["model"],
+        operation=_OPERATIONS.get(call["api"], "chat"),
+    )
+    call["span"] = span
+    if span is None or call["api"] not in _EXTRA_HEADERS_APIS:
+        return
+    if tracing.propagates_to(getattr(upstream, "base_url", None),
+                             call["state"].propagate_trace):
+        trace_headers = span.inject({})
+        if trace_headers:
+            kwargs = call["kwargs"]
+            kwargs["extra_headers"] = {**(kwargs.get("extra_headers") or {}),
+                                       **trace_headers}
+
+
+def _sdk_span(call: dict) -> Any:
+    """What the OTLP export attaches to: the call's own span, the framework
+    span covering it, else the current span."""
+    return call.get("span") or call.get("covering_span") or otlp._CURRENT
+
+
+def _end_span(call: dict, event: dict | None = None, *,
+              error: BaseException | str | None = None) -> None:
+    """End the call's own chat span (once): the event's usage, or `error`."""
+    span = call.pop("span", None)
+    if span is None:
+        return
+    if error is not None:
+        if not isinstance(error, GeneratorExit):
+            span.fail(error)
+        span.finish()
+        return
+    if event is None:
+        span.finish()
+        return
+    span.finish({**event, "finish_reasons": call.get("finish_reasons")},
+                messages=call.get("messages"), outputs=call.get("outputs"))
 
 
 def _prepare(resource: Any, vendor: str, api: str, args: tuple,
@@ -935,7 +1028,7 @@ def _prepare(resource: Any, vendor: str, api: str, args: tuple,
         api_key = details["api_key"]
         model = details["model"]
         framework = _claim_framework_call(model if isinstance(model, str) else None)
-        return {
+        call = {
             "state": state,
             "vendor": vendor,
             "adapter": (
@@ -962,6 +1055,11 @@ def _prepare(resource: Any, vendor: str, api: str, args: tuple,
     except Exception as e:  # noqa: BLE001 - fail-open
         logger.debug(f"Instrumentation prepare error: {e}")
         return None
+    try:
+        _start_span(call, upstream)
+    except Exception as e:  # noqa: BLE001 - fail-open
+        logger.debug(f"Instrumentation span error: {e}")
+    return call
 
 
 def _is_azure(upstream: Any) -> bool:
@@ -1331,6 +1429,7 @@ def _observe_helper_stream(call: dict, stream: Any, start: float,
         if wrapped is not None:
             wrapped.discard()
         _release_framework_call(call)  # no event: a framework may report it
+        _end_span(call)
     return stream
 
 
@@ -1383,6 +1482,7 @@ def _observe_stream_manager(call: dict, manager: Any) -> Any:
 def _release_unentered(call: dict) -> None:
     if not call.get("entered"):
         _release_framework_call(call)
+        _end_span(call)  # no request was made
 
 
 class _MessageStreamManager:
@@ -1503,6 +1603,7 @@ class _StreamContext:
             if wrapped is not None:
                 wrapped.discard()
             _release_framework_call(self._call)
+            _end_span(self._call)
         return response
 
 
@@ -1560,6 +1661,10 @@ def _event(call: dict, response: Any, latency_ms: int,
             _extract_responses(response) if call["api"] == "responses"
             else adapter.extract(response)
         )
+        if call.get("span") is not None and tracing.capture_content():
+            call["outputs"] = tracing.response_texts(response)
+    call["finish_reasons"] = adapter_fields.get("finish_reasons") or (
+        None if streamed or call.get("span") is None else finish_reasons(response))
     event = build_event(
         call["state"],
         vendor=call["vendor"],
@@ -1598,7 +1703,8 @@ def _stream_event(call: dict, adapter_fields: dict, stream_fields: dict,
 def _send_sync(call: dict, event: dict) -> None:
     state = call["state"]
     state.telemetry.enqueue(event)
-    otlp.export_event(event, call["messages"])
+    otlp.export_event(event, call["messages"], sdk_span=_sdk_span(call))
+    _end_span(call, event)
     state.telemetry.flush_sync()
     if state.atlas is not None:
         state.atlas.enqueue(build_atlas_event(event, call["messages"]))
@@ -1609,7 +1715,8 @@ def _send_later(call: dict, event: dict) -> None:
     """Enqueue without sending (no I/O): it goes out with the next flush."""
     state = call["state"]
     state.telemetry.enqueue(event)
-    otlp.export_event(event, call["messages"])
+    otlp.export_event(event, call["messages"], sdk_span=_sdk_span(call))
+    _end_span(call, event)
     if state.atlas is not None:
         state.atlas.enqueue(build_atlas_event(event, call["messages"]))
 
@@ -1617,7 +1724,8 @@ def _send_later(call: dict, event: dict) -> None:
 async def _send_async(call: dict, event: dict, flush: bool = True) -> None:
     state = call["state"]
     state.telemetry.enqueue(event)
-    otlp.export_event(event, call["messages"])
+    otlp.export_event(event, call["messages"], sdk_span=_sdk_span(call))
+    _end_span(call, event)
     if flush:
         await state.telemetry.flush()
     if state.atlas is not None:

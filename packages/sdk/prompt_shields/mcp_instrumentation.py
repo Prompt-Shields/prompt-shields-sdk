@@ -24,10 +24,16 @@ PS_MCP_TELEMETRY_MODE) the event is only buffered, with no I/O, and a
 background thread posts batches to `/ingest/mcp`, so a slow or unreachable
 collector does not delay `call_tool`. "sync" mode posts each event before
 `call_tool` returns.
+
+OpenTelemetry (#385, with the `opentelemetry` extra): each call also gets an
+INTERNAL `execute_tool {tool}` span (`gen_ai.tool.type` "extension",
+`mcp.method.name` "tools/call"), ERROR with `error.type` when the call
+raises (its class) or the tool reports an error ("tool_error").
 """
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import time
@@ -35,6 +41,8 @@ import weakref
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
+
+from prompt_shields import tracing
 
 logger = logging.getLogger("prompt_shields.instrumentation")
 
@@ -135,20 +143,42 @@ def make_wrapper(original: Any, api: str, get_state: Callable[[], Any]) -> Any:
         if state is None:
             return await original(self, *args, **kwargs)
         start = time.monotonic()
-        try:
-            result = await original(self, *args, **kwargs)
-        except Exception:
-            # Recorded, then re-raised unchanged. Cancellation and other
-            # BaseExceptions pass straight through.
-            await _record(state, self, args, kwargs, "error", start)
-            raise
-        await _record(
-            state, self, args, kwargs, "error" if _is_error(result) else "ok", start
-        )
+        with _tool_span(args, kwargs) as span:
+            try:
+                result = await original(self, *args, **kwargs)
+            except Exception:
+                # Recorded, then re-raised unchanged. Cancellation and other
+                # BaseExceptions pass straight through.
+                await _record(state, self, args, kwargs, "error", start)
+                raise
+            failed = _is_error(result)
+            if failed:
+                tracing.set_error(span, "tool_error")
+        await _record(state, self, args, kwargs, "error" if failed else "ok", start)
         return result
 
     call_tool.__ps_original__ = original
     return call_tool
+
+
+def _tool_span(args: tuple, kwargs: dict):
+    """The call's `execute_tool` span (a no-op context without OTel)."""
+    try:
+        tool = _label(args[0] if args else kwargs.get("name"))
+        if tool is not None and tracing.AVAILABLE:
+            return _with_method(tracing.tool_span(tool, tool_type="extension"))
+    except Exception as e:  # noqa: BLE001 - fail-open
+        logger.debug(f"MCP instrumentation span error: {e}")
+    return contextlib.nullcontext()
+
+
+@contextlib.contextmanager
+def _with_method(cm):
+    with cm as span:
+        if span is not None:
+            with contextlib.suppress(Exception):
+                span.set_attribute("mcp.method.name", "tools/call")
+        yield span
 
 
 async def _record(state: Any, session: Any, args: tuple, kwargs: dict,
