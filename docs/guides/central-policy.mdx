@@ -214,6 +214,13 @@ What the gateway does with it:
   and the same ETag is not downloaded again.
 - **No policy at all** (nothing created, or nothing active): the bundle is
   empty and the gateway behaves exactly as it does today.
+- **Payload logging** (#352): while the tenant's [payload logging](/guides/payload-logging)
+  is not `off`, the bundle also carries a top-level `payload_logging` object
+  (mode, sample rate, `on_error_only`, routes and the sampling key). It is a
+  tenant setting, not a policy section, so it is changed with
+  `PUT /api/v1/admin/payload-logging`, not with a policy version; a change
+  still changes the bundle's ETag. The gateway posts payloads and sets
+  `x-ps-logging: full` from it.
 - Telemetry events carry `policy_version`: the effective version of the
   project, else the team, the call names in `X-PS-Project` / `X-PS-Team` when
   the bundle has an entry for it (`default@3+team-eu@2`), else the tenant's

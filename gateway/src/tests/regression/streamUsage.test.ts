@@ -489,3 +489,215 @@ describe('estimates', () => {
     expect(ev.tokens_out).toBeGreaterThanOrEqual(5);
   });
 });
+
+/**
+ * An OpenAI-compatible provider's chunks, as its docs describe them with
+ * and without include_usage: when asked, `"usage":null` on every chunk and
+ * a usage-only chunk (empty choices) before [DONE]; otherwise no usage.
+ */
+function compatStream(model: string, withUsage: boolean): string {
+  const chunk = (choices: object[]) =>
+    `data: ${JSON.stringify({
+      id: 'cmpl-9',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model,
+      choices,
+      ...(withUsage && { usage: null }),
+    })}\n\n`;
+  let out =
+    chunk([
+      {
+        index: 0,
+        delta: { role: 'assistant', content: '' },
+        finish_reason: null,
+      },
+    ]) +
+    chunk([
+      {
+        index: 0,
+        delta: { content: 'Hello from upstream!' },
+        finish_reason: null,
+      },
+    ]) +
+    chunk([{ index: 0, delta: { content: '' }, finish_reason: 'stop' }]);
+  if (withUsage) {
+    out += `data: ${JSON.stringify({
+      id: 'cmpl-9',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model,
+      choices: [],
+      usage: { prompt_tokens: 14, completion_tokens: 6, total_tokens: 20 },
+    })}\n\n`;
+  }
+  return out + 'data: [DONE]\n\n';
+}
+
+const COMPAT_PROVIDERS = [
+  {
+    name: 'DeepSeek',
+    headers: {
+      'x-portkey-provider': 'deepseek',
+      authorization: 'Bearer ds-key',
+    },
+    url: /api\.deepseek\.com\/v1\/chat\/completions$/,
+    model: 'deepseek-chat',
+  },
+  {
+    name: 'xAI',
+    headers: { 'x-portkey-provider': 'x-ai', authorization: 'Bearer xai-key' },
+    url: /api\.x\.ai\/v1\/chat\/completions$/,
+    model: 'grok-4',
+  },
+];
+
+describe.each(COMPAT_PROVIDERS)(
+  'include_usage injection ($name)',
+  ({ headers, url, model }) => {
+    /** The client's stream from the gateway, and the upstream body sent. */
+    async function run(split?: number) {
+      upstream(url, (call) => {
+        const text = compatStream(
+          model,
+          call.body?.stream_options?.include_usage === true
+        );
+        return split ? chunked(text, split) : sse(text);
+      });
+      const res = await post(
+        app,
+        '/v1/chat/completions',
+        chatBody({ model }),
+        headers
+      );
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      const ev = await telemetryEvent();
+      const sent = upstreamCalls[0].body;
+      resetHarness();
+      return { text, ev, sent };
+    }
+
+    test('the client gets the bytes it gets without injection', async () => {
+      process.env.PS_STREAM_INCLUDE_USAGE = 'false';
+      const without = await run();
+      expect(without.sent.stream_options).toBeUndefined();
+      expect(without.ev.usage_source).toBe('estimated');
+      delete process.env.PS_STREAM_INCLUDE_USAGE;
+
+      const withInjection = await run();
+      expect(withInjection.sent.stream_options).toEqual({
+        include_usage: true,
+      });
+      expect(withInjection.text).toBe(without.text);
+      expect(withInjection.text).toContain('Hello from upstream!');
+      expect(withInjection.ev).toMatchObject({
+        tokens_in: 14,
+        tokens_out: 6,
+        usage_source: 'provider',
+      });
+
+      // Also when events are split across reads.
+      const split = await run(5);
+      expect(split.text).toBe(without.text);
+      expect(split.ev).toMatchObject({
+        tokens_in: 14,
+        tokens_out: 6,
+        usage_source: 'provider',
+      });
+    });
+
+    test('a client that asked for usage gets the usage chunk', async () => {
+      upstream(url, (call) =>
+        sse(
+          compatStream(model, call.body?.stream_options?.include_usage === true)
+        )
+      );
+      const res = await post(
+        app,
+        '/v1/chat/completions',
+        chatBody({ model, stream_options: { include_usage: true } }),
+        headers
+      );
+      const text = await res.text();
+      expect(text).toContain('"choices":[]');
+      expect(text).toContain('"prompt_tokens":14');
+      expect(await telemetryEvent()).toMatchObject({
+        tokens_in: 14,
+        tokens_out: 6,
+        usage_source: 'provider',
+      });
+    });
+  }
+);
+
+describe('providers that send usage unasked are not sent stream_options', () => {
+  const lastChunk = (model: string, extra: object) =>
+    `data: ${JSON.stringify({
+      id: 'g1',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model,
+      choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+      ...extra,
+    })}\n\n`;
+  const first = (model: string) =>
+    `data: ${JSON.stringify({
+      id: 'g1',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model,
+      choices: [
+        { index: 0, delta: { content: 'Hello!' }, finish_reason: null },
+      ],
+    })}\n\n`;
+  const usage = { prompt_tokens: 11, completion_tokens: 3, total_tokens: 14 };
+
+  test.each([
+    {
+      name: 'Groq (x_groq.usage)',
+      headers: { 'x-portkey-provider': 'groq', authorization: 'Bearer gq' },
+      url: /api\.groq\.com\/openai\/v1\/chat\/completions$/,
+      model: 'llama-3.3-70b-versatile',
+      extra: { x_groq: { id: 'req_1', usage } },
+    },
+    {
+      name: 'Fireworks (usage on the last chunk)',
+      headers: {
+        'x-portkey-provider': 'fireworks-ai',
+        authorization: 'Bearer fw',
+      },
+      url: /api\.fireworks\.ai\/inference\/v1\/chat\/completions$/,
+      model: 'accounts/fireworks/models/llama-v3p3-70b-instruct',
+      extra: { usage },
+    },
+    {
+      name: 'OpenRouter (usage on the last chunk)',
+      headers: {
+        'x-portkey-provider': 'openrouter',
+        authorization: 'Bearer or',
+      },
+      url: /openrouter\.ai\/api\/v1\/chat\/completions$/,
+      model: 'meta-llama/llama-3.3-70b-instruct',
+      extra: { usage },
+    },
+  ])('$name', async ({ headers, url, model, extra }) => {
+    upstream(url, () =>
+      sse(first(model) + lastChunk(model, extra) + 'data: [DONE]\n\n')
+    );
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatBody({ model }),
+      headers
+    );
+    expect(res.status).toBe(200);
+    await res.text();
+    expect(upstreamCalls[0].body.stream_options).toBeUndefined();
+    expect(await telemetryEvent()).toMatchObject({
+      tokens_in: 11,
+      tokens_out: 3,
+      usage_source: 'provider',
+    });
+  });
+});

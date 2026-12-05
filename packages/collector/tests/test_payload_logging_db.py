@@ -445,3 +445,57 @@ async def test_tenant_erasure_and_erasure_by_user_remove_payloads(rls_db, client
             await s.execute(select(CallPayload.id).where(CallPayload.tenant_id == b))
         ).all()
     assert left == []
+
+
+async def test_policy_bundle_carries_the_setting_to_gateways(rls_db, client):  # noqa: F811
+    """The gateway learns the setting from the central policy bundle (#352):
+    absent while off (the bundle, and its ETag, are as before), present with
+    the tenant id as sampling key while on, and gone again when turned off."""
+    c, a = client, rls_db["a"]
+    boot = await _bootstrap(c, a)
+    key = (
+        await c.post(f"{A}/api-keys", headers=H(boot), json={"name": "gw", "scopes": ["policy:read"]})
+    ).json()["key"]
+
+    off = await c.get("/api/v1/policy/effective", headers=H(key))
+    assert off.status_code == 200 and "payload_logging" not in off.json()
+
+    await _set(c, boot, mode="redacted", sample_rate=0.1, routes=["/v1/chat/*"], retention_days=7)
+    on = await c.get("/api/v1/policy/effective", headers=H(key))
+    assert on.headers["etag"] != off.headers["etag"]
+    assert on.json()["payload_logging"] == {
+        "mode": "redacted",
+        "sample_rate": 0.1,
+        "on_error_only": False,
+        "routes": ["/v1/chat/*"],
+        "sample_key": str(a),
+    }
+    # The admin preview is the same bundle.
+    preview = await c.get(f"{A}/policy/effective", headers=H(boot))
+    assert preview.json() == on.json()
+    await _set(c, boot, mode="off")
+    again = await c.get("/api/v1/policy/effective", headers=H(key))
+    assert "payload_logging" not in again.json()
+    assert again.headers["etag"] == off.headers["etag"]
+
+
+async def test_metadata_payloads_without_content_keep_declared_sizes(rls_db, client):  # noqa: F811
+    """The gateway sends no content in metadata mode (#352), only the sizes:
+    those are stored; with content present the size is measured from it."""
+    c, a = client, rls_db["a"]
+    boot = await _bootstrap(c, a)
+    await _set(c, boot, mode="metadata")
+    out = await _ingest(
+        c, KEY_A, "c-sizes", request=None, response=None, request_bytes=120, response_bytes=45
+    )
+    assert out["stored"]
+    # Declared sizes never override content that is present.
+    assert (await _ingest(c, KEY_A, "c-measured", request_bytes=999_999))["stored"]
+    for bad in (-1, True, "12", 1.5):
+        await _ingest(c, KEY_A, "c-bad", 400, request_bytes=bad)
+    rows = {r.call_id: r for r in await _rows(rls_db["plain"], a)}
+    assert (rows["c-sizes"].request_bytes, rows["c-sizes"].response_bytes) == (120, 45)
+    assert rows["c-sizes"].ciphertext is None
+    assert rows["c-measured"].request_bytes == len(
+        b'{"messages":[{"role":"user","content":"hello"}]}'
+    )

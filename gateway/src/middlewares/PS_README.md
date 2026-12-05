@@ -33,6 +33,12 @@ Set these environment variables:
   (default 200; a 429 waits its `Retry-After`, at most 300 s);
   `PS_TELEMETRY_MAX_PENDING` — events awaiting delivery before new ones are
   dropped (default 1000)
+- Payload logging (#352, `psPayloadLogging/`; the tenant's setting arrives in
+  the central policy bundle, so it needs `PS_POLICY_PULL_ENABLED`):
+  `PS_PAYLOAD_LOGGING_MAX_PENDING` — payloads waiting or in flight before new
+  ones are dropped (default 100); `PS_PAYLOAD_LOGGING_MAX_BYTES` — size cap
+  per payload (default 1000000, at most 4000000); `PS_PAYLOAD_LOGGING_DISABLED`
+  — `true` stops this gateway posting payloads
 
 ### Event-loss accounting
 
@@ -285,15 +291,20 @@ context as `c.get('psRoute')` for a telemetry middleware to read.
   `requested_model` / `served_model` / `route_group` / `route_reason` / `route_est_cost`.
 
 Stream usage (#389, `psStreamUsage.ts`): for streamed Chat Completions and
-Completions requests to `openai` and `azure-openai` (API version 2024-07-01 or
-later, or `v1`), the gateway sets `stream_options.include_usage` when the client
+Completions requests to `openai`, `azure-openai` (API version 2024-07-01 or
+later, or `v1`), `deepseek` and `x-ai`, the gateway sets `stream_options.include_usage` when the client
 did not set `include_usage`, and removes what that adds from the client stream
 (the usage-only chunk, `"usage":null`), so the client gets the same bytes.
+Providers that send usage on every stream unasked (Anthropic, Vertex AI,
+Bedrock, Groq, Together, Fireworks, OpenRouter) are not sent the parameter.
+Estimates use per-family parameters: `o200k`, `cl100k`, `claude`, `gemini`
+(`schemas/stream-usage/README.md`).
 
 - `PS_STREAM_INCLUDE_USAGE` — `false` turns injection off.
 - `PS_STREAM_INCLUDE_USAGE_PROVIDERS` — comma-separated provider ids replacing
-  the default list (`openai,azure-openai`). Only add providers that forward
-  `stream_options` and pass the OpenAI chunk stream through unchanged.
+  the default list (`openai,azure-openai,deepseek,x-ai`). Only add providers
+  that forward `stream_options`, send usage only when asked and pass the
+  OpenAI chunk stream through unchanged.
 - `PS_STREAM_INCLUDE_USAGE_HOSTS` — exact hostnames of custom hosts (e.g. a
   vLLM server) that accept the parameter; other custom hosts are left alone.
 
@@ -474,7 +485,14 @@ The write is atomic, so with a shared Redis exactly one replica (or SDK
 process, through its `on_threshold` callback) reports each crossing. The
 alert rules `PromptShieldsBudgetNearLimit` and `PromptShieldsBudgetExhausted`
 (`deploy/prometheus/alerts.yaml`, also in the Helm chart) fire on the spend
-and limit gauges (USD and token budgets) at 80 % and 100 %.
+and limit gauges (USD and token budgets) at 80 % and 100 %. Each settle
+also writes the settled counter to the spend gauge, so a call that crosses
+a threshold shows on the next scrape (#387). Per-value budgets
+(`subject: "*"`) have no spend gauge; `PromptShieldsBudgetSubjectNearLimit`
+and `PromptShieldsBudgetSubjectExhausted` fire on their threshold crossings.
+`psBudget.alerts.test.ts` generates `deploy/prometheus/budget-crossing.test.yaml`
+from this middleware's metrics (a promtool test of the 80 % alert) and
+fails when it is out of date.
 
 Responses carry `x-ps-budget-state`; telemetry events carry `budget_state`
 (`ok`, `warn`, `unknown`, `exceeded`), `budget_id` and `budget_action`

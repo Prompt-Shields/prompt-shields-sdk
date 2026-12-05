@@ -29,7 +29,7 @@ and `/metrics` needs `PS_METRICS_TOKEN` as a bearer token when that is set.
 
 | Header | Purpose | Sent to the provider? |
 |--------|---------|-----------------------|
-| `x-portkey-provider` / `x-portkey-config` | Target provider, or a full config (targets, retries, fallbacks, guardrails). One is required. | Never |
+| `x-portkey-provider` / `x-portkey-config` | Target provider, or a full config (targets, retries, fallbacks, guardrails). One is required, except on `GET /v1/models`, which answers from the model catalog without one. | Never |
 | `x-portkey-custom-host`, `-forward-headers`, `-request-timeout`, `-trace-id`, `-metadata`, `-strict-open-ai-compliance`, `-default-input-guardrails`, `-default-output-guardrails`, `-messages-via-responses` | Per-request gateway options | Never |
 | `x-ps-route`, `x-ps-quality`, `x-ps-max-cost` | Cost-aware routing hints (`PS_ROUTER_ENABLED=true`) | Never |
 | `x-ps-cache` | `on`, `off` or `refresh` | Never |
@@ -57,11 +57,27 @@ collector's per-tenant limit still applies. The body's `user_id` is
 forwarded only as a hash (the first 32 hex characters of its SHA-256,
 unless it already is a 16-64 character lowercase hex hash).
 
+## Models
+
+`GET /v1/models` and `GET /v1/models/{id}` return OpenAI's list and model
+shapes, or Anthropic's (paged with `limit` / `after_id` / `before_id`) when
+the caller sends `anthropic-version`, as Claude Code and the Anthropic SDKs
+do. With a provider named they come from the provider's models endpoint.
+Without one they come from the gateway's model catalog (the same catalog the
+router and pricing use, `schemas/catalog/source.v1.json`): no provider is
+called, deprecated models are left out, the Anthropic shape lists chat
+models only, and the response carries `x-ps-models-source: catalog`.
+`PS_MODELS_SOURCE` sets the source: `auto` (default), `catalog` (always; a
+named provider narrows the list) or `provider` (never; no provider is a
+400). With a virtual key that has `allowed_models`, only the models the key
+may call are listed, and retrieving another model is a 404.
+
 ## Errors
 
 | Status | When | Body |
 |--------|------|------|
 | 400 | Missing or invalid provider, config, custom host or content type | `{"status": "failure", "message": ...}` |
+| 404 | `GET /v1/models/{id}`: a model not in the catalog (no provider named), or one the virtual key's `allowed_models` does not allow | OpenAI-shaped `error` (`code: "model_not_found"`), or Anthropic's `not_found_error` with `anthropic-version` |
 | 400 | Guardrails are configured and a proxied request cannot be inspected (fail closed, before any upstream call) | `error.code: "unsupported_guardrail"` |
 | 403 | The router's data policy allows no model at the call's sensitivity level, or not the model the request or its config names (fail closed, before any upstream call) | `error.code: "policy_violation"` |
 | 408 | `x-portkey-request-timeout` exceeded | OpenAI-shaped `error` |

@@ -8,15 +8,26 @@ label) for virtual keys (#343) to use. Each key is stored as:
     id, row id and provider as associated data, so a ciphertext copied to
     another row, tenant or provider does not decrypt;
   - ``wrapped_dek``: the DEK wrapped by the key-encryption key (KEK) of a
-    ``collector.kms`` provider (Azure Key Vault in production, a local
-    keyring for development), and ``kek_ref`` naming that KEK.
+    ``collector.kms`` provider (Azure Key Vault, AWS KMS, Google Cloud KMS
+    or Vault Transit in production, a local keyring for development), and
+    ``kek_ref`` naming that KEK.
 
 Only the DEK goes to the KMS, never the key. KEK rotation
 (``rewrap_tenant``, CLI ``rewrap``) unwraps each DEK with the KEK it names
 and wraps it with the current one; ``sealed_key`` is not touched, and rows
 keep decrypting throughout, as long as the old KEK stays available
-(an older ``PS_CREDENTIAL_KEK_KEYS`` entry, or an enabled older Key Vault key
-version) until the rewrap has finished.
+(an older ``PS_CREDENTIAL_KEK_KEYS`` entry, an enabled older key version, or
+the old key listed in the provider's ``*_UNWRAP_*`` setting) until the
+rewrap has finished. The same command moves data keys between providers
+(e.g. local to AWS KMS, Azure Key Vault to Vault Transit): each row is
+unwrapped by the provider its ``kek_ref`` names, so the old provider stays
+configured (its settings, not ``PS_CREDENTIAL_KEK_PROVIDER``) until then.
+
+Expiry reminders: ``expiry_check_tenant`` (CLI ``expiry-check``, a daily
+CronJob) queues one ``credential.expiring`` partner webhook per active
+credential and notice day (``PS_CREDENTIAL_EXPIRY_NOTICE_DAYS``, 14 and 3
+by default) as its ``expires_at`` approaches; the notice sent is recorded
+on the row, so re-runs do not repeat it, and a new expiry starts over.
 
 Write-only: nothing returns a key. ``serialize`` shows ``key_hint`` (``****``
 + last four characters), ``key_fingerprint`` (``sha256(key)[:16]``, the
@@ -31,8 +42,11 @@ decrypts one key and appends an ``inference_credential.use`` audit row
 CLI (operator; per tenant under its RLS context, tenants listed through a
 logged bypass)::
 
-    python -m collector.credential_vault status  [--tenant ID | --all-tenants]
-    python -m collector.credential_vault rewrap  [--tenant ID | --all-tenants] [--dry-run]
+    python -m collector.credential_vault status        [--tenant ID | --all-tenants]
+    python -m collector.credential_vault rewrap        [--tenant ID | --all-tenants] [--dry-run]
+    python -m collector.credential_vault expiry-check  [--tenant ID | --all-tenants]
+    python -m collector.credential_vault check         # wrap + unwrap a test key with
+                                                       # the active provider
 """
 
 from __future__ import annotations
@@ -47,7 +61,7 @@ import re
 import secrets
 import sys
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from cryptography.exceptions import InvalidTag
@@ -57,7 +71,8 @@ from pydantic import SecretStr
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from collector import audit_trail, kms, rls
+from collector import audit_trail, kms, rls, webhooks
+from collector.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -559,8 +574,117 @@ async def rewrap_tenant(
 
 
 # ──────────────────────────────────────────────────────────────────────
+# Expiry reminders: credential.expiring webhooks
+# ──────────────────────────────────────────────────────────────────────
+
+MAX_NOTICE_DAYS = 365
+
+
+def notice_days(value: str | None = None) -> tuple[int, ...]:
+    """PS_CREDENTIAL_EXPIRY_NOTICE_DAYS as distinct days, largest first.
+    Raises ValueError."""
+    raw = settings.credential_expiry_notice_days if value is None else value
+    try:
+        days = {int(v) for v in raw.split(",") if v.strip()}
+    except ValueError:
+        raise ValueError(
+            "PS_CREDENTIAL_EXPIRY_NOTICE_DAYS must be comma-separated whole days"
+        ) from None
+    if not days or not all(1 <= d <= MAX_NOTICE_DAYS for d in days):
+        raise ValueError(
+            f"PS_CREDENTIAL_EXPIRY_NOTICE_DAYS must list days from 1 to {MAX_NOTICE_DAYS}"
+        )
+    return tuple(sorted(days, reverse=True))
+
+
+def expiring_payload(row: InferenceCredential, now: datetime, due: int) -> dict:
+    """The ``data.credential`` of a credential.expiring event: metadata only
+    (no key, hint, fingerprint or KEK reference)."""
+    remaining = row.expires_at - now
+    return {
+        "id": str(row.id),
+        "provider": row.provider,
+        "label": row.label,
+        "expires_at": row.expires_at.isoformat(),
+        "days_remaining": max(0, remaining.days),
+        "notice_days": due,
+    }
+
+
+async def expiry_check_tenant(
+    db: AsyncSession,
+    tenant_id: UUID,
+    *,
+    now: datetime | None = None,
+    days: tuple[int, ...] | None = None,
+) -> dict:
+    """Queue credential.expiring events for the tenant's active credentials
+    whose ``expires_at`` is within a notice day and whose notice for that
+    day (or a nearer one) has not gone out for this ``expires_at``. Each
+    credential gets at most one event per run: the nearest notice day it
+    has reached (one first seen 2 days out gets the 3-day notice, not both).
+    Commits.
+    """
+    now = now or _utcnow()
+    days = days or notice_days()
+    rows = (
+        await db.execute(
+            select(InferenceCredential)
+            .where(
+                InferenceCredential.tenant_id == tenant_id,
+                InferenceCredential.disabled_at.is_(None),
+                InferenceCredential.expires_at > now,
+                InferenceCredential.expires_at <= now + timedelta(days=max(days)),
+            )
+            .order_by(InferenceCredential.expires_at, InferenceCredential.id)
+            .with_for_update(skip_locked=True)
+        )
+    ).scalars()
+    result = {"notified": 0, "webhooks_queued": 0}
+    for row in rows:
+        remaining = row.expires_at - now
+        due = min(d for d in days if remaining <= timedelta(days=d))
+        if (
+            row.expiry_notice_for == row.expires_at
+            and row.expiry_notice_days is not None
+            and row.expiry_notice_days <= due
+        ):
+            continue
+        result["webhooks_queued"] += await webhooks.enqueue_credential_expiring_event(
+            db, tenant_id, uuid4(), expiring_payload(row, now, due), now
+        )
+        row.expiry_notice_days = due
+        row.expiry_notice_for = row.expires_at
+        result["notified"] += 1
+    await db.commit()
+    return result
+
+
+# ──────────────────────────────────────────────────────────────────────
 # CLI
 # ──────────────────────────────────────────────────────────────────────
+
+
+async def check_provider(key_provider: kms.KeyProvider | None = None) -> dict:
+    """Wrap a random data key with the active provider and unwrap it again:
+    proves configuration, identity and permissions before a rewrap. No row
+    is touched; the result carries the kek_ref, never key material."""
+    key_provider = key_provider or kms.active_provider()
+    dek = secrets.token_bytes(kms.DEK_BYTES)
+    context = _CONTEXT_LABEL + b"provider-check"
+    try:
+        current = await key_provider.current_ref()
+        wrapped = await key_provider.wrap(dek, context)
+        ok = await key_provider.unwrap(wrapped.kek_ref, wrapped.wrapped, context) == dek
+    except (kms.KeyProviderError, kms.KeyProviderNotConfigured) as exc:
+        return {"provider": key_provider.name, "ok": False, "error": str(exc)}
+    return {
+        "provider": key_provider.name,
+        "ok": ok,
+        "current_kek_ref": current,
+        "kek_ref": wrapped.kek_ref,
+    }
+
 
 
 async def _tenants(session_factory) -> list[UUID]:
@@ -589,6 +713,8 @@ async def run(
             try:
                 if command == "status":
                     out["tenants"][str(tenant_id)] = {"kek_refs": await kek_summary(db, tenant_id)}
+                elif command == "expiry-check":
+                    out["tenants"][str(tenant_id)] = await expiry_check_tenant(db, tenant_id)
                 else:
                     out["tenants"][str(tenant_id)] = await rewrap_tenant(
                         db, tenant_id, actor=actor, dry_run=dry_run
@@ -596,7 +722,7 @@ async def run(
             except (kms.KeyProviderError, kms.KeyProviderNotConfigured) as exc:
                 await db.rollback()
                 out["tenants"][str(tenant_id)] = {"error": str(exc)}
-    if command == "rewrap":
+    if command in ("rewrap", "expiry-check"):
         out["failed"] = sum(
             t.get("failed", 0) + (1 if "error" in t else 0) for t in out["tenants"].values()
         )
@@ -604,6 +730,12 @@ async def run(
 
 
 async def _main(command: str, tenant: UUID | None, dry_run: bool) -> dict:
+    if command == "check":
+        out = await check_provider()
+        out["failed"] = 0 if out["ok"] else 1
+        return out
+    if command == "expiry-check":
+        notice_days()  # fail fast on a bad setting
     from collector.app import SessionLocal, engine
 
     try:
@@ -614,12 +746,14 @@ async def _main(command: str, tenant: UUID | None, dry_run: bool) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Inference credential vault")
-    parser.add_argument("command", choices=("status", "rewrap"))
-    target = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("command", choices=("status", "rewrap", "expiry-check", "check"))
+    target = parser.add_mutually_exclusive_group()
     target.add_argument("--tenant", type=UUID)
     target.add_argument("--all-tenants", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="rewrap: only count")
     args = parser.parse_args(argv)
+    if args.command != "check" and not (args.tenant or args.all_tenants):
+        parser.error("one of the arguments --tenant --all-tenants is required")
     out = asyncio.run(_main(args.command, args.tenant, args.dry_run))
     print(json.dumps(out, indent=2, sort_keys=True))
     return 1 if out.get("failed") else 0

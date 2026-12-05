@@ -59,9 +59,12 @@ tags:
     description: |
       Write-only inference API keys in the credential vault (#342), for
       virtual keys. Envelope encryption: each key is encrypted under its own
-      data key, wrapped by a key-encryption key in Azure Key Vault
-      (`PS_CREDENTIAL_KEK_PROVIDER=azure-keyvault`) or, for development only,
-      a local keyring (`PS_CREDENTIAL_KEK_KEYS`). Tenant admin only
+      data key, wrapped by a key-encryption key in Azure Key Vault, AWS KMS,
+      Google Cloud KMS or HashiCorp Vault Transit
+      (`PS_CREDENTIAL_KEK_PROVIDER=azure-keyvault|aws-kms|gcp-kms|vault-transit`)
+      or, for development only, a local keyring (`PS_CREDENTIAL_KEK_KEYS`).
+      Credentials nearing `expires_at` raise `credential.expiring` partner
+      webhook events (14 and 3 days ahead by default). Tenant admin only
       (`admin:inference-credentials`; GET also `admin:read`). Keys are never
       returned, logged or audited; 400 and 422 bodies never echo them.
   - name: Virtual Keys
@@ -157,6 +160,7 @@ components:
             spend-alerts:read: List spend anomaly alerts and receive them as `spend.anomaly` webhook events (never granted by default)
             members:read: List the tenant's teams and projects (never granted by default)
             spend-alerts:acknowledge: Acknowledge spend anomaly alerts (never granted by default)
+            credential-alerts:read: Receive `credential.expiring` webhook events for inference credentials nearing their expiry (never granted by default)
             usage:export: Bulk export AI usage cost in the FinOps FOCUS format and the usage time series (never granted by default)
             usage:reconcile: Run the monthly cost reconciliation against the provider usage pull and acknowledge flagged rows (never granted by default)
             registry:read: Legacy Phase 1 scope; equals the six read scopes above
@@ -1826,9 +1830,15 @@ components:
           description: '`gen_ai.operation.name` (`chat`, `execute_tool`, `invoke_agent`, ...)'
         provider:
           type: [string, 'null']
-          description: '`gen_ai.provider.name` (or `gen_ai.system`), lowercased'
+          description: '`gen_ai.provider.name` (or `gen_ai.system`; `ps.attempt.provider` on a gateway or SDK attempt span), lowercased'
         request_model: {type: [string, 'null']}
         response_model: {type: [string, 'null']}
+        served_provider:
+          type: [string, 'null']
+          description: The provider that answered (`ps.served.provider`, lowercased), set by the gateway and the SDK's ShieldsRouter. After a fallback, or with a load-balanced gateway config, it differs from `provider`, which names the request's provider
+        served_model:
+          type: [string, 'null']
+          description: The model of the attempt that answered (`ps.served.model`)
         tool_name:
           type: [string, 'null']
           description: '`gen_ai.tool.name`'
@@ -1840,7 +1850,7 @@ components:
         user_id_hash:
           type: [string, 'null']
           description: The span's user id hashed with the tenant's salt (as on usage events); cleared by user erasure
-      required: [span_id, parent_span_id, name, kind, status, error_type, start_time, end_time, duration_ms, service_name, environment, operation, provider, request_model, response_model, tool_name, tokens_in, tokens_out, session_id, user_id_hash]
+      required: [span_id, parent_span_id, name, kind, status, error_type, start_time, end_time, duration_ms, service_name, environment, operation, provider, request_model, response_model, served_provider, served_model, tool_name, tokens_in, tokens_out, session_id, user_id_hash]
 
     TraceSummary:
       type: object
@@ -2431,13 +2441,18 @@ components:
         `spend.anomaly` delivers spend anomaly alerts (see `SpendAlert`);
         the event id is the alert id and `data.alert` the alert. It needs
         `spend-alerts:read` and is not part of the default list either.
+        `credential.expiring` reports an inference credential nearing its
+        `expires_at` (by default 14 and 3 days ahead, one event per notice):
+        `data.credential` holds `id`, `provider`, `label`, `expires_at`,
+        `days_remaining` and `notice_days`, never key material. It needs
+        `credential-alerts:read` and is not a default.
         `cost.reconciliation_gap` is sent once each time a monthly cost
         reconciliation row becomes flagged; `data.reconciliation` is the
         row (see `CostReconciliation`), whose `id` acknowledges it. It
         needs `usage:read` and is not part of the default list.
         New values are added over time: clients should treat this as an
         open string and ignore types they do not handle.
-      enum: [asset.created, asset.changed, asset.retired, asset.attested, audit.*, spend.anomaly, cost.reconciliation_gap]
+      enum: [asset.created, asset.changed, asset.retired, asset.attested, audit.*, spend.anomaly, credential.expiring, cost.reconciliation_gap]
 
     CreateWebhookSubscriptionRequest:
       type: object
@@ -2450,7 +2465,9 @@ components:
             Partner credential (of this tenant) that receives the events. It
             needs `changes:read`, plus `assets:read` for `asset.attested`,
             `audit:read` for `audit.*`, `spend-alerts:read` for
-            `spend.anomaly` and `usage:read` for `cost.reconciliation_gap`.
+            `spend.anomaly`, `credential-alerts:read` for
+            `credential.expiring` and `usage:read` for
+            `cost.reconciliation_gap`.
         url:
           type: string
           maxLength: 2048
@@ -2460,7 +2477,7 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/WebhookEventType'
-          description: Defaults to every asset event type (not `audit.*`, `spend.anomaly` or `cost.reconciliation_gap`)
+          description: Defaults to every asset event type (not `audit.*`, `spend.anomaly`, `credential.expiring` or `cost.reconciliation_gap`)
         description:
           type: string
           maxLength: 200
@@ -2634,14 +2651,18 @@ components:
           example: 0123456789abcdef
         kek_provider:
           type: string
-          enum: [local, azure-keyvault]
-          description: Key provider whose key-encryption key wraps this credential's data key
+          enum: [local, azure-keyvault, aws-kms, gcp-kms, vault-transit]
+          description: >-
+            Key provider whose key-encryption key wraps this credential's data
+            key. New values may be added: treat unknown values as opaque.
         kek_ref:
           type: string
           description: >-
-            The key-encryption key: `local:<kid>` or
-            `azure-keyvault:<algorithm>:<versioned Key Vault key id>`. Changes
-            when the data key is rewrapped (KEK rotation).
+            The key-encryption key: `local:<kid>`,
+            `azure-keyvault:<algorithm>:<versioned Key Vault key id>`,
+            `aws-kms:<key ARN>`, `gcp-kms:<crypto key version name>` or
+            `vault-transit:<mount>/<key>:v<version>`. Changes when the data
+            key is rewrapped (KEK rotation or a move between providers).
           example: azure-keyvault:RSA-OAEP-256:https://contoso-kek.vault.azure.net/keys/ps-credentials/0123456789abcdef0123456789abcdef
         expires_at:
           type: string
@@ -2789,6 +2810,14 @@ components:
           type: string
           enum: [round_robin, least_recently_limited]
           description: How the gateway picks among a provider's credentials in the pool
+        rate_limits:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyRateLimits'
+          nullable: true
+        budget:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyBudget'
+          nullable: true
         credentials:
           type: array
           description: The pool, in order (masked)
@@ -2841,6 +2870,8 @@ components:
         - principal_id
         - allowed_models
         - strategy
+        - rate_limits
+        - budget
         - credentials
         - created_by
         - expires_at
@@ -2848,6 +2879,70 @@ components:
         - created_at
         - updated_at
         - last_resolved_at
+
+    VirtualKeyRateLimits:
+      type: object
+      additionalProperties: false
+      description: >-
+        Limits on the key itself, enforced by the gateway on the key id (rule
+        `virtual-key`, scope `virtual_key`) on top of the central policy's
+        `rate_limits`; the strictest applies. At least one; positive integers.
+      minProperties: 1
+      properties:
+        rpm:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Requests per minute
+        tpm:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Tokens per minute (estimated, corrected to reported usage)
+        tpd:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Tokens per UTC day
+        concurrency:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: Calls in flight
+
+    VirtualKeyBudget:
+      type: object
+      additionalProperties: false
+      description: >-
+        The key's own budget, enforced by the gateway on the key id (budget
+        `virtual-key`, scope `virtual_key`) on top of the central policy's
+        budgets: a budget.v1 entry (schemas/budget/) without id, scope and
+        subject.
+      required: [window, mode]
+      properties:
+        window:
+          type: string
+          enum: [day, week, month]
+          description: UTC day, ISO week or calendar month
+        limit_usd:
+          type: number
+          minimum: 0
+          nullable: true
+          description: Exactly one of limit_usd and limit_tokens
+        limit_tokens:
+          type: integer
+          minimum: 0
+          nullable: true
+        mode:
+          type: string
+          enum: [warn, downgrade, block]
+          description: "`downgrade` needs limit_usd"
+        warn_at:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+          nullable: true
+          description: Share of the limit that counts as `warn` (default 0.8)
 
     VirtualKeyWithSecret:
       allOf:
@@ -2903,6 +2998,16 @@ components:
           type: string
           format: date-time
           nullable: true
+        rate_limits:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyRateLimits'
+          nullable: true
+          description: Omitted or `null` = no limits of its own
+        budget:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyBudget'
+          nullable: true
+          description: Omitted or `null` = no budget of its own
 
     UpdateVirtualKeyRequest:
       type: object
@@ -2930,6 +3035,16 @@ components:
           format: date-time
           nullable: true
           description: New expiry; `null` clears it
+        rate_limits:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyRateLimits'
+          nullable: true
+          description: Replaces the key's limits; `null` removes them (within the gateways' 30 s cache)
+        budget:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyBudget'
+          nullable: true
+          description: Replaces the key's budget (spend already counted this period is kept); `null` removes it
 
     ResolveVirtualKeyRequest:
       type: object
@@ -2958,7 +3073,7 @@ components:
           description: How long the gateway may cache this answer (30)
         virtual_key:
           type: object
-          required: [id, name, team_id, project_id, principal_id, user_id, allowed_models, strategy, expires_at]
+          required: [id, name, team_id, project_id, principal_id, user_id, allowed_models, strategy, expires_at, rate_limits, budget]
           properties:
             id:
               type: string
@@ -2992,6 +3107,14 @@ components:
             expires_at:
               type: string
               format: date-time
+              nullable: true
+            rate_limits:
+              allOf:
+                - $ref: '#/components/schemas/VirtualKeyRateLimits'
+              nullable: true
+            budget:
+              allOf:
+                - $ref: '#/components/schemas/VirtualKeyBudget'
               nullable: true
         credentials:
           type: array
@@ -3287,6 +3410,14 @@ components:
           description: The request body (any JSON)
         response:
           description: The response body (any JSON)
+        request_bytes:
+          type: integer
+          minimum: 0
+          description: The request's size when `request` is left out (null), as the gateway does in `metadata` mode; otherwise measured from `request`
+        response_bytes:
+          type: integer
+          minimum: 0
+          description: The response's size when `response` is left out (null); otherwise measured from `response`
       required: [call_id]
 
     PayloadIngestResult:
@@ -5333,8 +5464,9 @@ components:
       description: >-
         The credential vault's key provider is not configured
         (`PS_CREDENTIAL_KEK_PROVIDER`, `PS_CREDENTIAL_KEK_KEYS`,
-        `PS_AZURE_KEYVAULT_KEY_ID`) or failed (Key Vault unreachable or
-        refused). The message names settings and status codes, never keys.
+        `PS_AZURE_KEYVAULT_KEY_ID`, `PS_AWS_KMS_KEY_ARN`, `PS_GCP_KMS_KEY_NAME`,
+        `PS_VAULT_ADDR`, ...) or failed (KMS unreachable or refused). The
+        message names settings, status and error codes, never keys.
       content:
         application/json:
           schema:

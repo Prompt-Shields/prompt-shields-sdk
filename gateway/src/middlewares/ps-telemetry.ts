@@ -51,6 +51,8 @@ import {
 } from './psServedTarget';
 import { RoutePolicy } from './router/types';
 import { centralPolicyVersionFor, centralPriceBook } from './policyPull/state';
+import { capturePayload } from './psPayloadLogging';
+import { scrubOutput } from './psGuardrails/scrub';
 import { COST_SOURCE_NEGOTIATED, negotiatedCost } from './policyPull/prices';
 import {
   COST_SOURCE_CACHE,
@@ -1061,6 +1063,20 @@ export function psTelemetry() {
       const priced = (e: TelemetryEvent, m?: string) =>
         cacheHit ? withCacheHit(e, cacheStatus, m) : withCost(e, m);
       const stream = observeStream(c);
+      // Payload logging (#352): posts the request and answer (a stream's
+      // assembled text once it ends) when the tenant's setting says so;
+      // after the response, bounded and fail-open (psPayloadLogging).
+      const payload = capturePayload({
+        callId,
+        route: path,
+        status: c.res.status,
+        userId: event.user_id,
+        request: requestBody,
+        response: stream ? undefined : responseBody,
+        stream,
+        scrub: (obj) => scrubOutput(c, obj),
+      });
+      if (payload) waitUntil(payload);
       // A cache hit is not a model call: its stop reasons and refusals
       // belong to the call that filled the cache (which reported them), so
       // it carries no outcome signals rather than counting them twice.

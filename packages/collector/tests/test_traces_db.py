@@ -531,19 +531,123 @@ async def test_tenant_erasure_removes_spans(rls_db):  # noqa: F811
     assert await _rows(rls_db["plain"], rls_db["b"]) == []
 
 
+FALLBACK_TRACE = "11111111111111111111111111111111"
+
+
+def _fallback_spans():
+    """A ShieldsRouter (or gateway) fallback A -> B (#390): one GenAI span
+    naming the provider that answered, one child span per attempt."""
+    call = _span(
+        "f100000000000001",
+        "chat mistral-small",
+        {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": "openai",
+            "gen_ai.request.model": "mistral-small",
+            "gen_ai.usage.input_tokens": 10,
+            "gen_ai.usage.output_tokens": 5,
+            "ps.served.provider": "Mistral-EU",
+            "ps.served.model": "mistral-small",
+            "ps.attempt.count": 2,
+        },
+        trace=FALLBACK_TRACE,
+        ms=300,
+        kind=3,
+    )
+    first = _span(
+        "f100000000000002",
+        "attempt 1",
+        {
+            "ps.attempt.number": 1,
+            "ps.attempt.provider": "scaleway",
+            "ps.attempt.model": "mistral-small-scw",
+            "http.response.status_code": 503,
+            "error.type": "server_error",
+        },
+        parent="f100000000000001",
+        trace=FALLBACK_TRACE,
+        start=1,
+        ms=50,
+        kind=3,
+        status={"code": 2, "message": "server_error"},
+    )
+    second = _span(
+        "f100000000000003",
+        "attempt 2",
+        {
+            "ps.attempt.number": 2,
+            "ps.attempt.provider": "mistral-eu",
+            "ps.attempt.model": "mistral-small",
+            "http.request.resend_count": 1,
+        },
+        parent="f100000000000001",
+        trace=FALLBACK_TRACE,
+        start=60,
+        ms=200,
+        kind=3,
+    )
+    return [call, first, second]
+
+
+async def test_fallback_is_one_usage_row_and_names_the_served_provider(rls_db):  # noqa: F811
+    a = rls_db["a"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.post(
+            URL, json=_payload(_fallback_spans(), "router-app"), headers=_head(KEY_A)
+        )
+        assert r.status_code == 200 and r.json() == {}, r.text
+        await _grant(rls_db)
+        r = await c.get(f"/partner/v1/traces/{FALLBACK_TRACE}", headers=_head(PARTNER_KEY_A))
+        assert r.status_code == 200, r.text
+        trace = r.json()
+
+    # One billed usage row: the GenAI span. Its vendor (pricing) is the
+    # span's gen_ai.provider.name; served_provider is the one that answered.
+    async with rls_db["plain"]() as s:
+        await rls.set_tenant(s, a)
+        events = (
+            await s.execute(
+                select(AIUsageEvent).where(AIUsageEvent.trace_id == FALLBACK_TRACE)
+            )
+        ).scalars().all()
+    (event,) = events
+    assert event.served_provider == "mistral-eu"
+    assert (event.tokens_in, event.tokens_out) == (10, 5)
+
+    # Two attempts on one trace, under the call span.
+    spans = {x["span_id"]: x for x in trace["spans"]}
+    assert len(spans) == 3
+    call = spans["f100000000000001"]
+    assert (call["provider"], call["served_provider"], call["served_model"]) == (
+        "openai", "mistral-eu", "mistral-small"
+    )
+    first, second = spans["f100000000000002"], spans["f100000000000003"]
+    assert first["parent_span_id"] == second["parent_span_id"] == "f100000000000001"
+    assert (first["provider"], first["status"], first["error_type"]) == (
+        "scaleway", "error", "server_error"
+    )
+    assert (second["provider"], second["request_model"]) == ("mistral-eu", "mistral-small")
+    assert first["served_provider"] is None and second["served_model"] is None
+    assert trace["tokens_in"] == 10  # attempt spans carry no usage
+
+
 # ──────────────────────────────────────────────────────────────────────
 # Migration
 # ──────────────────────────────────────────────────────────────────────
 
 
-def _load_migration():
+def _load_migration(pattern="*_trace_spans.py"):
     pytest.importorskip("alembic")
     versions = Path(__file__).resolve().parents[2] / "db" / "alembic" / "versions"
-    (path,) = versions.glob("*_trace_spans.py")
-    spec = importlib.util.spec_from_file_location("migration_trace_spans", path)
+    (path,) = versions.glob(pattern)
+    spec = importlib.util.spec_from_file_location(f"migration_{path.stem}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+#: Later migrations that add columns to trace_spans, in order.
+LATER = ("*_trace_span_served_provider.py",)
 
 
 def test_migration_matches_the_model():
@@ -579,6 +683,8 @@ async def test_migration_downgrade_and_upgrade(seeded_db):
         assert await conn.run_sync(describe) is None
     async with seeded_db.begin() as conn:
         await conn.run_sync(run, m.upgrade)
+        for pattern in LATER:
+            await conn.run_sync(run, _load_migration(pattern).upgrade)
         migrated = await conn.run_sync(describe)
         policies = (
             await conn.exec_driver_sql(
@@ -587,3 +693,29 @@ async def test_migration_downgrade_and_upgrade(seeded_db):
         ).scalars().all()
     assert migrated == model
     assert policies == ["tenant_isolation"]
+
+
+async def test_served_provider_migration_downgrade_and_upgrade(seeded_db):
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    m = _load_migration("*_trace_span_served_provider.py")
+    assert m.revision == "065"
+
+    def run(sync_conn, step):
+        ctx = MigrationContext.configure(sync_conn)
+        with Operations.context(ctx):
+            step()
+
+    def columns(sync_conn):
+        return {c["name"]: c["nullable"] for c in inspect(sync_conn).get_columns("trace_spans")}
+
+    async with seeded_db.begin() as conn:
+        model = await conn.run_sync(columns)
+        assert model["served_provider"] is True and model["served_model"] is True
+        await conn.run_sync(run, m.downgrade)
+        down = await conn.run_sync(columns)
+        assert "served_provider" not in down and "served_model" not in down
+    async with seeded_db.begin() as conn:
+        await conn.run_sync(run, m.upgrade)
+        assert await conn.run_sync(columns) == model

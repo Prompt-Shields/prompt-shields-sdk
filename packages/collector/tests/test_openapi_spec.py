@@ -205,6 +205,8 @@ def test_webhook_schemas_match_serializers():
         ("CreateVirtualKeyRequest", virtual_keys_api.CreateVirtualKeyBody),
         ("UpdateVirtualKeyRequest", virtual_keys_api.UpdateVirtualKeyBody),
         ("ResolveVirtualKeyRequest", virtual_keys_api.ResolveVirtualKeyBody),
+        ("VirtualKeyRateLimits", virtual_keys_api.VirtualKeyRateLimitsBody),
+        ("VirtualKeyBudget", virtual_keys_api.VirtualKeyBudgetBody),
     ],
 )
 def test_request_bodies_match_models(schema, model):
@@ -350,6 +352,20 @@ def test_inference_credential_schema_matches_serializer():
     ]
     for name in ("CreateInferenceCredentialRequest", "RotateInferenceCredentialRequest"):
         assert SCHEMAS[name]["properties"]["api_key"]["writeOnly"] is True
+    assert SCHEMAS["InferenceCredential"]["properties"]["kek_provider"]["enum"] == list(
+        cv.kms.PROVIDERS
+    )
+
+
+def test_credential_expiring_webhook_is_documented():
+    from collector import partner_scopes
+
+    scopes = SPEC["components"]["securitySchemes"]["OAuth2"]["flows"]["clientCredentials"]["scopes"]
+    assert "credential-alerts:read" in scopes and "credential-alerts:read" in partner_scopes.SCOPES
+    assert "credential.expiring" in SCHEMAS["WebhookEventType"]["enum"]
+    description = SCHEMAS["WebhookEventType"]["description"]
+    for field in ("id", "provider", "label", "expires_at", "days_remaining", "notice_days"):
+        assert f"`{field}`" in description
 
 
 def test_virtual_key_schemas_match_serializer():
@@ -364,6 +380,8 @@ def test_virtual_key_schemas_match_serializer():
         principal_id=None,
         allowed_models=None,
         strategy=vk.ROUND_ROBIN,
+        rate_limits={"rpm": 60},
+        budget={"window": "month", "limit_usd": 10, "mode": "block"},
         created_by="operator",
         expires_at=None,
         revoked_at=None,
@@ -393,6 +411,13 @@ def test_virtual_key_schemas_match_serializer():
         vk.EXPIRED,
     ]
     assert SCHEMAS["VirtualKey"]["properties"]["strategy"]["enum"] == list(vk.STRATEGIES)
+    assert set(SCHEMAS["VirtualKeyRateLimits"]["properties"]) == set(vk.RATE_LIMIT_KINDS)
+    budget = SCHEMAS["VirtualKeyBudget"]["properties"]
+    assert budget["window"]["enum"] == list(vk.BUDGET_WINDOWS)
+    assert budget["mode"]["enum"] == list(vk.BUDGET_MODES)
+    assert out["rate_limits"] == {"rpm": 60} and out["budget"]["limit_usd"] == 10
+    resolved_key = SCHEMAS["VirtualKeyResolution"]["properties"]["virtual_key"]
+    assert {"rate_limits", "budget"} <= set(resolved_key["required"])
     assert _props("VirtualKeyWithSecret") == keys | {"key", "warning"}
     assert SCHEMAS["ResolveVirtualKeyRequest"]["properties"]["key"]["writeOnly"] is True
     resolution = SCHEMAS["VirtualKeyResolution"]
@@ -1076,7 +1101,8 @@ def test_payload_logging_schemas_match_serializers():
     out = payload_logging.call_payload_dict(row, {"request": 1, "response": 2})
     assert _props("CallPayload") == set(out) == set(SCHEMAS["CallPayload"]["required"])
     assert _props("PayloadIngestRequest") == {
-        "call_id", "route", "status_code", "error", "user_id", "request", "response"
+        "call_id", "route", "status_code", "error", "user_id", "request", "response",
+        "request_bytes", "response_bytes",
     }
     op = SPEC["paths"]["/partner/v1/calls/{call_id}"]["get"]
     assert op["security"][0] == {"OAuth2": [payload_logging.READ_SCOPE]}
