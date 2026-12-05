@@ -1,6 +1,6 @@
 {
-  "description": "Where Prompt Shields asks for stream usage with stream_options.include_usage (#389). gateway_providers: gateway provider ids that forward stream_options verbatim and return the OpenAI chunk stream unchanged (gateway/src/middlewares/psStreamUsage.ts DEFAULT_PROVIDERS). sdk_hosts: API hosts the SDK's OpenAI client adds it for (prompt_shields/streaming.py STREAM_USAGE_HOSTS); a leading '.' matches any subdomain. Azure OpenAI (provider azure-openai, *.openai.azure.com) only from azure_min_api_version on, or the dateless v1 API. Both add more with PS_STREAM_INCLUDE_USAGE_HOSTS (exact hostnames, e.g. a vLLM server).",
-  "gateway_providers": ["openai", "azure-openai"],
+  "description": "Where Prompt Shields asks for stream usage with stream_options.include_usage (#389). gateway_providers: gateway provider ids that only send stream usage when asked and whose client stream is the OpenAI chunk stream, so the gateway can strip what asking adds (gateway/src/middlewares/psStreamUsage.ts DEFAULT_PROVIDERS); providers that always send usage (anthropic, vertex-ai, bedrock, groq, together-ai, fireworks-ai, openrouter) are left out on purpose. sdk_hosts: API hosts the SDK's OpenAI client adds it for (prompt_shields/streaming.py STREAM_USAGE_HOSTS); a leading '.' matches any subdomain. Azure OpenAI (provider azure-openai, *.openai.azure.com) only from azure_min_api_version on, or the dateless v1 API. Both add more with PS_STREAM_INCLUDE_USAGE_HOSTS (exact hostnames, e.g. a vLLM server).",
+  "gateway_providers": ["openai", "azure-openai", "deepseek", "x-ai"],
   "azure_min_api_version": "2024-07-01",
   "sdk_hosts": [
     "api.openai.com",
