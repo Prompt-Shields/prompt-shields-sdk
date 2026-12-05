@@ -94,6 +94,26 @@ Sections today:
     of the tenant's (to calls that name it in X-PS-Team / X-PS-Project),
     with counters of their own (namespace ``<namespace>/team:<id>`` or
     ``<namespace>/project:<id>``), never instead of them.
+``budget_alerts`` v1 (#347)
+    ``{"version": 1, "include_budgets": true, "alerts": [...]}``: spend
+    alerts the collector evaluates itself, from its usage rollups, and sends
+    as ``budget.threshold_crossed`` webhook events (collector/budget_alerts.py;
+    docs/guides/budget-alerts.mdx). Nothing is enforced and the gateway
+    ignores the section. Each alert::
+
+        {"id": "eng-monthly",              # budget.v1 id token, unique
+         "scope": "team",                  # global, team, project, service, model,
+                                           # use_case, business_unit or tag:<key>
+         "subject": "platform",            # not with global; "*" for each value
+         "window": "month",                # day, week or month (UTC)
+         "limit_usd": 5000,                # or limit_tokens
+         "thresholds": [0.5, 0.8, 1]}      # shares of the limit, default [0.8, 1]
+
+    ``tag:<key>`` needs the key in the tenant's ``settings.cost_tag_keys``
+    (only those tags are kept in the rollups); the job skips the alert and
+    reports why otherwise. ``include_budgets`` (default true) also reports
+    the crossings of the ``budgets`` sections' USD and token budgets (warn
+    share and limit) from the same rollups. Tenant-scope policies only.
 ``guardrails`` v1
     ``{"version": 1, "rules": [...], "stream_window_chars": 256}``: checks
     the gateway runs itself on every model call's input and output,
@@ -625,6 +645,105 @@ def _budgets_v1(at: str, body: dict, problems: list[str]) -> None:
         seen.add(bid)
 
 
+# budget_alerts v1 (#347): evaluated by the collector only
+# (collector/budget_alerts.py), never by the gateway.
+BUDGET_ALERT_KEYS = frozenset({"id", "scope", "subject", "window", "limit_usd",
+                               "limit_tokens", "thresholds"})
+BUDGET_ALERT_SCOPES = ("global", "team", "project", "service", "model",
+                       "use_case", "business_unit")
+BUDGET_ALERT_TAG_PREFIX = "tag:"
+# collector/cost_attribution.py TAG_KEY_RE (not imported: no database here).
+COST_TAG_KEY = re.compile(r"^[a-z0-9][a-z0-9_.:/-]{0,62}\Z")
+BUDGET_ALERT_DEFAULT_THRESHOLDS = (0.8, 1.0)
+BUDGET_ALERT_MAX_THRESHOLDS = 5
+BUDGET_ALERT_MAX_SHARE = 10
+MAX_BUDGET_ALERTS = 200
+
+
+def budget_alert_tag_key(scope: Any) -> str | None:
+    """The cost tag key of a ``tag:<key>`` scope, else None."""
+    if not (isinstance(scope, str) and scope.startswith(BUDGET_ALERT_TAG_PREFIX)):
+        return None
+    key = scope[len(BUDGET_ALERT_TAG_PREFIX):]
+    if not COST_TAG_KEY.match(key) or key.startswith("ps:"):
+        return None
+    return key
+
+
+def _budget_alert(where: str, a: Any, problems: list[str]) -> str | None:
+    if not _is_obj(a):
+        problems.append(f"{where} must be an object")
+        return None
+    unknown = sorted(set(a) - BUDGET_ALERT_KEYS)
+    if unknown:
+        problems.append(f"{where}: unknown keys {unknown}")
+    aid = a.get("id")
+    if not (isinstance(aid, str) and BUDGET_TOKEN.match(aid) and len(aid) <= 64):
+        problems.append(f"{where}.id must match {BUDGET_TOKEN.pattern} (at most 64 characters)")
+        aid = None
+    scope = a.get("scope")
+    valid_scope = scope in BUDGET_ALERT_SCOPES or budget_alert_tag_key(scope) is not None
+    if not valid_scope:
+        problems.append(
+            f"{where}.scope must be one of {list(BUDGET_ALERT_SCOPES)} or tag:<key> "
+            "(a cost tag key: lower-case letters, digits and _.:/-, not starting with ps:)"
+        )
+    subject = a.get("subject")
+    if scope == "global":
+        if subject is not None:
+            problems.append(f"{where}: a global alert has no subject")
+    elif valid_scope and not (isinstance(subject, str) and subject and len(subject) <= 200):
+        problems.append(f'{where}.subject is required for scope "{scope}" ("*" for each value)')
+    if a.get("window") not in BUDGET_WINDOWS:
+        problems.append(f"{where}.window must be one of {list(BUDGET_WINDOWS)}")
+    has_usd, has_tokens = "limit_usd" in a, "limit_tokens" in a
+    if has_usd == has_tokens:
+        problems.append(f"{where} needs exactly one of limit_usd, limit_tokens")
+    elif has_usd and not (_num(a["limit_usd"]) and a["limit_usd"] > 0):
+        problems.append(f"{where}.limit_usd must be a number > 0")
+    elif has_tokens and not (
+        isinstance(a["limit_tokens"], int) and not isinstance(a["limit_tokens"], bool)
+        and a["limit_tokens"] > 0
+    ):
+        problems.append(f"{where}.limit_tokens must be an integer > 0")
+    if "thresholds" in a:
+        t = a["thresholds"]
+        if not (
+            isinstance(t, list)
+            and 1 <= len(t) <= BUDGET_ALERT_MAX_THRESHOLDS
+            and all(_num(x) and 0 < x <= BUDGET_ALERT_MAX_SHARE for x in t)
+        ):
+            problems.append(
+                f"{where}.thresholds must be 1 to {BUDGET_ALERT_MAX_THRESHOLDS} shares of "
+                f"the limit, each in (0, {BUDGET_ALERT_MAX_SHARE}]"
+            )
+        elif len(set(t)) != len(t):
+            problems.append(f"{where}.thresholds lists a share twice")
+    return aid
+
+
+def _budget_alerts_v1(at: str, body: dict, problems: list[str]) -> None:
+    extra = sorted(set(body) - {"version", "include_budgets", "alerts"})
+    if extra:
+        problems.append(f"{at}: unknown keys {extra}")
+    if "include_budgets" in body and not isinstance(body["include_budgets"], bool):
+        problems.append(f"{at}.include_budgets must be true or false")
+    alerts = body.get("alerts", [])
+    if not isinstance(alerts, list):
+        problems.append(f"{at}.alerts must be an array")
+        return
+    if len(alerts) > MAX_BUDGET_ALERTS:
+        problems.append(f"{at}.alerts has more than {MAX_BUDGET_ALERTS} alerts")
+    seen: set[str] = set()
+    for i, a in enumerate(alerts):
+        aid = _budget_alert(f"{at}.alerts[{i}]", a, problems)
+        if aid is None:
+            continue
+        if aid in seen:
+            problems.append(f'{at}.alerts[{i}].id "{aid}" is used twice')
+        seen.add(aid)
+
+
 # Guardrails v1 (#349); mirrored by gateway/src/middlewares/psGuardrails/config.ts.
 GUARDRAIL_RULE_ID = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 GUARDRAIL_RULE_KEYS = frozenset({"id", "check", "action", "stages", "categories", "models"})
@@ -783,6 +902,13 @@ SECTIONS: dict[str, Section] = {
         "project, user, service, model and attribution, enforced by the gateway",
         {1: _budgets_v1},
     ),
+    "budget_alerts": Section(
+        "Spend alerts the collector evaluates from its usage rollups and sends as "
+        "budget.threshold_crossed webhook events (also for the budgets sections), "
+        "per tenant, team, project, service, model, use case, business unit or "
+        "cost tag (tenant-scope policies only; not enforced)",
+        {1: _budget_alerts_v1},
+    ),
     "guardrails": Section(
         "Checks the gateway enforces on every model call's input and output "
         "(PII, secrets, prompt injection; deny, redact or log), added up across "
@@ -878,7 +1004,8 @@ REQUIRED_WHEN: dict[str, Callable[[Any], bool]] = {
 # believes it has a protection nothing enforces. `prices`: a negotiated
 # contract is the tenant's, and the gateway and collector read it from the
 # tenant policy only. The one check for both: `tenant_only_problems`.
-TENANT_ONLY_SECTIONS = frozenset({"prices", "pseudonymisation"})
+# `budget_alerts`: the collector reads it from the tenant policy only.
+TENANT_ONLY_SECTIONS = frozenset({"budget_alerts", "prices", "pseudonymisation"})
 
 
 def tenant_only_problems(document: Mapping[str, Any] | None, scope: str | None) -> list[str]:

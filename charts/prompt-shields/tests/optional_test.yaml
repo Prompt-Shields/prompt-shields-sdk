@@ -12,11 +12,11 @@ release:
 set:
   secrets.collector.existingSecret: ps-collector
 tests:
-  - it: renders the purge, spend anomaly and credential expiry CronJobs by default
+  - it: renders the purge, spend anomaly, budget alert and credential expiry CronJobs by default
     template: templates/cronjobs.yaml
     asserts:
       - hasDocuments:
-          count: 4
+          count: 5
       - equal:
           path: metadata.name
           value: ps-prompt-shields-audit-purge
@@ -27,32 +27,48 @@ tests:
         documentIndex: 0
       - equal:
           path: metadata.name
-          value: ps-prompt-shields-credential-expiry
+          value: ps-prompt-shields-budget-alerts
         documentIndex: 1
+      - equal:
+          path: spec.schedule
+          value: "*/15 * * * *"
+        documentIndex: 1
+      - equal:
+          path: spec.jobTemplate.spec.activeDeadlineSeconds
+          value: 840
+        documentIndex: 1
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].command
+          value: ["python", "-m", "collector.budget_alerts", "--all-tenants"]
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: ps-prompt-shields-credential-expiry
+        documentIndex: 2
       - equal:
           path: spec.schedule
           value: "17 4 * * *"
-        documentIndex: 1
+        documentIndex: 2
       - equal:
           path: spec.jobTemplate.spec.template.spec.containers[0].command
           value: ["python", "-m", "collector.credential_vault", "expiry-check", "--all-tenants"]
-        documentIndex: 1
-      - equal:
-          path: metadata.name
-          value: ps-prompt-shields-retention-purge
         documentIndex: 2
       - equal:
           path: metadata.name
-          value: ps-prompt-shields-spend-anomaly
+          value: ps-prompt-shields-retention-purge
         documentIndex: 3
+      - equal:
+          path: metadata.name
+          value: ps-prompt-shields-spend-anomaly
+        documentIndex: 4
       - equal:
           path: spec.schedule
           value: "57 3 * * *"
-        documentIndex: 3
+        documentIndex: 4
       - equal:
           path: spec.jobTemplate.spec.template.spec.containers[0].command
           value: ["python", "-m", "collector.spend_anomalies", "--all-tenants"]
-        documentIndex: 3
+        documentIndex: 4
 
   - it: renders no CronJobs when the default ones are disabled
     template: templates/cronjobs.yaml
@@ -60,6 +76,7 @@ tests:
       cronJobs.jobs.auditPurge.enabled: false
       cronJobs.jobs.retentionPurge.enabled: false
       cronJobs.jobs.spendAnomaly.enabled: false
+      cronJobs.jobs.budgetAlerts.enabled: false
       cronJobs.jobs.credentialExpiry.enabled: false
     asserts:
       - hasDocuments:
@@ -70,6 +87,7 @@ tests:
     set:
       cronJobs.jobs.auditPurge.enabled: false
       cronJobs.jobs.spendAnomaly.enabled: false
+      cronJobs.jobs.budgetAlerts.enabled: false
       cronJobs.jobs.credentialExpiry.enabled: false
     asserts:
       - hasDocuments:
@@ -95,6 +113,7 @@ tests:
       cronJobs.jobs.auditPurge.enabled: false
       cronJobs.jobs.retentionPurge.enabled: false
       cronJobs.jobs.spendAnomaly.enabled: false
+      cronJobs.jobs.budgetAlerts.enabled: false
       cronJobs.jobs.credentialExpiry.enabled: false
       cronJobs.jobs.costReconciliation.enabled: true
     asserts:

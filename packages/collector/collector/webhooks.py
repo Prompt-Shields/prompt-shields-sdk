@@ -33,6 +33,19 @@ Events
                   `credential-alerts:read`. The payload names the
                   credential (id, provider, label, expires_at); never the
                   key, its hint or fingerprint.
+  budget.threshold_crossed
+                  the budget alert job (collector.budget_alerts) found that
+                  a budget's spend for its current window reached a
+                  threshold (a budget's warn share or limit, or one of a
+                  `budget_alerts` alert's thresholds), from the collector's
+                  own usage rollups, so no gateway webhook is needed. Once
+                  per budget, subject, threshold and window. Subscribe with
+                  `budget.threshold_crossed`; the partner needs
+                  `spend-alerts:read`.
+  spend.digest    the month's spend per team, project, calling service and
+                  cost tag (the showback groups), sent once after the month
+                  ends by the same job. Subscribe with `spend.digest`; the
+                  partner needs `usage:read` (the showback's scope).
   cost.reconciliation_gap
                   the monthly cost reconciliation
                   (collector.cost_reconciliation) flagged a gap between the
@@ -154,6 +167,11 @@ SPEND_ALERTS_SCOPE = "spend-alerts:read"
 # Not a default either: it needs its own scope.
 CREDENTIAL_EXPIRING = "credential.expiring"
 CREDENTIAL_ALERTS_SCOPE = "credential-alerts:read"
+# Budget threshold crossings and monthly spend digests (#347,
+# collector.budget_alerts). Not defaults either.
+BUDGET_THRESHOLD_CROSSED = "budget.threshold_crossed"
+SPEND_DIGEST = "spend.digest"
+SPEND_DIGEST_SCOPE = "usage:read"
 # Cost reconciliation gaps (#348, collector.cost_reconciliation). Not a
 # default either; the partner needs the scope that lists the rows.
 COST_RECONCILIATION_GAP = "cost.reconciliation_gap"
@@ -164,6 +182,8 @@ SUBSCRIBABLE_EVENT_TYPES: tuple[str, ...] = (
     SPEND_ANOMALY,
     CREDENTIAL_EXPIRING,
     COST_RECONCILIATION_GAP,
+    BUDGET_THRESHOLD_CROSSED,
+    SPEND_DIGEST,
 )
 EventType = Literal[
     "asset.created",
@@ -174,6 +194,8 @@ EventType = Literal[
     "spend.anomaly",
     "credential.expiring",
     "cost.reconciliation_gap",
+    "budget.threshold_crossed",
+    "spend.digest",
 ]
 
 # Scope a partner must hold to receive each event type. Asset events carry
@@ -191,6 +213,8 @@ EVENT_SCOPES: dict[str, str] = {
     SPEND_ANOMALY: SPEND_ALERTS_SCOPE,
     CREDENTIAL_EXPIRING: CREDENTIAL_ALERTS_SCOPE,
     COST_RECONCILIATION_GAP: COST_RECONCILIATION_SCOPE,
+    BUDGET_THRESHOLD_CROSSED: SPEND_ALERTS_SCOPE,
+    SPEND_DIGEST: SPEND_DIGEST_SCOPE,
 }
 
 
@@ -837,7 +861,7 @@ async def enqueue_audit_event(
     return len(targets)
 
 
-async def _enqueue_tenant_event(
+async def enqueue_tenant_event(
     db: AsyncSession,
     tenant_id: UUID,
     event_type: str,
@@ -845,9 +869,12 @@ async def _enqueue_tenant_event(
     data: dict,
     created_at: datetime,
 ) -> int:
-    """Queue one event of ``event_type`` to every eligible subscription of
-    the tenant that names it, if its partner holds the event's scope
-    (EVENT_SCOPES). Does not commit."""
+    """Queue one event that is not about an asset (``spend.anomaly``,
+    ``cost.reconciliation_gap``, ``budget.threshold_crossed``,
+    ``spend.digest``) to every eligible
+    subscription of the tenant that names it and whose partner holds the
+    event's scope. Does not commit. Returns the number of deliveries queued.
+    """
     subs = (
         await db.execute(
             select(
@@ -864,7 +891,7 @@ async def _enqueue_tenant_event(
             )
         )
     ).all()
-    scope = EVENT_SCOPES[event_type]
+    scope = required_scope(event_type)
     targets = [
         s.id
         for s in subs
@@ -907,7 +934,7 @@ async def enqueue_credential_expiring_event(
     commit. ``credential`` must hold no key material (the caller builds it
     from metadata only).
     """
-    return await _enqueue_tenant_event(
+    return await enqueue_tenant_event(
         db, tenant_id, CREDENTIAL_EXPIRING, event_id, {"credential": credential}, created_at
     )
 
@@ -919,13 +946,11 @@ async def enqueue_spend_anomaly_event(
     alert: dict,
     created_at: datetime,
 ) -> int:
-    """Queue one `spend.anomaly` event (collector.spend_anomalies) to every
-    eligible subscription of the tenant that names it. Does not commit.
-
-    The event id is the alert id, so a receiver can de-duplicate retries
-    and acknowledge the alert through the Partner API with it.
+    """Queue one `spend.anomaly` event (collector.spend_anomalies). Does not
+    commit. The event id is the alert id, so a receiver can de-duplicate
+    retries and acknowledge the alert through the Partner API with it.
     """
-    return await _enqueue_tenant_event(
+    return await enqueue_tenant_event(
         db, tenant_id, SPEND_ANOMALY, alert_id, {"alert": alert}, created_at
     )
 
@@ -943,7 +968,7 @@ async def enqueue_cost_reconciliation_gap_event(
     flagging of one row (cost_reconciliation.gap_event_id), so retries and
     re-runs de-duplicate; ``data.reconciliation.id`` is the row to
     acknowledge."""
-    return await _enqueue_tenant_event(
+    return await enqueue_tenant_event(
         db,
         tenant_id,
         COST_RECONCILIATION_GAP,

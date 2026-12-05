@@ -1,0 +1,142 @@
+---
+title: Budget Alerts and Spend Digests
+description: Budget threshold crossings and a monthly spend digest per team, project, service and cost tag, sent by the collector as signed partner webhooks
+---
+
+# Budget Alerts and Spend Digests
+
+The gateway and the SDK enforce [budgets](/guides/central-policy#team-and-project-budgets) on their own counters, and the gateway can POST a `budget.threshold_crossed` event to one URL of its own (`PS_BUDGET_WEBHOOK_URL`). The collector can send the same kind of event through its [partner webhooks](/api-reference/sync/webhooks) instead, so nothing has to be configured on any gateway: events are signed, retried and dead-lettered like every other webhook, and each tenant chooses where they go. It also sends a monthly **spend digest**.
+
+Both are computed from the collector's [usage rollups](/guides/cost-attribution) by a job, `python -m collector.budget_alerts --all-tenants`, which the Helm chart runs every 15 minutes (`cronJobs.jobs.budgetAlerts`, on by default). The job only does work for tenants with an active subscription that names one of the two events.
+
+## Subscribing
+
+1. Give the partner credential the scope of the event: `spend-alerts:read` for `budget.threshold_crossed`, `usage:read` (the [showback](/guides/cost-attribution#monthly-showback) scope) for `spend.digest`.
+2. Create a subscription that names the events (neither is in the default list):
+
+```bash
+curl -X POST https://collector.example.com/api/v1/admin/webhooks/subscriptions \
+  -H "Authorization: Bearer $PS_API_KEY" -H "Content-Type: application/json" \
+  -d '{"partner_id": "<partner id>", "url": "https://finops.example.com/hooks/ps",
+       "event_types": ["budget.threshold_crossed", "spend.digest"]}'
+```
+
+A subscription created in the middle of a budget window receives, on the next run, the thresholds that window has already reached.
+
+## What is checked
+
+From the tenant's active policies ([Central Policy](/guides/central-policy)):
+
+- **`budgets` sections** of the tenant, team and project policies: each budget's warn share (`warn_at`, default 0.8) and its limit. A team's or project's budgets count only that team's or project's spend, as the gateway applies them. Budgets with the scope `owner` or `user` are skipped (the rollups hold no owner and only a user id hash) and listed in the run's output.
+- **The `budget_alerts` section** of the tenant policy: alerts that are only reported, never enforced, with thresholds of your choice and a `tag:<key>` scope the gateway does not have.
+
+```json
+{
+  "schema": "ps-policy.v1",
+  "sections": {
+    "budget_alerts": {
+      "version": 1,
+      "include_budgets": true,
+      "alerts": [
+        {"id": "platform-monthly", "scope": "team", "subject": "platform",
+         "window": "month", "limit_usd": 5000, "thresholds": [0.5, 0.8, 1]},
+        {"id": "per-environment", "scope": "tag:env", "subject": "*",
+         "window": "week", "limit_usd": 800},
+        {"id": "support-tokens", "scope": "use_case", "subject": "support",
+         "window": "day", "limit_tokens": 2000000}
+      ]
+    }
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | A [budget.v1](https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/schemas/budget/README.md) id token (`^[a-z0-9][a-z0-9._-]*$`, at most 64 characters), unique in the section |
+| `scope` | `global`, `team`, `project` (a team or project id or name), `service` (calling service), `model` (the served model), `use_case`, `business_unit` (the asset's), or `tag:<key>` for a [cost tag](/guides/cost-attribution#bounded-tag-cardinality). The key must be in the tenant's `settings.cost_tag_keys`, since only those tags are kept in the rollups; otherwise the alert is skipped and the run says why |
+| `subject` | The value to match; `*` checks every value on its own. Not used with `global` |
+| `window` | `day`, `week` (ISO week) or `month`, UTC |
+| `limit_usd` / `limit_tokens` | Exactly one, above 0. Tokens are input plus output tokens |
+| `thresholds` | 1 to 5 shares of the limit, each in (0, 10]; default `[0.8, 1]`. A share of 1 or more is reported as `exceeded`, a smaller one as `warn` |
+
+`include_budgets` (default `true`) turns the checking of the `budgets` sections on or off. `budget_alerts` is accepted in tenant-scope policies only, and the gateway ignores it.
+
+Each (budget, subject, threshold, limit, window) is reported once, when spend reaches the threshold; changing a limit re-arms its thresholds. Overlapping runs never send twice.
+
+## `budget.threshold_crossed`
+
+```json
+{
+  "id": "8d2f…",
+  "type": "budget.threshold_crossed",
+  "created_at": "2026-11-20T12:15:03+00:00",
+  "tenant_id": "0b7d…",
+  "data": {
+    "evaluated_by": "collector",
+    "source": "budgets",
+    "level": "team",
+    "level_id": "5e1a…",
+    "budget_id": "team-cap",
+    "threshold": "warn",
+    "share": 0.8,
+    "scope": "global",
+    "subject": "_",
+    "subject_name": null,
+    "window": "month",
+    "period": "2026-11",
+    "period_start": "2026-11-01T00:00:00Z",
+    "period_end": "2026-12-01T00:00:00Z",
+    "unit": "usd",
+    "limit": 500.0,
+    "spent": 412.37,
+    "mode": "block",
+    "rolled_up_at": "2026-11-20T12:14:58Z"
+  }
+}
+```
+
+`source` is `budgets` or `budget_alerts`; `level` and `level_id` say whose policy it came from (`tenant`, or a team or project id) and so whose spend was counted. `subject` is the value that crossed (`_` for `global`; a team or project id, with its name in `subject_name`). `period` uses the budget.v1 format (`2026-11-20`, `2026-W47`, `2026-11`). `mode` is the budget's mode, or null for an alert.
+
+**How it differs from the gateway's event.** The collector counts what it has ingested and rolled up, so its numbers trail the gateway's counter by the ingest and rollup delay (seconds to a minute by default) plus the job's schedule. It uses the stored cost (with negotiated prices), takes `model` as the served model (the gateway's model budgets use the requested one) and counts no reservations. A tenant that also sets `PS_BUDGET_WEBHOOK_URL` receives both events; the collector's carry `"evaluated_by": "collector"`.
+
+## `spend.digest`
+
+Once a UTC month has ended (six hours after midnight on the 1st, and only once the rollups have run since then), one event with that month's spend:
+
+```json
+{
+  "type": "spend.digest",
+  "data": {
+    "period": "2026-10",
+    "from": "2026-10-01T00:00:00Z",
+    "to": "2026-11-01T00:00:00Z",
+    "currency": "USD",
+    "total": {"cost_usd": "16.010000", "cost_cents": 1601, "requests": 3, "...": "..."},
+    "groups": {
+      "team": {
+        "data": [{"key": "5e1a…", "name": "platform", "cost_cents": 1000, "...": "..."}],
+        "unallocated": {"cost_cents": 601, "...": "..."},
+        "other": null
+      },
+      "project": {"...": "..."},
+      "service": {"...": "..."},
+      "tag:env": {"...": "..."}
+    },
+    "rolled_up_at": "2026-11-01T06:00:12Z"
+  }
+}
+```
+
+Each group is the month's [showback](/guides/cost-attribution#monthly-showback) for team, project, calling service and each of the tenant's `cost_tag_keys`: the groups' cents plus `unallocated` (plus `other`) equal `total.cost_cents` to the cent. At most 100 entries are listed per group; the rest are summed into `other` (`groups`, `cost_usd`, `cost_cents`, `requests`). The digest is sent once per month. Team owners are not addressed one by one: the event names every team, and your receiver routes it.
+
+## Running it
+
+```bash
+python -m collector.budget_alerts --all-tenants                 # thresholds and digest
+python -m collector.budget_alerts --tenant <uuid> --no-digest
+python -m collector.budget_alerts --all-tenants --digest-delay-hours 12
+```
+
+It prints one JSON summary per tenant: rules checked, crossings, webhooks queued, the digest's state (`sent`, `not due`, `rollups behind`, `already sent`, `no subscribers`) and skipped budgets with the reason. Webhook delivery itself needs the collector worker (or the `webhooksDeliver` CronJob), as for every webhook.
+
+The job records what it sent in `budget_notifications` (a hash of the budget, subject and threshold, the period and the event id; no subject values), deletes those records after 400 days, and erases them with the tenant.

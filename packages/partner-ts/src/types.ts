@@ -50,6 +50,8 @@ export type WebhookEventType = OpenString<
   | 'spend.anomaly'
   | 'credential.expiring'
   | 'cost.reconciliation_gap'
+  | 'budget.threshold_crossed'
+  | 'spend.digest'
 >;
 export type WebhookDeliveryStatus = OpenString<'pending' | 'succeeded' | 'dead'>;
 

@@ -19,6 +19,7 @@ import httpx
 import pytest
 from collector import (
     audit_trail,
+    budget_alerts,
     cost_reconciliation,
     learner,
     rls,
@@ -38,6 +39,7 @@ from db.models import (
     AssetAttestation,
     AuditEvent,
     Base,
+    BudgetNotification,
     CallFeedback,
     CallPayload,
     CostReconciliation,
@@ -232,6 +234,13 @@ async def _seed(factory, tenant_id, name: str, partner_key: str) -> None:
                     threshold_sigma=3.0,
                     history_days=28,
                     severity="critical",
+                ),
+                BudgetNotification(
+                    tenant_id=tenant_id,
+                    kind="threshold",
+                    dedupe_key=f"seed-{name}",
+                    period="2026-01",
+                    event_id=uuid.uuid4(),
                 ),
                 TenantApiKey(
                     tenant_id=tenant_id,
@@ -1105,6 +1114,60 @@ async def test_spend_anomaly_job_and_partner_api_under_rls(rls_db, caplog):
         assert acked.status_code == 200, acked.text
         cross = await c.post(f"/partner/v1/spend-alerts/{alert_b}/acknowledge", headers=head)
         assert cross.status_code == 404
+
+
+async def test_budget_alert_job_under_rls(rls_db, caplog):
+    """The budget alert job lists tenants through its logged bypass, then
+    reads each tenant's policies and rollups and records its notifications
+    under that tenant's context only."""
+    a, b = rls_db["a"], rls_db["b"]
+    now = datetime.now(UTC)
+    doc = {
+        "schema": "ps-policy.v1",
+        "sections": {
+            "budget_alerts": {
+                "version": 1,
+                "alerts": [{"id": "all", "scope": "global", "window": "day",
+                            "limit_usd": 10, "thresholds": [1]}],
+            }
+        },
+    }
+    async with rls_db["admin"]() as s:
+        for tenant_id, cost in ((a, 12), (b, 5)):
+            pol = Policy(tenant_id=tenant_id, name="budget-alerts", scope="tenant",
+                         active_version=1, created_by="test")
+            s.add(pol)
+            await s.flush()
+            s.add(PolicyVersion(tenant_id=tenant_id, policy_id=pol.id, version=1,
+                                document=doc, sha256="x", created_by="test"))
+            s.add(UsageRollupDaily(
+                tenant_id=tenant_id,
+                bucket_start=datetime(now.year, now.month, now.day, tzinfo=UTC),
+                requests=1, cost=cost, cost_requests=1))
+            p = (await s.execute(select(PartnerCredential).where(
+                PartnerCredential.tenant_id == tenant_id))).scalar_one()
+            p.scopes = ["spend-alerts:read"]
+            sub = (await s.execute(select(WebhookSubscription).where(
+                WebhookSubscription.tenant_id == tenant_id))).scalar_one()
+            sub.event_types = ["budget.threshold_crossed"]
+            sub.is_active = True
+        await s.commit()
+
+    with caplog.at_level(logging.INFO, logger="collector.rls"):
+        summary = await budget_alerts.run_all_tenants(rls_db["plain"], now=now, digest=False)
+    assert "rls bypass granted reason=budget-alert-job" in caplog.text
+    assert summary["tenants"][str(a)]["crossings"] == 1
+    assert summary["tenants"][str(a)]["webhooks_queued"] == 1
+    assert summary["tenants"][str(b)]["crossings"] == 0
+
+    async with rls_db["plain"]() as s:
+        await rls.set_tenant(s, a)
+        rows = (await s.execute(text("SELECT tenant_id, kind FROM budget_notifications"))).all()
+        assert {r.tenant_id for r in rows} == {a} and len(rows) == 2  # seed + crossing
+        s.add(BudgetNotification(tenant_id=b, kind="threshold", dedupe_key="evil",
+                                 period="2026-01", event_id=uuid.uuid4()))
+        with pytest.raises(DBAPIError, match="row-level security"):
+            await s.flush()
 
 
 async def test_cost_reconciliation_job_and_partner_api_under_rls(rls_db, caplog):

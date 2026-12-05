@@ -699,7 +699,7 @@ worker:
   affinity: {}
 
 # Scheduled jobs (collector image, collector Secret and config). On by
-# default: auditPurge, retentionPurge, spendAnomaly and credentialExpiry. The purges DELETE
+# default: auditPurge, retentionPurge, spendAnomaly, credentialExpiry and budgetAlerts. The purges DELETE
 # data past each retention window (PS_AUDIT_RETENTION_DAYS, each tenant's
 # retention_days / PS_RETENTION_DAYS_DEFAULT; 365 days by default) on their
 # first run after an upgrade: set `enabled: false` to keep everything.
@@ -743,6 +743,15 @@ cronJobs:
       enabled: true
       schedule: "17 4 * * *"
       args: ["python", "-m", "collector.credential_vault", "expiry-check", "--all-tenants"]
+    # Budget threshold alerts (budget.threshold_crossed) and the monthly
+    # spend digest (spend.digest) as partner webhook events, from the usage
+    # rollups. Only does work for tenants with a subscription naming one of
+    # them; deletes nothing but its own notification records past 400 days.
+    budgetAlerts:
+      enabled: true
+      schedule: "*/15 * * * *"
+      activeDeadlineSeconds: 840
+      args: ["python", "-m", "collector.budget_alerts", "--all-tenants"]
     lifecycleSweep:
       enabled: false
       schedule: "7 3 * * *"

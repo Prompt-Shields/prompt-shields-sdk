@@ -157,7 +157,7 @@ components:
             mcp:read: Read observed MCP servers and tools, with each server's asset and owner, and their daily tool-call metering (never granted by default)
             learner:read: List routing learner snapshots and recommendations, with projected and realised savings (never granted by default)
             learner:review: Accept or reject routing learner recommendations, with reviewer and comment (never granted by default)
-            spend-alerts:read: List spend anomaly alerts and receive them as `spend.anomaly` webhook events (never granted by default)
+            spend-alerts:read: List spend anomaly alerts and receive them as `spend.anomaly` webhook events, and receive `budget.threshold_crossed` events (never granted by default)
             members:read: List the tenant's teams and projects (never granted by default)
             spend-alerts:acknowledge: Acknowledge spend anomaly alerts (never granted by default)
             credential-alerts:read: Receive `credential.expiring` webhook events for inference credentials nearing their expiry (never granted by default)
@@ -2453,9 +2453,16 @@ components:
         reconciliation row becomes flagged; `data.reconciliation` is the
         row (see `CostReconciliation`), whose `id` acknowledges it. It
         needs `usage:read` and is not part of the default list.
+        `budget.threshold_crossed` reports a budget or budget alert whose
+        spend for its current window reached a threshold, evaluated by the
+        collector from its usage rollups (payload in the Budget alerts
+        guide); it needs `spend-alerts:read`.
+        `spend.digest` sends the past month's spend per team, project,
+        calling service and cost tag once the month has ended (payload in
+        the same guide); it needs `usage:read`. Neither is a default.
         New values are added over time: clients should treat this as an
         open string and ignore types they do not handle.
-      enum: [asset.created, asset.changed, asset.retired, asset.attested, audit.*, spend.anomaly, credential.expiring, cost.reconciliation_gap]
+      enum: [asset.created, asset.changed, asset.retired, asset.attested, audit.*, spend.anomaly, credential.expiring, cost.reconciliation_gap, budget.threshold_crossed, spend.digest]
 
     CreateWebhookSubscriptionRequest:
       type: object
@@ -2468,9 +2475,9 @@ components:
             Partner credential (of this tenant) that receives the events. It
             needs `changes:read`, plus `assets:read` for `asset.attested`,
             `audit:read` for `audit.*`, `spend-alerts:read` for
-            `spend.anomaly`, `credential-alerts:read` for
-            `credential.expiring` and `usage:read` for
-            `cost.reconciliation_gap`.
+            `spend.anomaly` and `budget.threshold_crossed`,
+            `credential-alerts:read` for `credential.expiring`, and
+            `usage:read` for `cost.reconciliation_gap` and `spend.digest`.
         url:
           type: string
           maxLength: 2048
@@ -2480,7 +2487,7 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/WebhookEventType'
-          description: Defaults to every asset event type (not `audit.*`, `spend.anomaly`, `credential.expiring` or `cost.reconciliation_gap`)
+          description: Defaults to every asset event type (not `audit.*`, `spend.anomaly`, `credential.expiring`, `cost.reconciliation_gap`, `budget.threshold_crossed` or `spend.digest`)
         description:
           type: string
           maxLength: 200
@@ -4120,11 +4127,15 @@ components:
         "on_unsupported": "refuse"|"passthrough"}`), `guardrails` v1
         (`{"version": 1, "rules": [...], "stream_window_chars": N}`, see
         docs/guides/guardrails.mdx), `budgets` v1 (`{"version": 1,
-        "budgets": [<budget.v1>, ...], "on_store_error": "open"|"closed"}`)
-        and `prices` v1 (negotiated model prices; see `PriceSection`).
-        `pseudonymisation` and `prices` are accepted in tenant-scope
-        policies only. No section is reserved. See
-        docs/guides/central-policy.mdx and docs/guides/negotiated-prices.mdx.
+        "budgets": [<budget.v1>, ...], "on_store_error": "open"|"closed"}`),
+        `budget_alerts` v1 (`{"version": 1, "include_budgets": bool,
+        "alerts": [...]}`, spend alerts the collector evaluates and sends as
+        `budget.threshold_crossed` webhook events; see
+        docs/guides/budget-alerts.mdx) and `prices` v1 (negotiated model
+        prices; see `PriceSection`). `pseudonymisation`, `budget_alerts` and
+        `prices` are accepted in tenant-scope policies only. No section is
+        reserved. See docs/guides/central-policy.mdx and
+        docs/guides/negotiated-prices.mdx.
       properties:
         schema:
           type: string
