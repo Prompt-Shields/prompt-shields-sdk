@@ -14,6 +14,7 @@ import {
   hasRefusal,
   stopReasonsOf,
 } from './psOutcomeSignals';
+import { ServedTarget, servedTargetOf } from './psServedTarget';
 import {
   STREAM_USAGE_SIDEBAND_KEY,
   StreamUsageSideband,
@@ -459,9 +460,15 @@ const GENERATION_PATH =
 export function finaliseUsage(
   summary: StreamSummary,
   tracker: SSEUsageTracker,
-  requestBody: any
+  requestBody: any,
+  served?: ServedTarget
 ): StreamSummary {
-  const family = tokenFamily(summary.model ?? requestBody?.model);
+  // The estimate family by model, else by the provider that served the
+  // call (#389: per-family parameters for Claude and Gemini).
+  const family = tokenFamily(
+    summary.model ?? served?.model ?? requestBody?.model,
+    served?.provider
+  );
   let estimated = false;
   if (summary.tokens_in === undefined) {
     const est = estimateRequestTokens(requestBody, family);
@@ -520,7 +527,9 @@ export function observeStream(c: any): Promise<StreamSummary> | undefined {
     (summary, tracker) => {
       if (!generation) return resolve(summary);
       requestJson(c)
-        .then((body) => finaliseUsage(summary, tracker, body))
+        .then((body) =>
+          finaliseUsage(summary, tracker, body, servedTargetOf(c))
+        )
         .catch(() => summary)
         .then(resolve, () => resolve(summary));
     },

@@ -23,6 +23,7 @@ import { loadMcpServersFromEnv } from './mcp/loadConfig';
 import { loadBaselineFromEnv } from './middlewares/router/baselineLoader';
 import { loadBudgetsFromEnv } from './middlewares/psBudget/loader';
 import { loadRateLimitsFromEnv } from './middlewares/psRateLimit/loader';
+import { loadVirtualKeysFromEnv } from './middlewares/psVirtualKeys/loader';
 import { loadRoutePolicyFromEnv } from './middlewares/router/policyFileLoader';
 import {
   policyPullConfig,
@@ -90,6 +91,17 @@ try {
   console.error(`Rate limit configuration error: ${(err as Error).message}`);
   process.exit(1);
 }
+// PS fork (#343): virtual keys' pool credential health, shared between
+// replicas through the Redis the gateway already uses, if any.
+const virtualKeys = await loadVirtualKeysFromEnv();
+if (virtualKeys)
+  console.log(
+    `Virtual keys: pool credential health ${
+      virtualKeys.poolHealth === 'redis'
+        ? 'shared through Redis'
+        : 'kept per replica (no Redis URL)'
+    }`
+  );
 // PS fork (#336): the route policy file. An invalid file stops the gateway
 // rather than routing without the operator's data policy; a bad reload
 // (SIGHUP, PS_ROUTE_POLICY_RELOAD_SECONDS) keeps the last good policy.

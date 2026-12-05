@@ -18,6 +18,10 @@ writes four generated files:
   output list rates per 1k tokens, which the collector's monthly cost
   reconciliation values provider-reported usage at (the collector image
   does not ship the SDK).
+- ``gateway/src/handlers/modelCatalog.json``: the model list the gateway's
+  unified ``GET /v1/models`` serves when no provider is named (or
+  ``PS_MODELS_SOURCE=catalog``): id, provider, mode, token limits and
+  deprecation date of every catalog model.
 
 Usage::
 
@@ -44,6 +48,7 @@ SDK_CATALOG = ROOT / "packages" / "sdk" / "prompt_shields" / "catalog.json"
 GATEWAY_POLICY = ROOT / "gateway" / "src" / "middlewares" / "router" / "defaultPolicy.json"
 GATEWAY_PRICING = ROOT / "gateway" / "src" / "middlewares" / "psPricingTables.json"
 COLLECTOR_PRICES = ROOT / "packages" / "collector" / "collector" / "list_prices.json"
+GATEWAY_MODELS = ROOT / "gateway" / "src" / "handlers" / "modelCatalog.json"
 
 SCHEMA_VERSION = 1
 CURRENCIES = ("USD", "EUR")
@@ -448,6 +453,28 @@ def build_collector_prices(source: dict) -> dict:
     }
 
 
+def build_gateway_models(source: dict) -> dict:
+    """The gateway's ``GET /v1/models`` catalog: one entry per model, in
+    source order, with the fields the handler needs and nothing priced."""
+    models = []
+    for key, entry in source["models"].items():
+        pid, _, model = key.partition("/")
+        out = {"id": model, "provider": pid, "mode": entry["mode"]}
+        for src, dst in (
+            ("max_input_tokens", "maxInputTokens"),
+            ("max_output_tokens", "maxOutputTokens"),
+            ("deprecation_date", "deprecationDate"),
+        ):
+            if src in entry:
+                out[dst] = entry[src]
+        models.append(out)
+    return {
+        "_generated": SDK_HEADER,
+        "catalogVersion": source["catalog_version"],
+        "models": models,
+    }
+
+
 def render(data: dict) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
@@ -459,6 +486,7 @@ def outputs(source: dict) -> dict[Path, str]:
         GATEWAY_POLICY: render(build_gateway_policy(source)),
         GATEWAY_PRICING: render(build_gateway_pricing(source)),
         COLLECTOR_PRICES: render(build_collector_prices(source)),
+        GATEWAY_MODELS: render(build_gateway_models(source)),
     }
 
 

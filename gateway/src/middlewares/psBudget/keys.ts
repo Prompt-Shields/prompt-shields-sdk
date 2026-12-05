@@ -27,7 +27,10 @@ export type BudgetScope =
   | 'project'
   | 'user'
   | 'service'
-  | 'model';
+  | 'model'
+  // Gateway only (#343): the budget set on a Prompt Shields virtual key,
+  // keyed on the resolved key id. Never in a budget.v1 document (SCOPES).
+  | 'virtual_key';
 export type BudgetUnit = 'usd' | 'tokens';
 /** Appended to a token budget's counter key. */
 export const TOKENS_SUFFIX = ':tokens';

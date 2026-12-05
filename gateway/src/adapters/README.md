@@ -92,6 +92,16 @@ Enables all providers to accept Anthropic's Messages API format.
 
 **Native Providers** (bypass adapter): `anthropic`, `bedrock`
 
+**Claude Code traffic (PS fork, #73).** Images and documents in a
+`tool_result` follow the `tool` messages in a user message (a Chat
+Completions tool message carries text only). `document` blocks: text and
+content sources become text; a base64 PDF is a `file` part for `openai` /
+`azure-openai` and an `image_url` data-URL part otherwise. Server tools and
+Anthropic-defined tools (`type` other than `custom`) are dropped; a
+`tool_choice` naming one is a 400. `src/tests/regression/claudeCodeSession.test.ts`
+replays a recorded Claude Code session against OpenAI, Gemini and a codex
+model (via Responses) with guardrails, pseudonymisation and telemetry on.
+
 ### `messagesViaResponses/` - Messages API via the Responses API (PS fork, #73)
 
 OpenAI and Azure OpenAI models that only the Responses API serves (codex,

@@ -53,7 +53,8 @@ empty cell for null; JSON Lines has `null`.
 
 | Column | Value |
 |---|---|
-| `BilledCost`, `EffectiveCost`, `ListCost`, `ContractedCost` | See `cost_mode`. No unit prices are exported, so FOCUS requires List and Contracted cost to equal Billed cost |
+| `BilledCost`, `EffectiveCost`, `ContractedCost` | See `cost_mode` |
+| `ListCost` | See `cost_mode`. The catalog list price: for calls priced at the tenant's [negotiated price](/guides/negotiated-prices), the list price it replaced; otherwise (and for negotiated calls stored before list prices were kept, or of a model with no list price) the cost, so it equals `BilledCost` without negotiated prices. No unit prices are exported |
 | `BillingCurrency` | `USD` |
 | `BillingAccountId`, `BillingAccountName`, `BillingAccountType` | The Prompt Shields tenant id and name, `Prompt Shields Tenant`. Telemetry does not know the provider billing account |
 | `BillingPeriodStart`, `BillingPeriodEnd` | The UTC calendar month of the charge |

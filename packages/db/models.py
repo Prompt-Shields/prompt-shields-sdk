@@ -175,6 +175,10 @@ class AIUsageEvent(Base):
     # provider_reported, or a framework name when the framework's own cost
     # was used.
     cost_source = Column(Text)
+    # The catalog list price of the call when `cost` is a negotiated price
+    # (#348, cost_source "negotiated"); NULL when `cost` is the list price
+    # itself or the list price is not known. FOCUS ListCost.
+    list_cost = Column(Numeric(10, 6))
     service_tier = Column(Text)
     # SDK framework integration that reported the call (langchain, ...).
     framework = Column(Text)
@@ -208,6 +212,13 @@ class AIUsageEvent(Base):
     # What the call would have cost on the baseline model (baseline_id).
     counterfactual_cost = Column(Numeric(10, 6))
     baseline_id = Column(Text)
+    # The remaining §7.12 per-call fields (#25): the price catalog version
+    # the cost came from; the cost split by component ({"input": 0.0001,
+    # "output": 0.0003, ...}, USD, numbers only; none_as_null: absent stores
+    # SQL NULL); and the shadow evaluation's quality score in [0, 1].
+    price_catalog_version = Column(Text)
+    cost_breakdown = Column(JSONB(none_as_null=True))
+    shadow_eval_score = Column(Numeric(7, 6))
     # Per-call id from the SDK or gateway (#43): what call feedback names.
     call_id = Column(Text)
     # Spend budgets (#28 gateway, #29 SDK; schemas/budget/README.md), all
@@ -889,7 +900,9 @@ class InferenceCredential(Base):
     ``sealed_key`` is the key encrypted with AES-256-GCM under a random data
     key of its own, authenticated with the tenant, row id and provider;
     ``wrapped_dek`` is that data key wrapped by the key-encryption key named
-    in ``kek_ref`` (``local:<kid>`` or ``azure-keyvault:<alg>:<key id>``).
+    in ``kek_ref`` (``local:<kid>``, ``azure-keyvault:<alg>:<key id>``,
+    ``aws-kms:<key ARN>``, ``gcp-kms:<key version>`` or
+    ``vault-transit:<mount>/<key>:v<n>``).
     Rotating the KEK rewraps ``wrapped_dek`` only. The key is write-only:
     the API returns ``key_hint`` (last four characters) and
     ``key_fingerprint`` (sha256(key)[:16], the SDK's api_key_fingerprint),
@@ -914,6 +927,11 @@ class InferenceCredential(Base):
     rotated_at = Column(TIMESTAMP(timezone=True))
     rewrapped_at = Column(TIMESTAMP(timezone=True))
     last_used_at = Column(TIMESTAMP(timezone=True))
+    # credential.expiring webhooks: the smallest notice (days before expiry)
+    # already sent, and the expires_at it was sent for. A new expires_at
+    # (PATCH, rotate) starts the notices over.
+    expiry_notice_days = Column(SmallInteger)
+    expiry_notice_for = Column(TIMESTAMP(timezone=True))
 
     __table_args__ = (
         UniqueConstraint(
@@ -943,6 +961,10 @@ class VirtualKey(Base):
     disabled principal does not resolve. ``created_by`` takes the values of
     ``AdminToken.created_by`` so disabling a principal revokes the keys its
     tokens created (collector/idp_sync.py).
+
+    ``rate_limits`` (``{rpm?, tpm?, tpd?, concurrency?}``) and ``budget`` (a
+    budget.v1 entry without id/scope/subject) are the key's own limits,
+    enforced by the gateway on the key id (migration 061); NULL = none.
     """
 
     __tablename__ = "virtual_keys"
@@ -960,6 +982,8 @@ class VirtualKey(Base):
     allowed_models = Column(ARRAY(Text))
     # round_robin | least_recently_limited (collector/virtual_keys.py)
     strategy = Column(Text, nullable=False, default="round_robin", server_default="round_robin")
+    rate_limits = Column(JSONB)
+    budget = Column(JSONB)
     created_by = Column(Text)
     expires_at = Column(TIMESTAMP(timezone=True))
     revoked_at = Column(TIMESTAMP(timezone=True))
@@ -1275,6 +1299,14 @@ class CostReconciliation(Base):
     variance_pct = Column(Float)
     threshold_pct = Column(Float, nullable=False)
     flagged = Column(Boolean, nullable=False, default=False, server_default="false")
+    # When the row last became flagged (063); the cost.reconciliation_gap
+    # webhook event is keyed on it. NULL while not flagged.
+    flagged_at = Column(TIMESTAMP(timezone=True))
+    # A person (through an admin token or partner credential) saw the gap.
+    # Kept across re-runs while the row stays flagged. acknowledged_by names
+    # the credential (partner:<id>, admin_token:<id>), never a person.
+    acknowledged_at = Column(TIMESTAMP(timezone=True))
+    acknowledged_by = Column(Text)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
 

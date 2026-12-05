@@ -27,7 +27,9 @@ COPY packages/collector/pyproject.toml /src/packages/collector/
 # Optional extras, comma-separated. Add local-embeddings
 # (docker build --build-arg COLLECTOR_EXTRAS=local-embeddings) for
 # PS_EMBEDDINGS_BACKEND=local; it is left out by default to keep the image
-# small. The dev extras (test tools) are never needed at runtime.
+# small. KEK providers for the inference credential vault: azure-keyvault,
+# aws-kms or gcp-kms (vault-transit needs none). The dev extras (test
+# tools) are never needed at runtime.
 ARG COLLECTOR_EXTRAS=""
 # alembic runs the schema migrations (packages/db) from this same image.
 RUN pip install --upgrade pip \
