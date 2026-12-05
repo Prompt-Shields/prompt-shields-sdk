@@ -308,6 +308,26 @@ async def test_a_failed_upload_stores_nothing(rls_db, client, store):  # noqa: F
     assert len(store.objects) == 1
 
 
+async def test_an_upload_that_fails_after_the_store_wrote_it_leaves_no_object(
+    rls_db, client, store, monkeypatch  # noqa: F811
+):
+    # e.g. a read timeout after the store accepted the object.
+    c, a = client, rls_db["a"]
+    boot = await _bootstrap(c, a)
+    await _set(c, boot, mode="full")
+
+    async def put_then_fail(key: str, data: bytes) -> None:
+        store.objects[key] = data
+        raise payload_storage.PayloadStorageError(f"{store.name}: put failed (ReadTimeout)")
+
+    monkeypatch.setattr(store, "put", put_then_fail)
+    resp = await c.post(
+        "/ingest/payloads", headers=H(KEY_A), json={"call_id": "up-2", "request": {"q": 1}}
+    )
+    assert resp.status_code == 503
+    assert await _rows(rls_db["plain"], a) == [] and store.objects == {}
+
+
 async def test_purge_and_erasure_delete_the_objects(rls_db, client, store):  # noqa: F811
     c, a, b = client, rls_db["a"], rls_db["b"]
     for tenant, key in ((a, KEY_A), (b, KEY_B)):

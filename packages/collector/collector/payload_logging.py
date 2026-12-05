@@ -397,14 +397,15 @@ async def store_payload(
     if store is not None and token is not None:
         # The object first, then the row commits: a failed upload stores
         # nothing; a failed commit leaves an object no row names, which is
-        # removed here (best effort) and by tenant erasure.
-        await store.put(values["object_key"], token.encode("ascii"))
+        # removed here (best effort) and by tenant erasure. A failed put
+        # (e.g. a timeout after the store accepted it) is cleaned up too.
         try:
+            await store.put(values["object_key"], token.encode("ascii"))
             await db.commit()
-        except Exception:
+        except BaseException:
             try:
                 await store.delete([values["object_key"]])
-            except Exception:  # noqa: BLE001 - the commit error matters more
+            except Exception:  # noqa: BLE001 - the original error matters more
                 logger.warning("orphaned payload object not deleted tenant=%s", tenant_id)
             raise
     else:

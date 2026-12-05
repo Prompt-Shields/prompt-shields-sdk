@@ -164,6 +164,11 @@ def _cached(row: PayloadDataKey) -> bytes | None:
 def _remember(row: PayloadDataKey, dek: bytes) -> None:
     ttl = settings.payload_data_key_cache_seconds
     if ttl > 0:
+        now = time.monotonic()
+        # Drop expired keys (e.g. of tenants not seen since, or erased), so
+        # unwrapped keys do not linger in memory past their TTL.
+        for k in [k for k, v in _cache.items() if v[3] <= now]:
+            _cache.pop(k, None)
         _cache[(row.tenant_id, row.id)] = (
             row.wrapped_dek,
             row.kek_ref,
