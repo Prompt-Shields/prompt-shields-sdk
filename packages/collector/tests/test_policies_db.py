@@ -157,11 +157,12 @@ def test_migration_043_chain_and_scopes():
     assert m.revision == "043"
     assert m.down_revision == "046"
     assert set(m.TABLES) == {"policies", "policy_versions"}
-    # admin:inference-credentials (044, #342) and admin:virtual-keys (059,
-    # #343) came later.
+    # admin:inference-credentials (044, #342), admin:virtual-keys (059,
+    # #343) and admin:costs (063, #348) came later.
     assert set(m.PREVIOUS_ADMIN_SCOPES) | {m.NEW_ADMIN_SCOPE} == set(ADMIN_SCOPES) - {
         "admin:inference-credentials",
         "admin:virtual-keys",
+        "admin:costs",
     }
     assert not hasattr(m, "PREVIOUS_KEY_SCOPES")  # policy:read is never granted
     # virtual-keys:resolve came later (059, #343).

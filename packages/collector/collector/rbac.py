@@ -55,6 +55,7 @@ _ALL_ADMIN = (
     "admin:inference-credentials",
     "admin:policies",
     "admin:virtual-keys",
+    "admin:costs",
 )
 
 # Partner read scopes that expose no audit trail, call evidence or cost
@@ -116,10 +117,12 @@ ROLES: dict[str, tuple[str, frozenset[str]]] = {
     "billing": (
         (
             "Read usage and cost, export FOCUS cost data, read and acknowledge "
-            "spend alerts, run the monthly cost reconciliation"
+            "spend alerts, run the monthly cost reconciliation and acknowledge "
+            "its gaps (Partner and admin API)"
         ),
         frozenset(
             {
+                "admin:costs",
                 "usage:read",
                 "usage:export",
                 "usage:reconcile",

@@ -49,6 +49,9 @@ export function supportsMessagesApiNatively(
   );
 }
 
-export { transformMessagesToChatCompletions } from './requestTransform';
+export {
+  transformMessagesToChatCompletions,
+  MessagesAdapterRequestError,
+} from './requestTransform';
 export { transformChatCompletionsToMessages } from './responseTransform';
 export { transformStreamChunk, createStreamState } from './streamTransform';
