@@ -12,7 +12,10 @@ import hmac
 from collector import rls, usage_rollups
 from collector.app import app
 from collector.config import settings
-from collector.partner_rate_limit import FixedWindowRateLimiter, get_user_erasure_rate_limiter
+from collector.partner_rate_limit import (
+    FixedWindowRateLimiter,
+    get_user_erasure_rate_limiter,
+)
 from db.models import (
     AIUsageEvent,
     AuditEvent,
