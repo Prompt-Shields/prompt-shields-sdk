@@ -33,6 +33,12 @@ Set these environment variables:
   (default 200; a 429 waits its `Retry-After`, at most 300 s);
   `PS_TELEMETRY_MAX_PENDING` — events awaiting delivery before new ones are
   dropped (default 1000)
+- Payload logging (#352, `psPayloadLogging/`; the tenant's setting arrives in
+  the central policy bundle, so it needs `PS_POLICY_PULL_ENABLED`):
+  `PS_PAYLOAD_LOGGING_MAX_PENDING` — payloads waiting or in flight before new
+  ones are dropped (default 100); `PS_PAYLOAD_LOGGING_MAX_BYTES` — size cap
+  per payload (default 1000000, at most 4000000); `PS_PAYLOAD_LOGGING_DISABLED`
+  — `true` stops this gateway posting payloads
 
 ### Event-loss accounting
 
