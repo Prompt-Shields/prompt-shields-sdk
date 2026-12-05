@@ -25,6 +25,10 @@ import {
 import app from '../../index';
 import { defaultResolver } from '../../middlewares/psVirtualKeys/resolver';
 import { poolState } from '../../middlewares/psVirtualKeys/pool';
+import {
+  resetRateLimitRuntime,
+  setLocalRateLimits,
+} from '../../middlewares/psRateLimit/runtime';
 
 const VK = 'ps-vk-checkout-0123456789abcdefghijklmnopqrstuvwxyz';
 const OPENAI_1 = 'sk-proj-pool-one-0001';
@@ -483,5 +487,61 @@ describe('refusals', () => {
       'virtual_keys_misconfigured'
     );
     expect(resolveRequests).toHaveLength(0);
+  });
+});
+
+describe('limits on the key and rejected credentials (#343 follow-up)', () => {
+  const headers = {
+    authorization: `Bearer ${VK}`,
+    'x-portkey-provider': 'openai',
+  };
+
+  test("the key's own rpm limit holds on its id, without any policy rule", async () => {
+    resetRateLimitRuntime();
+    setLocalRateLimits(null);
+    virtualKeyCollector(() =>
+      json(
+        resolution({
+          virtual_key: { id: 'vk-limited', rate_limits: { rpm: 1 } },
+        })
+      )
+    );
+    upstream(CHAT, chatOk);
+    const first = await post(app, '/v1/chat/completions', CHAT_BODY, headers);
+    expect(first.status).toBe(200);
+    // X-PS-Team cannot move the call out of the key's counter.
+    const second = await post(app, '/v1/chat/completions', CHAT_BODY, {
+      ...headers,
+      'x-ps-team': 'someone-else',
+    });
+    expect(second.status).toBe(429);
+    expect(((await second.json()) as any).error.rule_id).toBe('virtual-key');
+    expect(upstreamCalls).toHaveLength(1);
+    resetRateLimitRuntime();
+  });
+
+  test('every pool credential rejected: a generic 502, never the provider body', async () => {
+    virtualKeyCollector(() => json(resolution()));
+    upstream(CHAT, (call) =>
+      json(
+        {
+          error: {
+            message: `Incorrect API key provided: ${bearer(call).slice(7, 14)}****${bearer(call).slice(-4)}`,
+            code: 'invalid_api_key',
+          },
+        },
+        401
+      )
+    );
+    const res = await post(app, '/v1/chat/completions', CHAT_BODY, headers);
+    expect(res.status).toBe(502);
+    const text = await res.text();
+    expect(JSON.parse(text).error.code).toBe(
+      'virtual_key_credentials_rejected'
+    );
+    expect(text).not.toContain('Incorrect API key');
+    for (const secret of [OPENAI_1, OPENAI_2])
+      expect(text).not.toContain(secret.slice(-4));
+    expect(upstreamCalls).toHaveLength(2);
   });
 });
