@@ -203,6 +203,7 @@ paths:
       - $ref: '#/components/parameters/XPsDataClassification'
       - $ref: '#/components/parameters/XPsEnvironment'
       - $ref: '#/components/parameters/XPsCallId'
+      - $ref: '#/components/parameters/XPsPseudonymise'
     post:
       operationId: createChatCompletion
       tags: [Chat]
@@ -292,6 +293,7 @@ paths:
       - $ref: '#/components/parameters/XPsDataClassification'
       - $ref: '#/components/parameters/XPsEnvironment'
       - $ref: '#/components/parameters/XPsCallId'
+      - $ref: '#/components/parameters/XPsPseudonymise'
     post:
       operationId: createCompletion
       tags: [Chat]
@@ -365,6 +367,7 @@ paths:
       - $ref: '#/components/parameters/XPsDataClassification'
       - $ref: '#/components/parameters/XPsEnvironment'
       - $ref: '#/components/parameters/XPsCallId'
+      - $ref: '#/components/parameters/XPsPseudonymise'
     post:
       operationId: createResponse
       tags: [Responses]
@@ -623,6 +626,7 @@ paths:
       - $ref: '#/components/parameters/XPsDataClassification'
       - $ref: '#/components/parameters/XPsEnvironment'
       - $ref: '#/components/parameters/XPsCallId'
+      - $ref: '#/components/parameters/XPsPseudonymise'
     post:
       operationId: createMessage
       tags: [Messages]
@@ -759,6 +763,7 @@ paths:
       - $ref: '#/components/parameters/XPsDataClassification'
       - $ref: '#/components/parameters/XPsEnvironment'
       - $ref: '#/components/parameters/XPsCallId'
+      - $ref: '#/components/parameters/XPsPseudonymise'
     post:
       operationId: createEmbedding
       tags: [Embeddings]
@@ -2433,6 +2438,22 @@ components:
       schema:
         type: string
       example: production
+      x-ps-sent-upstream: never
+    XPsPseudonymise:
+      name: x-ps-pseudonymise
+      in: header
+      required: false
+      description: |
+        Per-request opt-in to the gateway's reversible pseudonymisation
+        (#350): `true` (also `1`, `yes`, `on`) pseudonymises this call while
+        the central policy (or `PS_PSEUDONYMISE`) leaves it off. It can only
+        turn pseudonymisation on; `false` never turns off what the policy
+        enables. Any other value is a 400 (`pseudonymisation_unsupported`).
+        Never sent upstream.
+      schema:
+        type: string
+        enum: ['true', 'false', '1', '0', 'yes', 'no', 'on', 'off']
+      example: 'true'
       x-ps-sent-upstream: never
     XPsCallId:
       name: x-ps-call-id
