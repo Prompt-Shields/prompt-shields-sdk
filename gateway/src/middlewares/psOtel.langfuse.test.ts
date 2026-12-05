@@ -13,6 +13,7 @@ import {
   OtelConfig,
   otelConfig,
   psOtel,
+  _resetUserHashWarningForTests,
   sessionIdOf,
   userHashOf,
   userIdHash,
@@ -180,6 +181,67 @@ describe('cost, session and user on gateway spans', () => {
     ).toBeUndefined();
     expect(await userHashOf({})).toBeUndefined();
   });
+
+  // Shared vector: packages/sdk/tests/test_otlp.py checks the same value, so
+  // the gateway and SDK hash a user id alike under one PS_USER_HASH_SALT.
+  const SALTED_CAROL =
+    'ba75d52c29b2f4d7e07c94de80142eb6bfe215bc7cf11b63d985075069575e43';
+
+  test('user hash: HMAC-SHA-256 with PS_USER_HASH_SALT', async () => {
+    expect(await userIdHash('carol@corp.example', 'deployment-secret')).toBe(
+      SALTED_CAROL
+    );
+    expect(
+      await userHashOf(
+        { 'x-ps-user-id': 'carol@corp.example' },
+        undefined,
+        'deployment-secret'
+      )
+    ).toBe(SALTED_CAROL);
+    expect(
+      await userHashOf(
+        { 'x-ps-user-id': 'carol@corp.example' },
+        undefined,
+        'k2'
+      )
+    ).not.toBe(SALTED_CAROL);
+    // A verified OIDC subject hash is used as is (PS_OIDC_SUBJECT_SALT).
+    expect(
+      await userHashOf(
+        { 'x-ps-user-id': 'u-1' },
+        { subjectHash: 'f'.repeat(32), config: { telemetrySubject: 'hash' } },
+        'deployment-secret'
+      )
+    ).toBe('f'.repeat(32));
+  });
+
+  test('PS_USER_HASH_SALT is read from the environment', () => {
+    const base = { PS_OTEL_ENDPOINT: 'http://c' };
+    expect(otelConfig(base)!.userHashSalt).toBeUndefined();
+    expect(otelConfig({ ...base, PS_USER_HASH_SALT: '  ' })!.userHashSalt).toBe(
+      undefined
+    );
+    expect(
+      otelConfig({ ...base, PS_USER_HASH_SALT: ' s3cret ' })!.userHashSalt
+    ).toBe('s3cret');
+  });
+
+  test('unsalted user hash warns once; salted never warns', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      _resetUserHashWarningForTests();
+      await userHashOf({ 'x-ps-user-id': 'u-1' }, undefined, 's');
+      await userHashOf({});
+      expect(warn).not.toHaveBeenCalled();
+      await userHashOf({ 'x-ps-user-id': 'u-1' });
+      await userHashOf({ 'x-ps-user-id': 'u-2' });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain('PS_USER_HASH_SALT');
+      expect(String(warn.mock.calls[0][0])).not.toContain('u-1');
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe('Langfuse contract (recorded payload)', () => {
@@ -261,6 +323,34 @@ describe('psOtel middleware', () => {
     const sent = await run(false, { 'x-ps-user-id': 'carol@corp.example' });
     const a = attrsOf(sent[0].span);
     expect(a['user.id']).toBe(await userIdHash('carol@corp.example'));
+    expect(JSON.stringify(sent)).not.toContain('carol@corp.example');
+  });
+
+  test('X-PS-User-Id is an HMAC with PS_USER_HASH_SALT', async () => {
+    const sent: any[] = [];
+    const exporter = { enqueue: (s: any) => sent.push(s) } as any;
+    const app = new Hono();
+    app.use(
+      '*',
+      psOtel(config({ userHashSalt: 'deployment-secret' }), exporter)
+    );
+    app.post('/v1/chat/completions', (c) => c.json(chatRes));
+    await app.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...headers,
+        'x-ps-user-id': 'carol@corp.example',
+      },
+      body: JSON.stringify(chatReq),
+    });
+    const a = attrsOf(sent[0].span);
+    const expected =
+      'ba75d52c29b2f4d7e07c94de80142eb6bfe215bc7cf11b63d985075069575e43';
+    expect(a['user.id']).toBe(expected);
+    expect(a['ps.user.hash']).toBe(expected);
+    expect(a['langfuse.user.id']).toBe(expected);
+    expect(a['user.id']).not.toBe(await userIdHash('carol@corp.example'));
     expect(JSON.stringify(sent)).not.toContain('carol@corp.example');
   });
 
