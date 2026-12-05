@@ -5,7 +5,9 @@ import {
   activePolicyVersion,
   activeRoutePolicy,
   centralAccessPolicy,
+  centralBudgetLayers,
   centralPolicy,
+  centralPolicyVersionFor,
   centralPseudonymisation,
   parsePolicyBundle,
   PolicyBundleError,
@@ -208,6 +210,102 @@ describe('active policy accessors', () => {
     // A central policy without a route section falls back to the file.
     setCentralPolicy(parsePolicyBundle(bundle({ access: ACCESS })));
     expect(activeRoutePolicy()).toBe(file);
+  });
+
+  test('telemetry names the effective version of the team or project the call names', () => {
+    const team = {
+      name: 'payments',
+      version: 'default@2+payments@4',
+      sections: {},
+    };
+    const project = {
+      name: 'checkout',
+      team_id: 't1',
+      version: 'default@2+payments@4+checkout@1',
+      sections: {},
+    };
+    setCentralPolicy(
+      parsePolicyBundle(
+        bundle({}, { teams: { t1: team }, projects: { p1: project } })
+      )
+    );
+    const v = (e: any) => withPolicyVersion(e).policy_version;
+    expect(v({})).toBe('default@2');
+    expect(v({ team: 't1' })).toBe('default@2+payments@4');
+    expect(v({ team: 'payments' })).toBe('default@2+payments@4');
+    expect(v({ team: 't1', project: 'checkout' })).toBe(
+      'default@2+payments@4+checkout@1'
+    );
+    expect(v({ project: 'p1' })).toBe('default@2+payments@4+checkout@1');
+    // Unknown team or project: the tenant's.
+    expect(v({ team: 'nope', project: 'nope' })).toBe('default@2');
+    expect(v({ team: '__proto__' })).toBe('default@2');
+    expect(centralPolicyVersionFor(' t1 ')).toBe('default@2+payments@4');
+  });
+
+  test('team and project budgets are layers only where they differ from what they inherit', () => {
+    const tenant = {
+      version: 1,
+      budgets: [
+        {
+          id: 'all',
+          scope: 'global',
+          window: 'month',
+          limit_usd: 100,
+          mode: 'warn',
+        },
+      ],
+    };
+    const own = {
+      version: 1,
+      budgets: [
+        {
+          id: 'own',
+          scope: 'global',
+          window: 'day',
+          limit_usd: 5,
+          mode: 'block',
+        },
+      ],
+    };
+    const entry = (sections: any, extra: any = {}) => ({
+      name: extra.name,
+      version: 'v',
+      sections,
+      ...extra,
+    });
+    setCentralPolicy(
+      parsePolicyBundle(
+        bundle(
+          { budgets: tenant },
+          {
+            teams: {
+              inherits: entry({ budgets: tenant }, { name: 'a' }),
+              t1: entry({ budgets: own }, { name: 'b' }),
+            },
+            projects: {
+              p1: entry({ budgets: own }, { name: 'c', team_id: 't1' }),
+              p2: entry(
+                { budgets: tenant },
+                { name: 'd', team_id: 'inherits' }
+              ),
+              p3: entry({ budgets: own }, { name: 'e', team_id: 'inherits' }),
+            },
+          }
+        )
+      )
+    );
+    const origins = (t?: string, p?: string) =>
+      centralBudgetLayers(t, p).map((l) => l.origin);
+    expect(origins()).toEqual([]);
+    expect(origins('inherits')).toEqual([]);
+    expect(origins('b')).toEqual(['team:t1']);
+    // p1 inherits t1's: only the team layer, once.
+    expect(origins('t1', 'p1')).toEqual(['team:t1']);
+    expect(origins(undefined, 'p1')).toEqual(['team:t1']);
+    expect(origins(undefined, 'd')).toEqual([]);
+    expect(origins(undefined, 'p3')).toEqual(['project:p3']);
+    expect(centralBudgetLayers('t1')[0].section.budgets[0].id).toBe('own');
   });
 
   test('no policy anywhere: nothing is added', () => {

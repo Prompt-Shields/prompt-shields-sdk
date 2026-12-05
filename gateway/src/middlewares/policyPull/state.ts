@@ -30,11 +30,16 @@
  *     (../psGuardrails).
  * A section the central policy does not have falls back to the local
  * setting. Team and project entries are validated (so a bad one never
- * becomes active later). Only their `rate_limits` and `guardrails`
+ * becomes active later). Their `rate_limits`, `guardrails` and `budgets`
  * sections are applied, to calls that name the team or project in
- * X-PS-Team / X-PS-Project, and only on top of the tenant's (a header can
- * add limits or guardrails, never remove one): the gateway does not
- * otherwise know a caller's team.
+ * X-PS-Team / X-PS-Project (set from the key's binding on a virtual-key
+ * call, #343), and only on top of the tenant's (a header can add limits,
+ * guardrails or budgets, never remove one). Their `route` and `access`
+ * sections are not: each replaces the tenant's whole, so a caller-declared
+ * header could pick a laxer one. `pseudonymisation` and `prices` are
+ * tenant-only (the collector refuses them in team and project policies).
+ * Telemetry's `policy_version` is the effective version of the most
+ * specific team or project the call names (centralPolicyVersionFor).
  */
 import { parsePolicy, OidcPolicy } from '../psOidc/config';
 import { CentralBudgets, parseBudgetsSection } from '../psBudget/config';
@@ -89,6 +94,23 @@ export interface CentralRateLimits {
   >;
 }
 
+/** A `budgets` section with its canonical JSON (to tell inherited ones apart). */
+export interface BudgetsLayer {
+  section: CentralBudgets;
+  canon: string;
+}
+
+/** A team's or project's entry in the bundle. */
+export interface PolicyEntry {
+  name?: string;
+  /** A project's team. */
+  teamId?: string;
+  /** Its effective version (`default@3+team-eu@2`). */
+  version?: string;
+  /** Its effective `budgets` section, if any. */
+  budgets?: BudgetsLayer;
+}
+
 export interface CentralPolicy {
   /** The tenant-wide effective policy's version (`default@3`), if any. */
   version?: string;
@@ -107,6 +129,12 @@ export interface CentralPolicy {
   prices?: PriceBook;
   /** `rate_limits` of the tenant, its teams and projects. */
   rateLimits?: CentralRateLimits;
+  /** Team id -> its entry (name, effective version, budgets). */
+  teamEntries?: Record<string, PolicyEntry>;
+  /** Project id -> its entry (name, team, effective version, budgets). */
+  projectEntries?: Record<string, PolicyEntry>;
+  /** The tenant's `budgets` section with its canonical JSON. */
+  tenantBudgets?: BudgetsLayer;
   /** Sections present but not enforced by this gateway. */
   ignored: string[];
   teams: number;
@@ -120,7 +148,7 @@ interface ParsedSections {
   route?: RoutePolicy;
   access?: OidcPolicy;
   pseudonymisation?: PseudonymisationSettings;
-  budgets?: CentralBudgets;
+  budgets?: BudgetsLayer;
   guardrails?: GuardrailsSection;
   prices?: PriceBook;
   rateLimits?: RateLimitLayer;
@@ -187,7 +215,10 @@ function parseEffective(at: string, raw: unknown): ParsedSections {
       } else if (name === 'pseudonymisation') {
         out.pseudonymisation = parsePseudonymisationSection(body);
       } else if (name === 'budgets') {
-        out.budgets = parseBudgetsSection(body);
+        out.budgets = {
+          section: parseBudgetsSection(body),
+          canon: canonical(body),
+        };
       } else if (name === 'guardrails') {
         out.guardrails = parseGuardrailsSection(body, version ?? undefined);
       } else if (name === 'prices') {
@@ -220,6 +251,8 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
     projects: {},
   };
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  const teamEntries: Record<string, PolicyEntry> = {};
+  const projectEntries: Record<string, PolicyEntry> = {};
   for (const [key, label] of [
     ['teams', 'team'],
     ['projects', 'project'],
@@ -230,6 +263,13 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
     for (const [id, eff] of Object.entries(entries)) {
       const parsed = parseEffective(`$.${key}.${id}`, eff);
       const layer = parsed.rateLimits ? { layer: parsed.rateLimits } : {};
+      const entry: PolicyEntry = {
+        name: str((eff as any).name),
+        version: str((eff as any).version),
+        ...(parsed.budgets ? { budgets: parsed.budgets } : {}),
+      };
+      if (label === 'team') teamEntries[id] = entry;
+      else projectEntries[id] = { ...entry, teamId: str((eff as any).team_id) };
       if (label === 'team') {
         teams++;
         rateLimits.teams[id] = { name: str((eff as any).name), ...layer };
@@ -261,9 +301,13 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
     route: tenant.route,
     access: tenant.access,
     pseudonymisation: tenant.pseudonymisation,
-    ...(tenant.budgets ? { budgets: tenant.budgets } : {}),
+    ...(tenant.budgets
+      ? { budgets: tenant.budgets.section, tenantBudgets: tenant.budgets }
+      : {}),
     prices: tenant.prices,
     rateLimits,
+    teamEntries,
+    projectEntries,
     guardrails: tenant.guardrails,
     teamGuardrails: teamGuardrails.size ? teamGuardrails : undefined,
     projectGuardrails: projectGuardrails.size ? projectGuardrails : undefined,
@@ -287,6 +331,63 @@ export function centralPolicy(): CentralPolicy | undefined {
 /** The central `budgets` section, if the active policy has one. */
 export function centralBudgets(): CentralBudgets | undefined {
   return active?.budgets;
+}
+
+/** The entry named by `value`: by id, else by exact name. */
+export function entryByIdOrName<T extends { name?: string }>(
+  entries: Record<string, T> | undefined,
+  value: string | undefined
+): [string, T] | undefined {
+  if (!entries || !value) return undefined;
+  if (Object.prototype.hasOwnProperty.call(entries, value))
+    return [value, entries[value]];
+  return Object.entries(entries).find(([, e]) => e.name === value);
+}
+
+/** A team's or project's own budgets, applied on top of the tenant's. */
+export interface BudgetsLayerFor {
+  /** `team:<id>` or `project:<id>`: each layer has its own counters. */
+  origin: string;
+  section: CentralBudgets;
+}
+
+/**
+ * The `budgets` sections of the team and project a call names (by id or
+ * exact name, as X-PS-Team / X-PS-Project), where they differ from what
+ * they would inherit (a project's team's, else the tenant's): they apply
+ * on top of the tenant's budgets (centralBudgets, else the local
+ * document), never instead of them. A project also brings its team's.
+ */
+export function centralBudgetLayers(
+  team?: string,
+  project?: string
+): BudgetsLayerFor[] {
+  if (!active) return [];
+  const teams = active.teamEntries;
+  const tenant = active.tenantBudgets;
+  const out: BudgetsLayerFor[] = [];
+  const seen = new Set<string>();
+  const add = (origin: string, layer: BudgetsLayer | undefined) => {
+    if (!layer || seen.has(origin)) return;
+    seen.add(origin);
+    out.push({ origin, section: layer.section });
+  };
+  const teamOwn = (id: string | undefined) => {
+    const layer = id ? teams?.[id]?.budgets : undefined;
+    return layer && layer.canon !== tenant?.canon ? layer : undefined;
+  };
+  const t = entryByIdOrName(teams, team);
+  if (t) add(`team:${t[0]}`, teamOwn(t[0]));
+  const p = entryByIdOrName(active.projectEntries, project);
+  if (p) {
+    const [id, entry] = p;
+    add(`team:${entry.teamId}`, teamOwn(entry.teamId));
+    const inherited =
+      (entry.teamId && teams?.[entry.teamId]?.budgets) || tenant;
+    if (entry.budgets && entry.budgets.canon !== inherited?.canon)
+      add(`project:${id}`, entry.budgets);
+  }
+  return out;
 }
 
 /** The OIDC group policy from the central `access` section, if any. */
@@ -345,6 +446,24 @@ export function activeRoutePolicy(): RoutePolicy | undefined {
  */
 export function activePolicyVersion(): string | undefined {
   return active?.version ?? loadedRoutePolicy()?.policyVersion;
+}
+
+/**
+ * `policy_version` for a call's telemetry: the effective version of the
+ * project it names (X-PS-Project, by id or exact name), else of the team it
+ * names, when the bundle has an entry for it; else activePolicyVersion().
+ */
+export function centralPolicyVersionFor(
+  team?: string,
+  project?: string
+): string | undefined {
+  const clean = (v: unknown) =>
+    typeof v === 'string' && v.trim() ? v.trim() : undefined;
+  const p = entryByIdOrName(active?.projectEntries, clean(project));
+  if (p?.[1].version) return p[1].version;
+  const t = entryByIdOrName(active?.teamEntries, clean(team));
+  if (t?.[1].version) return t[1].version;
+  return activePolicyVersion();
 }
 
 /** The central `rate_limits` sections, if the active policy has any. */
