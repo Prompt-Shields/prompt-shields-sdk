@@ -17,6 +17,11 @@ gateway and the collector (``GET /partner/v1/traces/{trace_id}``):
   internal host (loopback, private address, single-label or ``.internal`` /
   ``.local`` / ``.svc`` name); ``propagate_trace=True`` sends it to any
   ``base_url`` (a gateway on a public name), ``False`` never.
+* ``ShieldsRouter`` / ``AsyncShieldsRouter`` (local mode): one ``chat``
+  span per routed call, naming the provider and model that answered
+  (``ps.served.provider`` / ``ps.served.model``); when the call was retried
+  or failed over, one child span per attempt, as the gateway does
+  (:class:`RoutedSpan`).
 * :func:`tool_span` (context manager) and :func:`traced_tool` (decorator):
   an INTERNAL ``execute_tool {name}`` span per tool run.
 * :func:`agent_span`: an ``invoke_agent {name}`` span around a turn.
@@ -47,6 +52,7 @@ import functools
 import inspect
 import ipaddress
 import logging
+import time
 import weakref
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
@@ -336,6 +342,205 @@ def start_chat_span(
     except Exception:
         logger.debug("chat span start failed", exc_info=True)
         return None
+
+
+# ──────────────────────────────────────────────────────────────────────
+# ShieldsRouter calls: one GenAI span, one child span per attempt (#390)
+# ──────────────────────────────────────────────────────────────────────
+
+
+class _Attempt:
+    __slots__ = ("end_ns", "error_class", "model", "number", "provider",
+                 "start_ns", "status")
+
+    def __init__(self, number: int, provider: str, model: str | None) -> None:
+        self.number = number
+        self.provider = provider
+        self.model = model
+        self.start_ns = _now_ns()
+        self.end_ns: int | None = None
+        self.status: int | None = None
+        self.error_class: str | None = None
+
+    def done(self) -> None:
+        if self.end_ns is None:
+            self.end_ns = _now_ns()
+
+
+def _now_ns() -> int:
+    return time.time_ns()
+
+
+class RoutedSpan:
+    """The span of one ``ShieldsRouter`` call (local mode), as the gateway
+    makes it for a retried or failed-over request (#390).
+
+    One GenAI CLIENT span ``chat {model}`` for the whole call, started with
+    the first attempt and ended when the call ends (a stream: when it ends).
+    It is the call's only billed span: it names the provider and model of
+    the attempt that answered (``gen_ai.provider.name`` is that attempt's
+    client vendor, as the per-attempt span was before #390, plus
+    ``ps.served.provider`` / ``ps.served.model``) and carries its usage.
+    When more than one attempt was made it also gets ``ps.attempt.count``
+    and ``ps.fallback_chain``, and each attempt becomes a child CLIENT span
+    ``attempt {n}`` with ``ps.attempt.number``, ``ps.attempt.provider``,
+    ``ps.attempt.model``, ``http.request.resend_count``,
+    ``http.response.status_code``, ``error.type`` (the failover error
+    class) and ``ps.attempt.latency_ms``: no ``gen_ai.*`` attribute, so an
+    OTLP consumer that bills GenAI spans still sees one call. A call served
+    by its first attempt stays exactly one span. No content, no error
+    message.
+
+    The router hands each attempt's client the view :meth:`attempt`
+    returns, in place of the chat span the client would start; the client
+    uses it as it would its own (activate, traceparent, finish), and the
+    router reports failures with :meth:`failed`. Fail-open throughout.
+    """
+
+    __slots__ = ("_chat", "_ended", "_session_id", "attempts")
+
+    def __init__(self, session_id: str | None = None) -> None:
+        self._chat: ChatSpan | None = None
+        self._ended = False
+        self._session_id = session_id
+        self.attempts: list[_Attempt] = []
+
+    def attempt(self, provider: str, model: str | None,
+                vendor: str | None) -> AttemptSpan | None:
+        """Start the next attempt (the call span with the first one). The
+        returned view goes to the attempt's client; None without OTel."""
+        if self._ended:
+            return None
+        if self._chat is None:
+            self._chat = start_chat_span(vendor, model, session_id=self._session_id)
+            if self._chat is None:
+                self._ended = True
+                return None
+        record = _Attempt(len(self.attempts) + 1, provider, model)
+        self.attempts.append(record)
+        return AttemptSpan(self, record, vendor)
+
+    def failed(self, error_class: str | None, status: int | None = None) -> None:
+        """The current attempt failed (the failover engine's class)."""
+        if not self.attempts:
+            return
+        a = self.attempts[-1]
+        a.done()
+        a.error_class = error_class or "error"
+        if isinstance(status, int) and not isinstance(status, bool):
+            a.status = status
+
+    def answered(self) -> None:
+        """The current attempt answered (a stream: its first chunk is in)."""
+        if self.attempts:
+            self.attempts[-1].done()
+
+    def _served(self, record: _Attempt, vendor: str | None) -> None:
+        if self._chat is None:
+            return
+        record.done()
+        span = self._chat.span
+        with contextlib.suppress(Exception):
+            if record.model:
+                span.update_name(f"chat {record.model}")
+        _set(span, {
+            "gen_ai.provider.name": provider_name(vendor),
+            "gen_ai.request.model": record.model,
+            "ps.served.provider": provider_name(record.provider),
+            "ps.served.model": record.model,
+        })
+
+    def end(self, exc: BaseException | None = None) -> None:
+        """End the call span (once): attempt children when there was more
+        than one attempt, ``error.type`` when the call failed."""
+        if self._ended:
+            return
+        self._ended = True
+        chat = self._chat
+        if chat is None:
+            return
+        try:
+            for a in self.attempts:
+                a.done()
+            if len(self.attempts) > 1:
+                _set(chat.span, {
+                    "ps.attempt.count": len(self.attempts),
+                    "ps.fallback_chain": [
+                        a.error_class for a in self.attempts if a.error_class
+                    ],
+                })
+                self._attempt_spans(chat.span)
+            if exc is not None:
+                chat.fail(exc)
+        except Exception:
+            logger.debug("routed span attempts failed", exc_info=True)
+        chat.finish()
+
+    def _attempt_spans(self, parent: Any) -> None:
+        ctx = _trace.set_span_in_context(parent)
+        tracer = _tracer()
+        for a in self.attempts:
+            child = tracer.start_span(
+                f"attempt {a.number}", context=ctx, kind=SpanKind.CLIENT,
+                start_time=a.start_ns,
+            )
+            _set(child, {
+                "ps.attempt.number": a.number,
+                "ps.attempt.provider": provider_name(a.provider),
+                "ps.attempt.model": a.model,
+                "http.request.resend_count": a.number - 1 if a.number > 1 else None,
+                "http.response.status_code": a.status,
+                "error.type": a.error_class,
+                "ps.attempt.latency_ms": max(0, ((a.end_ns or a.start_ns) - a.start_ns)
+                                             // 1_000_000),
+            })
+            if a.error_class:
+                with contextlib.suppress(Exception):
+                    child.set_status(Status(StatusCode.ERROR, a.error_class))
+            child.end(end_time=a.end_ns)
+
+
+class AttemptSpan(ChatSpan):
+    """What one attempt's client gets in place of its own chat span: the
+    call span of a :class:`RoutedSpan`. Activating it, its traceparent and
+    the attributes it records are the call span's; :meth:`finish` with the
+    telemetry event (the attempt that answered) ends the call, without one
+    (a failed attempt) it leaves the call span open for the next attempt."""
+
+    __slots__ = ("_record", "_routed", "_vendor")
+
+    def __init__(self, routed: RoutedSpan, record: _Attempt, vendor: str | None):
+        super().__init__(routed._chat.span)
+        self._routed = routed
+        self._record = record
+        self._vendor = vendor
+
+    def fail(self, exc: BaseException) -> None:
+        # A failed attempt is not the call failing: the router reports it
+        # (failed()) with the failover error class, and only a call that
+        # fails as a whole gets error.type on the call span (end()).
+        return
+
+    def finish(self, fields: Mapping[str, Any] | None = None) -> None:
+        if self._ended:
+            return
+        self._ended = True
+        if fields is None:
+            self._record.done()
+            return
+        try:
+            self._routed._served(self._record, self._vendor)
+            self.record(fields)
+        except Exception:
+            logger.debug("routed span finish failed", exc_info=True)
+        self._routed.end()
+
+
+def start_routed_span(session_id: str | None = None) -> RoutedSpan | None:
+    """A :class:`RoutedSpan` for one router call; None without OTel."""
+    if not AVAILABLE:
+        return None
+    return RoutedSpan(session_id if isinstance(session_id, str) else None)
 
 
 # ──────────────────────────────────────────────────────────────────────

@@ -222,6 +222,38 @@ def test_gateway_fallback_is_one_usage_event_and_three_stored_spans():
     assert first["operation"] is None and first["tokens_in"] is None
 
 
+def test_served_provider_is_stored_beside_the_request_provider():
+    # #390: ps.served.provider / ps.served.model name the provider that
+    # answered. gen_ai.provider.name stays the vendor (pricing); the served
+    # provider goes to the usage event's served_provider and the trace store.
+    call = _span(
+        "b000000000000001",
+        {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": "openai",
+            "gen_ai.request.model": "gpt-4o-mini",
+            "ps.served.provider": "Mistral_AI",
+            "ps.served.model": "mistral-small-latest",
+        },
+    )
+    body = _payload(call)
+    (mapped,), _ = classify_spans(body)
+    assert mapped.vendor == "openai"
+    assert mapped.served_provider == "mistral_ai"
+    (row,), _ = tr.collect_spans(body, NOW)
+    assert row["provider"] == "openai"
+    assert (row["served_provider"], row["served_model"]) == (
+        "mistral_ai",
+        "mistral-small-latest",
+    )
+    # Without the attributes: null.
+    plain = _payload(_span("b000000000000002", {"gen_ai.provider.name": "openai"}))
+    (mapped,), _ = classify_spans(plain)
+    assert mapped.served_provider is None
+    (row,), _ = tr.collect_spans(plain, NOW)
+    assert row["served_provider"] is None and row["served_model"] is None
+
+
 def test_cursor_round_trip_and_rejects():
     start = datetime(2026, 11, 1, tzinfo=UTC)
     assert tr.decode_cursor(tr.encode_cursor(start, TRACE)) == (start, TRACE)

@@ -1565,6 +1565,13 @@ export interface TraceSpan {
   provider: string | null;
   requestModel: string | null;
   responseModel: string | null;
+  /**
+   * The provider that answered (`ps.served.provider`); differs from
+   * `provider` (the request's) after a fallback.
+   */
+  servedProvider: string | null;
+  /** The model of the attempt that answered (`ps.served.model`). */
+  servedModel: string | null;
   toolName: string | null;
   tokensIn: number | null;
   tokensOut: number | null;

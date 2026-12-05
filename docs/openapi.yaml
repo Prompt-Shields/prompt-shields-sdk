@@ -1826,9 +1826,15 @@ components:
           description: '`gen_ai.operation.name` (`chat`, `execute_tool`, `invoke_agent`, ...)'
         provider:
           type: [string, 'null']
-          description: '`gen_ai.provider.name` (or `gen_ai.system`), lowercased'
+          description: '`gen_ai.provider.name` (or `gen_ai.system`; `ps.attempt.provider` on a gateway or SDK attempt span), lowercased'
         request_model: {type: [string, 'null']}
         response_model: {type: [string, 'null']}
+        served_provider:
+          type: [string, 'null']
+          description: The provider that answered (`ps.served.provider`, lowercased), set by the gateway and the SDK's ShieldsRouter. After a fallback, or with a load-balanced gateway config, it differs from `provider`, which names the request's provider
+        served_model:
+          type: [string, 'null']
+          description: The model of the attempt that answered (`ps.served.model`)
         tool_name:
           type: [string, 'null']
           description: '`gen_ai.tool.name`'
@@ -1840,7 +1846,7 @@ components:
         user_id_hash:
           type: [string, 'null']
           description: The span's user id hashed with the tenant's salt (as on usage events); cleared by user erasure
-      required: [span_id, parent_span_id, name, kind, status, error_type, start_time, end_time, duration_ms, service_name, environment, operation, provider, request_model, response_model, tool_name, tokens_in, tokens_out, session_id, user_id_hash]
+      required: [span_id, parent_span_id, name, kind, status, error_type, start_time, end_time, duration_ms, service_name, environment, operation, provider, request_model, response_model, served_provider, served_model, tool_name, tokens_in, tokens_out, session_id, user_id_hash]
 
     TraceSummary:
       type: object

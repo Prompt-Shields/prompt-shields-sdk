@@ -210,6 +210,11 @@ describe('fallback.json', () => {
     const attrs = attrsOf(call.attributes);
     expect(attrs['ps.attempt.count']).toBe(2);
     expect(attrs['ps.fallback_chain']).toEqual(['server_error']);
+    // The request's provider stays the event's vendor; the one that
+    // answered is ps.served.* (#390).
+    expect(attrs['gen_ai.provider.name']).toBe('openai');
+    expect(attrs['ps.served.provider']).toBe('mistral_ai');
+    expect(attrs['ps.served.model']).toBe('mistral-small-latest');
     expect(attempts.map((a) => attrsOf(a.attributes))).toEqual([
       expect.objectContaining({
         'ps.attempt.number': 1,
@@ -259,6 +264,7 @@ describe('fallback.json', () => {
     expect(attempts).toHaveLength(0);
     expect(attrsOf(call.attributes)['ps.attempt.count']).toBeUndefined();
     expect(attrsOf(call.attributes)['ps.fallback_chain']).toBeUndefined();
+    expect(attrsOf(call.attributes)['ps.served.provider']).toBe('openai');
   });
 
   test('a status outside on_status_codes is returned as is', async () => {

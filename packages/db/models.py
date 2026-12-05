@@ -1430,6 +1430,10 @@ class TraceSpan(Base):
     provider = Column(Text)
     request_model = Column(Text)
     response_model = Column(Text)
+    # The provider and model that answered (#390): ps.served.provider /
+    # ps.served.model. They differ from provider after a fallback.
+    served_provider = Column(Text)
+    served_model = Column(Text)
     tool_name = Column(Text)
     tokens_in = Column(Integer)
     tokens_out = Column(Integer)

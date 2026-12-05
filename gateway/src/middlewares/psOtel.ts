@@ -17,6 +17,15 @@
  * no `gen_ai.*` attributes, so an OTLP consumer that bills GenAI spans still
  * sees one billed call per request.
  *
+ * Served provider (#390): `gen_ai.provider.name` names the provider of the
+ * request (`x-portkey-provider`, else the config's first target), as the
+ * collector event's vendor and price do. When the gateway knows which
+ * attempt answered (a successful last attempt), the span also carries
+ * `ps.served.provider` / `ps.served.model`, which differ from it after a
+ * fallback or with a load-balanced config. `gen_ai.provider.name` is left
+ * as is so OTLP-ingested usage keeps the vendor and price of the gateway's
+ * own event.
+ *
  * Privacy: prompt and completion content (`gen_ai.input.messages`,
  * `gen_ai.output.messages`, `gen_ai.system_instructions`) is only attached
  * when `PS_OTEL_CAPTURE_CONTENT=true` (or the standard
@@ -493,6 +502,22 @@ const retried = (input: SpanInput): boolean =>
   !!input.attempts?.length && attemptTotal(input) > 1;
 
 /**
+ * The attempt that answered the call: the last recorded attempt, when it
+ * succeeded, the call succeeded and no attempt went unrecorded. Undefined
+ * otherwise (nothing answered, or it is not known which attempt did).
+ */
+export function servedAttempt(input: SpanInput): AttemptRecord | undefined {
+  const attempts = input.attempts;
+  if (!attempts?.length || attemptTotal(input) !== attempts.length)
+    return undefined;
+  if (!(input.status >= 200 && input.status < 400)) return undefined;
+  const last = attempts[attempts.length - 1];
+  if (last.error_class) return undefined;
+  if (typeof last.status === 'number' && last.status >= 400) return undefined;
+  return last;
+}
+
+/**
  * One child span per upstream attempt of a retried or failed-over call (#390), under its GenAI
  * span: the OTel HTTP convention of one client span per (re)sent request,
  * with `http.request.resend_count` for retries. They carry no `gen_ai.*`
@@ -585,6 +610,7 @@ export function buildGenAISpan(input: SpanInput): BuiltSpan | undefined {
     { tokens_in: tokensIn, tokens_out: tokensOut, ...(details || {}) }
   );
   const session = sessionIdOf(input.headers);
+  const served = servedAttempt(input);
 
   const attrs: Record<string, AttrValue | undefined> = {
     'gen_ai.operation.name': operation,
@@ -644,6 +670,12 @@ export function buildGenAISpan(input: SpanInput): BuiltSpan | undefined {
           .attempts!.map((a) => a.error_class)
           .filter((e): e is string => typeof e === 'string')
       : undefined,
+    // The provider and model that answered (#390); gen_ai.provider.name
+    // stays the request's provider, which the event's vendor and price use.
+    'ps.served.provider': served?.provider
+      ? semconvProviderName(served.provider)
+      : undefined,
+    'ps.served.model': served?.model,
   };
   // Numeric attributes only take finite numbers (clients send anything).
   for (const k of Object.keys(attrs)) {

@@ -298,6 +298,7 @@ class _AsyncCompletionsNamespace:
         max_tokens: int | None = None,
         _event_hook: Callable[[dict], None] | None = None,
         _stream_lazy_start: bool = False,
+        _span: tracing.ChatSpan | None = None,
         **kwargs,
     ):
         """`create`, plus `_event_hook(event)` called on the telemetry event
@@ -324,6 +325,7 @@ class _AsyncCompletionsNamespace:
                 model=model, messages=messages, ps_metadata=ps_metadata,
                 max_tokens=max_tokens, call_id=call_id, pseudo=pseudo,
                 _event_hook=_event_hook, _stream_lazy_start=_stream_lazy_start,
+                _span=_span,
                 **kwargs,
             )
         except BaseException:
@@ -342,6 +344,7 @@ class _AsyncCompletionsNamespace:
         pseudo: ClientCall | None,
         _event_hook: Callable[[dict], None] | None,
         _stream_lazy_start: bool = False,
+        _span: tracing.ChatSpan | None = None,
         **kwargs,
     ):
         streaming = kwargs.get("stream") is True
@@ -385,7 +388,8 @@ class _AsyncCompletionsNamespace:
 
         # OpenTelemetry chat span (#385): current while the provider call
         # runs; its traceparent goes to a gateway.
-        span = tracing.start_chat_span(
+        # ShieldsRouter (#390) passes its call span's view for this attempt.
+        span = _span if _span is not None else tracing.start_chat_span(
             self._parent._vendor, model,
             session_id=(ps_metadata or {}).get("session_id"),
         )

@@ -168,6 +168,7 @@ async def write_spans(db: AsyncSession, tenant_id: UUID, spans: list[GenAISpan])
             api_surface=_bounded_label(span.api_surface),
             trace_id=span.trace_id,
             usage_source=span.usage_source,
+            served_provider=_bounded_label(span.served_provider),
         )
         db.add(usage_event)
         await record_event_flows(
