@@ -56,6 +56,9 @@ export interface PayloadRecord {
   user_id?: string;
   request: unknown;
   response: unknown;
+  /** Sizes of the request and response, sent instead of them in `metadata` mode. */
+  request_bytes?: number;
+  response_bytes?: number;
 }
 
 export interface PayloadSenderOptions {
@@ -122,7 +125,9 @@ export function payloadBody(record: PayloadRecord, maxBytes: number): string {
 }
 
 export class PayloadSender {
-  private readonly queue: PayloadRecord[] = [];
+  // Serialised (and size-capped) bodies, so a waiting payload holds at
+  // most `maxBytes`, not the whole request and response objects.
+  private readonly queue: string[] = [];
   private inFlight = 0;
   private pausedUntil = 0;
   private closed = false;
@@ -199,7 +204,13 @@ export class PayloadSender {
       if (Date.now() < this.pausedUntil) return this.drop('rate_limited');
       if (this.queue.length + this.inFlight >= this.maxPending)
         return this.drop('queue_full');
-      this.queue.push(record);
+      let body: string;
+      try {
+        body = payloadBody(record, this.maxBytes);
+      } catch {
+        return this.drop('serialization_failed');
+      }
+      this.queue.push(body);
       this.pump();
     } catch (err) {
       console.warn('[PS Payloads] enqueue failed:', err);
@@ -245,9 +256,9 @@ export class PayloadSender {
 
   private pump() {
     while (this.inFlight < this.concurrency && this.queue.length) {
-      const record = this.queue.shift()!;
+      const body = this.queue.shift()!;
       this.inFlight += 1;
-      void this.deliver(record).finally(() => {
+      void this.deliver(body).finally(() => {
         this.inFlight -= 1;
         if (this.queue.length) this.pump();
         else if (!this.inFlight) {
@@ -259,7 +270,7 @@ export class PayloadSender {
     }
   }
 
-  private async deliver(record: PayloadRecord): Promise<void> {
+  private async deliver(body: string): Promise<void> {
     try {
       if (!isSafeUpstreamURL(this.opts.url)) {
         if (!this.warnedUnsafe) {
@@ -270,12 +281,6 @@ export class PayloadSender {
           );
         }
         return this.drop('send_failed');
-      }
-      let body: string;
-      try {
-        body = payloadBody(record, this.maxBytes);
-      } catch {
-        return this.drop('serialization_failed');
       }
       for (let attempt = 1; ; attempt++) {
         if (Date.now() < this.pausedUntil) return this.drop('rate_limited');

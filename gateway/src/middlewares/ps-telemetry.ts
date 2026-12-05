@@ -48,6 +48,7 @@ import {
 import { RoutePolicy } from './router/types';
 import { activePolicyVersion, centralPriceBook } from './policyPull/state';
 import { capturePayload } from './psPayloadLogging';
+import { scrubOutput } from './psGuardrails/scrub';
 import { COST_SOURCE_NEGOTIATED, negotiatedCost } from './policyPull/prices';
 import {
   COST_SOURCE_CACHE,
@@ -1014,6 +1015,7 @@ export function psTelemetry() {
         request: requestBody,
         response: stream ? undefined : responseBody,
         stream,
+        scrub: (obj) => scrubOutput(c, obj),
       });
       if (payload) waitUntil(payload);
       // A cache hit is not a model call: its stop reasons and refusals

@@ -25,6 +25,7 @@ import {
   resetPayloadLoggingOverride,
 } from './index';
 import { PayloadSender, payloadBody } from './sender';
+import { GUARDRAIL_SCRUB_KEY } from '../psGuardrails/scrub';
 
 const TENANT = '0b9e2f6c-5a7d-4c1e-9f00-123456789abc';
 const enc = new TextEncoder();
@@ -169,7 +170,7 @@ describe('stream text assembly', () => {
     expect(out?.choices[0]).toEqual({
       index: 0,
       text: 'Hi',
-      reasoning: 'hmm',
+      reasoning_content: 'hmm',
       tool_calls: [{ index: 2, id: 'tu', name: 'f', arguments: '{}' }],
       finish_reason: 'tool_use',
     });
@@ -355,9 +356,17 @@ describe('gateway middleware', () => {
   const activate = (over: Record<string, unknown> = {}) =>
     setCentralPolicy(parsePolicyBundle(bundle(SETTING(over))));
 
-  function makeApp(handler: (c: any) => Response | Promise<Response>) {
+  function makeApp(
+    handler: (c: any) => Response | Promise<Response>,
+    scrub?: (obj: any) => boolean
+  ) {
     const app = new Hono();
     app.use('*', psPayloadLogging());
+    if (scrub)
+      app.use('*', async (c: any, next) => {
+        c.set(GUARDRAIL_SCRUB_KEY, scrub);
+        await next();
+      });
     app.use('*', psTelemetry());
     app.post('/v1/chat/completions', handler);
     app.post('/v1/embeddings', handler);
@@ -490,6 +499,106 @@ describe('gateway middleware', () => {
       choices: [{ index: 0, text: 'Hello', finish_reason: 'stop' }],
     });
     expect(posted[0].error).toBe(false);
+  });
+
+  test('metadata mode posts sizes only, never the content', async () => {
+    activate({ mode: 'metadata' });
+    const answer = { choices: [{ message: { content: 'secret answer' } }] };
+    const app = makeApp(json(answer));
+    await (await post(app, undefined, { 'x-ps-call-id': 'call-m' })).text();
+    await flush();
+    expect(posted).toHaveLength(1);
+    const body = JSON.stringify(posted[0]);
+    expect(body).not.toContain('a@b.co');
+    expect(body).not.toContain('secret answer');
+    expect(posted[0]).toEqual({
+      call_id: 'call-m',
+      route: '/v1/chat/completions',
+      status_code: 200,
+      error: false,
+      request: null,
+      response: null,
+      request_bytes: enc.encode(
+        JSON.stringify({
+          model: 'gpt-4o',
+          messages: [{ role: 'user', content: 'mail me at a@b.co' }],
+        })
+      ).length,
+      response_bytes: enc.encode(JSON.stringify(answer)).length,
+    });
+  });
+
+  test('metadata mode: a stream posts its size, not its text', async () => {
+    activate({ mode: 'metadata' });
+    const app = makeApp(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(ctl) {
+              ctl.enqueue(
+                enc.encode(
+                  'data: {"choices":[{"index":0,"delta":{"content":"secret"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+                )
+              );
+              ctl.close();
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        )
+    );
+    await (await post(app)).text();
+    await flush(10);
+    expect(posted).toHaveLength(1);
+    expect(JSON.stringify(posted[0])).not.toContain('secret');
+    expect(posted[0].response).toBeNull();
+    expect(posted[0].response_bytes).toBeGreaterThan(0);
+  });
+
+  test('the answer follows the output guardrails: redacted, or withheld when denied', async () => {
+    activate({ mode: 'full' });
+    const answer = { choices: [{ message: { content: 'call 555-0100' } }] };
+    // A redact rule.
+    const redacting = makeApp(json(answer), (obj: any) => {
+      obj.choices[0].message.content = 'call [PHONE]';
+      return false;
+    });
+    await (await post(redacting)).text();
+    await flush();
+    expect(posted[0].response).toEqual({
+      choices: [{ message: { content: 'call [PHONE]' } }],
+    });
+    // A deny rule.
+    posted = [];
+    const denying = makeApp(json(answer), () => true);
+    await (await post(denying)).text();
+    await flush();
+    expect(posted[0].response).toEqual({ ps_guardrail_denied: true });
+    expect(JSON.stringify(posted[0])).not.toContain('555-0100');
+  });
+
+  test('the assembled stream text follows the output guardrails', async () => {
+    activate({ mode: 'full' });
+    const app = makeApp(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(ctl) {
+              ctl.enqueue(
+                enc.encode(
+                  'data: {"choices":[{"index":0,"delta":{"content":"blocked words"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+                )
+              );
+              ctl.close();
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        ),
+      (obj: any) => JSON.stringify(obj).includes('blocked')
+    );
+    await (await post(app)).text();
+    await flush(10);
+    expect(posted).toHaveLength(1);
+    expect(posted[0].response).toEqual({ ps_guardrail_denied: true });
   });
 
   test('a collector answer of off stops posting until the next bundle', async () => {

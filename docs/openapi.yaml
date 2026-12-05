@@ -3281,6 +3281,14 @@ components:
           description: The request body (any JSON)
         response:
           description: The response body (any JSON)
+        request_bytes:
+          type: integer
+          minimum: 0
+          description: The request's size when `request` is left out (null), as the gateway does in `metadata` mode; otherwise measured from `request`
+        response_bytes:
+          type: integer
+          minimum: 0
+          description: The response's size when `response` is left out (null); otherwise measured from `response`
       required: [call_id]
 
     PayloadIngestResult:

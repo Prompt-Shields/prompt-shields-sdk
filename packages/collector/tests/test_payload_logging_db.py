@@ -477,3 +477,25 @@ async def test_policy_bundle_carries_the_setting_to_gateways(rls_db, client):  #
     again = await c.get("/api/v1/policy/effective", headers=H(key))
     assert "payload_logging" not in again.json()
     assert again.headers["etag"] == off.headers["etag"]
+
+
+async def test_metadata_payloads_without_content_keep_declared_sizes(rls_db, client):  # noqa: F811
+    """The gateway sends no content in metadata mode (#352), only the sizes:
+    those are stored; with content present the size is measured from it."""
+    c, a = client, rls_db["a"]
+    boot = await _bootstrap(c, a)
+    await _set(c, boot, mode="metadata")
+    out = await _ingest(
+        c, KEY_A, "c-sizes", request=None, response=None, request_bytes=120, response_bytes=45
+    )
+    assert out["stored"]
+    # Declared sizes never override content that is present.
+    assert (await _ingest(c, KEY_A, "c-measured", request_bytes=999_999))["stored"]
+    for bad in (-1, True, "12", 1.5):
+        await _ingest(c, KEY_A, "c-bad", 400, request_bytes=bad)
+    rows = {r.call_id: r for r in await _rows(rls_db["plain"], a)}
+    assert (rows["c-sizes"].request_bytes, rows["c-sizes"].response_bytes) == (120, 45)
+    assert rows["c-sizes"].ciphertext is None
+    assert rows["c-measured"].request_bytes == len(
+        b'{"messages":[{"role":"user","content":"hello"}]}'
+    )

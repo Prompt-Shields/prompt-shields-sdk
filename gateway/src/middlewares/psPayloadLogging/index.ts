@@ -28,9 +28,18 @@
  *     the gateway uses the answer's mode until the next bundle arrives.
  *
  * What is logged is what ps-telemetry sees: with pseudonymisation on, the
- * placeholders the provider got and answered with, not the restored values.
- * Calls refused before they reach telemetry (guardrails, budgets, rate
- * limits) are not logged.
+ * placeholders the provider got and answered with, not the restored values;
+ * with input guardrails, the redacted request. The answer is passed through
+ * the call's output guardrails first (../psGuardrails/scrub.ts, as for the
+ * cache, OTel and /log/stream): redacted as the client gets it, and replaced
+ * by `{"ps_guardrail_denied": true}` when a `deny` rule matched. Calls
+ * refused before they reach telemetry (guardrails, budgets, rate limits)
+ * are not logged.
+ *
+ * In `metadata` mode no content leaves the gateway: `request` and
+ * `response` are null and only their sizes (`request_bytes`,
+ * `response_bytes`) are posted. `redacted` and `full` post the content (the
+ * collector redacts in `redacted` mode before anything is written).
  *
  * PS_PAYLOAD_LOGGING_DISABLED=true stops this gateway posting payloads
  * whatever the setting says (the header still reflects the setting, since
@@ -49,6 +58,7 @@ import {
   sampled,
 } from './config';
 import { PayloadSender } from './sender';
+import type { ScrubOutcome } from '../psGuardrails/scrub';
 
 export const LOGGING_HEADER = 'x-ps-logging';
 /** collector/payload_logging.py MAX_USER_ID_LENGTH. */
@@ -156,6 +166,30 @@ export interface CaptureArgs {
   response: unknown;
   /** The stream's summary, for a streamed answer. */
   stream?: Promise<StreamSummary>;
+  /**
+   * The call's output guardrails (../psGuardrails/scrub.ts scrubOutput):
+   * redacts the object in place; 'denied' when it must not be exported.
+   */
+  scrub?: (obj: unknown) => ScrubOutcome;
+}
+
+/** What replaces an answer the output guardrails denied. */
+export const GUARDRAIL_DENIED_MARKER = { ps_guardrail_denied: true } as const;
+
+const encoder = new TextEncoder();
+const jsonBytes = (v: unknown): number =>
+  v === undefined || v === null
+    ? 0
+    : encoder.encode(JSON.stringify(v) ?? '').length;
+
+/** The answer as it may leave the gateway: through the output guardrails. */
+function scrubbedResponse(
+  response: unknown,
+  scrub: CaptureArgs['scrub']
+): unknown {
+  if (!scrub || !response || typeof response !== 'object') return response;
+  const copy = structuredClone(response);
+  return scrub(copy) === 'denied' ? { ...GUARDRAIL_DENIED_MARKER } : copy;
 }
 
 /** The logged form of a streamed answer. */
@@ -209,6 +243,19 @@ export function capturePayload(args: CaptureArgs): Promise<void> | undefined {
           !args.userId.includes('\u0000')
             ? args.userId
             : undefined;
+        // Metadata mode: sizes only, no content leaves the gateway.
+        const content =
+          now.mode === 'metadata'
+            ? {
+                request: null,
+                response: null,
+                request_bytes: jsonBytes(args.request),
+                response_bytes: jsonBytes(response),
+              }
+            : {
+                request: args.request ?? null,
+                response: scrubbedResponse(response, args.scrub) ?? null,
+              };
         payloadSender.enqueue({
           call_id: args.callId,
           route: args.route,
@@ -217,8 +264,7 @@ export function capturePayload(args: CaptureArgs): Promise<void> | undefined {
             : {}),
           error,
           ...(userId ? { user_id: userId } : {}),
-          request: args.request ?? null,
-          response: response ?? null,
+          ...content,
         });
       } catch (err) {
         console.warn('[PS Payloads] capture skipped:', err);

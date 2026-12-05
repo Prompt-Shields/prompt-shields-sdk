@@ -47,7 +47,8 @@ export interface AssembledStream {
     index: number;
     text: string;
     refusal?: string;
-    reasoning?: string;
+    /** Named as in Chat Completions, so output guardrails scan it. */
+    reasoning_content?: string;
     tool_calls?: Array<{
       index: number;
       id?: string;
@@ -256,7 +257,7 @@ export class StreamTextAssembler {
           text: ch.text,
         };
         if (ch.refusal) out.refusal = ch.refusal;
-        if (ch.reasoning) out.reasoning = ch.reasoning;
+        if (ch.reasoning) out.reasoning_content = ch.reasoning;
         if (ch.tools.size)
           out.tool_calls = [...ch.tools.values()]
             .sort((a, b) => a.index - b.index)
