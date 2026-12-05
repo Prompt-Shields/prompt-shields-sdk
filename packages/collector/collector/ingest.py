@@ -63,6 +63,9 @@ class IngestEvent(BaseModel):
     tokens_cache_write_1h: int | None = None
     tokens_reasoning: int | None = None
     cost_source: str | None = None
+    # The list price of a call the gateway priced at a negotiated price
+    # (cost_source "negotiated", #348); FOCUS ListCost.
+    list_cost: float | None = None
     service_tier: str | None = None
     framework: str | None = None
     modality: str | None = None
@@ -415,7 +418,7 @@ class IngestEvent(BaseModel):
     def _usage_units(cls, value: Any) -> float | None:
         return _lenient_amount(value, MAX_USAGE_UNITS)
 
-    @field_validator("cost", mode="before")
+    @field_validator("cost", "list_cost", mode="before")
     @classmethod
     def _cost(cls, value: Any) -> float | None:
         return _lenient_amount(value, MAX_COST)
@@ -590,6 +593,7 @@ LENIENT_FIELDS = (
     "tokens_in",
     "tokens_out",
     "cost",
+    "list_cost",
     "latency_ms",
     "requested_model",
     "served_model",
@@ -930,6 +934,12 @@ async def _store_events(db, tenant_id, events: list[IngestEvent]) -> int:
             tokens_cache_write_1h=event.tokens_cache_write_1h,
             tokens_reasoning=event.tokens_reasoning,
             cost_source=event.cost_source,
+            # A list price only goes with a negotiated cost.
+            list_cost=(
+                event.list_cost
+                if event.cost_source == prices.COST_SOURCE_NEGOTIATED
+                else None
+            ),
             service_tier=event.service_tier,
             framework=event.framework,
             modality=event.modality,

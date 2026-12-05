@@ -69,8 +69,12 @@ applies the other sections without `prices`.
   that has not pulled the latest policy yet end up at the negotiated price
   too. Provider-reported, cache and already negotiated costs are kept.
 - **Rollups, showback, FOCUS and spend alerts** read the stored cost, so they
-  follow. FOCUS `ListCost` and `ContractedCost` equal `BilledCost` (the list
-  price of a negotiated event is not stored).
+  follow. The list price a negotiated cost replaced is stored next to it
+  (`list_cost`; the gateway sends it, and the collector keeps it when it
+  re-prices), so the [FOCUS export](/api-reference/sync/focus-export)
+  reports it as `ListCost` while `BilledCost`, `EffectiveCost` and
+  `ContractedCost` are the negotiated cost. Events stored before this, and
+  calls of a model with no list price, report `ListCost` = `BilledCost`.
 
 ### History
 
@@ -107,6 +111,21 @@ or `POST /partner/v1/cost-reconciliations/run` with `{"month": "2026-10"}`
 (scope `usage:reconcile`; the `billing` role has it). Results are listed by
 `GET /partner/v1/cost-reconciliations` (`usage:read`).
 
+Without a partner credential, use the tenant admin API with an admin token
+holding `admin:costs` (the `billing` role grants it; `admin:read` can list):
+
+| Route | What |
+|---|---|
+| `GET /api/v1/admin/cost-reconciliations` | List rows (`month`, `provider`, `flagged`, `acknowledged`, `limit`) |
+| `POST /api/v1/admin/cost-reconciliations/run` | Run a month (`{"month": "2026-10"}`); audited as `cost_reconciliation.run` |
+| `POST /api/v1/admin/cost-reconciliations/{id}/acknowledge` | Acknowledge a flagged row; audited as `cost_reconciliation.acknowledge` |
+
+On Kubernetes, the Helm chart's `costReconciliation` CronJob runs the
+all-tenants job for last month on the 3rd of each month (`47 5 3 * *`). It is
+off by default because it needs the provider usage pull (the
+`providerUsage` CronJob or the worker's interval); turn it on with
+`cronJobs.jobs.costReconciliation.enabled: true`.
+
 **This is a usage reconciliation, not an invoice reconciliation.** It
 compares metered usage with metered usage: the tokens the SDK and gateway
 reported against the tokens the provider's usage API reports, both priced at
@@ -132,12 +151,32 @@ a warning. Settings, in `tenants.settings["cost_reconciliation"]`:
 `threshold_pct` (default 5), `min_usd` (1; smaller rows are never flagged),
 `min_tokens` (100000, for token-basis rows), `enabled` (true). A provider
 with no pulled usage that month is `no_provider_data` and gets no rows.
-Re-running a month replaces its rows. It reads raw events, so run it before
-the month leaves raw retention.
+Re-running a month replaces its rows: a provider and model that is still
+there keeps its row (same `id`), the others are deleted. It reads raw events,
+so run it before the month leaves raw retention.
+
+### Gap alerts and acknowledgement
+
+When a row becomes flagged (it is new, or was not flagged on the previous
+run), the run sets `flagged_at` and sends a signed `cost.reconciliation_gap`
+[webhook](/api-reference/sync/webhooks) event to every subscription that
+names it; the partner needs `usage:read`. `data.reconciliation` is the row.
+The event id is derived from the row id and `flagged_at`, so a row that
+stays flagged across re-runs is sent once, and retries de-duplicate.
+
+Acknowledge a gap once someone has looked at it, with
+`POST /partner/v1/cost-reconciliations/{id}/acknowledge` (`usage:reconcile`)
+or the admin route above. The row records `acknowledged_at` and
+`acknowledged_by` (the credential: `partner:<id>` or `admin_token:<id>`).
+Acknowledging twice changes nothing; a row that is not flagged is refused
+(409). The acknowledgement stays while re-runs keep the row flagged. A re-run
+that unflags the row clears it, so a later gap on the same model is a new
+alert (a new event, to acknowledge again). List the open gaps with
+`?flagged=true&acknowledged=false`.
 
 ## Not done yet
 
 - Reconciliation against provider **cost** (invoice) reports, which would
-  catch price differences, and a `cost.reconciliation_gap` webhook event.
-- Storing the list price next to the negotiated cost (FOCUS `ListCost`).
+  catch price differences.
 - Budget pre-checks in the gateway still estimate at list price.
+- Team- and project-level prices.

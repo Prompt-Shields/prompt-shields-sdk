@@ -53,12 +53,33 @@ Running it (run the provider usage pull for the month first)::
     python -m collector.cost_reconciliation --all-tenants            # last month
     python -m collector.cost_reconciliation --tenant <uuid> --month 2026-10
 
-Re-running a month replaces its rows. It reads raw events, so run it before
-the month falls out of the tenant's raw retention.
+Re-running a month replaces its rows: rows of a (provider, model) that is
+still there are updated in place (same id), the others are deleted. It reads
+raw events, so run it before the month falls out of the tenant's raw
+retention. The Helm chart runs it monthly (``costReconciliation`` CronJob,
+off by default because it needs the provider usage pull).
+
+Alerts and acknowledgement
+    A row that becomes flagged (new, or not flagged on the previous run)
+    gets ``flagged_at`` and is sent as a signed ``cost.reconciliation_gap``
+    webhook event (collector.webhooks; the partner needs ``usage:read``),
+    queued in the run's transaction. The event id is derived from the row
+    id and ``flagged_at`` (`gap_event_id`), so a row that stays flagged
+    across re-runs is sent once. A person acknowledges a flagged row through
+    the Partner API (``usage:reconcile``) or the admin API
+    (``admin:costs``); the acknowledgement is kept while the row stays
+    flagged, and cleared when a re-run unflags it (a later gap is new).
 
 Partner API
-    GET  /partner/v1/cost-reconciliations       usage:read
-    POST /partner/v1/cost-reconciliations/run   usage:reconcile
+    GET  /partner/v1/cost-reconciliations                    usage:read
+    POST /partner/v1/cost-reconciliations/run                usage:reconcile
+    POST /partner/v1/cost-reconciliations/{id}/acknowledge   usage:reconcile
+
+Tenant admin API (admin token; GET also admin:read)
+    GET  /api/v1/admin/cost-reconciliations                  admin:costs
+    POST /api/v1/admin/cost-reconciliations/run              admin:costs
+    POST /api/v1/admin/cost-reconciliations/{id}/acknowledge admin:costs
+    Runs and acknowledgements are written to the audit trail.
 """
 
 from __future__ import annotations
@@ -75,15 +96,16 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from db.models import AIAsset, AIUsageEvent, CostReconciliation, Tenant
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from collector import prices, rls
+from collector import prices, rls, webhooks
+from collector.admin_auth import AdminPrincipal, add_audit, require_admin
 from collector.partner_auth import PartnerPrincipal, require_scope
 from collector.partner_registry import _audit, _enforce_rate_limit
 from collector.provider_usage import SOURCE as PROVIDER_SOURCE
@@ -95,6 +117,12 @@ logger = logging.getLogger(__name__)
 SETTINGS_KEY = "cost_reconciliation"
 READ_SCOPE = "usage:read"
 RUN_SCOPE = "usage:reconcile"
+ADMIN_SCOPE = "admin:costs"
+RUN_ACTION = "cost_reconciliation.run"
+ACK_ACTION = "cost_reconciliation.acknowledge"
+# Namespace of gap_event_id (any fixed UUID; this one is uuid5(NAMESPACE_URL,
+# "prompt-shields:cost.reconciliation_gap")).
+_GAP_EVENT_NAMESPACE = UUID("5f0f3c1e-7d43-5c55-9c2e-3b0a4d1f6a21")
 LIST_BYPASS_REASON = "cost-reconciliation-job"
 LIST_PRICES = Path(__file__).with_name("list_prices.json")
 MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
@@ -241,7 +269,16 @@ class TenantRun:
     providers: dict[str, str] = field(default_factory=dict)
     rows: int = 0
     flagged: int = 0
+    # Rows that became flagged on this run (each sent as a webhook event).
+    newly_flagged: int = 0
+    webhooks_queued: int = 0
     skipped: str | None = None
+
+
+def gap_event_id(row_id: UUID, flagged_at: datetime) -> UUID:
+    """The ``cost.reconciliation_gap`` event id of one flagging of a row:
+    the same on every retry and re-run while the row stays flagged."""
+    return uuid5(_GAP_EVENT_NAMESPACE, f"{row_id}:{flagged_at.astimezone(UTC).isoformat()}")
 
 
 def _value(side: _Side, day_rates: Mapping[date, tuple[Decimal, Decimal]] | None) -> Decimal:
@@ -297,7 +334,19 @@ async def reconcile_month(
     for provider in SUPPORTED_PROVIDERS:
         run.providers[provider] = "ok" if provider in pulled else "no_provider_data"
 
+    existing = {
+        (r.provider, r.model): r
+        for r in (
+            await db.execute(
+                select(CostReconciliation).where(
+                    CostReconciliation.tenant_id == tenant_id,
+                    CostReconciliation.month == month,
+                )
+            )
+        ).scalars()
+    }
     month_rows: list[CostReconciliation] = []
+    newly: list[CostReconciliation] = []
     for (provider, model), g in sorted(groups.items()):
         if provider not in pulled:
             continue
@@ -317,36 +366,45 @@ async def reconcile_month(
         minimum = Decimal(str(cfg.min_tokens if basis == "tokens" else cfg.min_usd))
         material = max(est, prov) >= minimum
         flagged = material and (variance is None or abs(variance) > cfg.threshold_pct)
-        month_rows.append(
-            CostReconciliation(
-                tenant_id=tenant_id,
-                month=month,
-                provider=provider,
-                model=model,
-                estimated_tokens_in=g.estimated.tokens_in,
-                estimated_tokens_out=g.estimated.tokens_out,
-                estimated_cost=None if g.estimated.cost is None else round(g.estimated.cost, 6),
-                provider_tokens_in=g.provider_side.tokens_in,
-                provider_tokens_out=g.provider_side.tokens_out,
-                basis=basis,
-                estimated_value=round(est, 6),
-                provider_value=round(prov, 6),
-                variance_pct=None if variance is None else round(variance, 4),
-                threshold_pct=cfg.threshold_pct,
-                flagged=flagged,
-                created_at=now,
-                updated_at=now,
+        row = existing.pop((provider, model), None)
+        if row is None:
+            row = CostReconciliation(
+                tenant_id=tenant_id, month=month, provider=provider, model=model, created_at=now
             )
+            db.add(row)
+        was_flagged = bool(row.flagged)
+        row.estimated_tokens_in = g.estimated.tokens_in
+        row.estimated_tokens_out = g.estimated.tokens_out
+        row.estimated_cost = None if g.estimated.cost is None else round(g.estimated.cost, 6)
+        row.provider_tokens_in = g.provider_side.tokens_in
+        row.provider_tokens_out = g.provider_side.tokens_out
+        row.basis = basis
+        row.estimated_value = round(est, 6)
+        row.provider_value = round(prov, 6)
+        row.variance_pct = None if variance is None else round(variance, 4)
+        row.threshold_pct = cfg.threshold_pct
+        row.flagged = flagged
+        row.updated_at = now
+        if flagged and not was_flagged:
+            row.flagged_at = now
+            newly.append(row)
+        if not flagged:
+            # A later gap on this row is a new one: notify and ask again.
+            row.flagged_at = None
+            row.acknowledged_at = None
+            row.acknowledged_by = None
+        month_rows.append(row)
+    for gone in existing.values():
+        await db.delete(gone)
+    await db.flush()
+    for row in newly:
+        run.webhooks_queued += await webhooks.enqueue_cost_reconciliation_gap_event(
+            db, tenant_id, gap_event_id(row.id, row.flagged_at), serialize(row), now
         )
-    await db.execute(
-        delete(CostReconciliation).where(
-            CostReconciliation.tenant_id == tenant_id, CostReconciliation.month == month
-        )
-    )
-    db.add_all(month_rows)
     run.rows = len(month_rows)
     gaps = [(r.provider, r.model, r.variance_pct, r.basis) for r in month_rows if r.flagged]
     run.flagged = len(gaps)
+    run.newly_flagged = len(newly)
     await db.commit()
     for provider, model, variance, basis in gaps:
         logger.warning(
@@ -414,7 +472,91 @@ def serialize(row: CostReconciliation) -> dict:
         "variance_pct": row.variance_pct,
         "threshold_pct": row.threshold_pct,
         "flagged": row.flagged,
+        "flagged_at": _iso(row.flagged_at),
+        "acknowledged_at": _iso(row.acknowledged_at),
+        "acknowledged_by": row.acknowledged_by,
         "updated_at": row.updated_at.isoformat(),
+    }
+
+
+def _iso(value: datetime | None) -> str | None:
+    return None if value is None else value.isoformat()
+
+
+class NotFlagged(Exception):
+    """Only a flagged row can be acknowledged."""
+
+
+async def _load(db: AsyncSession, tenant_id: UUID, row_id: UUID) -> CostReconciliation | None:
+    return (
+        await db.execute(
+            select(CostReconciliation).where(
+                CostReconciliation.id == row_id, CostReconciliation.tenant_id == tenant_id
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def acknowledge(
+    db: AsyncSession, row: CostReconciliation, by: str, now: datetime | None = None
+) -> bool:
+    """Acknowledge a flagged row (flushes, does not commit). Acknowledging
+    it again changes nothing. True if it changed."""
+    if not row.flagged:
+        raise NotFlagged()
+    if row.acknowledged_at is not None:
+        return False
+    row.acknowledged_at = now or datetime.now(UTC)
+    row.acknowledged_by = by
+    await db.flush()
+    return True
+
+
+def _filtered(
+    tenant_id: UUID,
+    month: str | None,
+    provider: str | None,
+    flagged: bool | None,
+    acknowledged: bool | None,
+):
+    stmt = select(CostReconciliation).where(CostReconciliation.tenant_id == tenant_id)
+    if month:
+        stmt = stmt.where(CostReconciliation.month == parse_month(month))
+    if provider:
+        stmt = stmt.where(CostReconciliation.provider == provider)
+    if flagged is not None:
+        stmt = stmt.where(CostReconciliation.flagged.is_(flagged))
+    if acknowledged is not None:
+        ack = CostReconciliation.acknowledged_at
+        stmt = stmt.where(ack.is_not(None) if acknowledged else ack.is_(None))
+    return stmt.order_by(
+        CostReconciliation.month.desc(),
+        CostReconciliation.provider,
+        CostReconciliation.model,
+    )
+
+
+async def _month_rows(db: AsyncSession, tenant_id: UUID, month: date) -> list:
+    return (
+        await db.execute(
+            select(CostReconciliation)
+            .where(
+                CostReconciliation.tenant_id == tenant_id,
+                CostReconciliation.month == month,
+            )
+            .order_by(CostReconciliation.provider, CostReconciliation.model)
+        )
+    ).scalars().all()
+
+
+def _run_body(run: TenantRun, rows) -> dict:
+    return {
+        "month": run.month,
+        "providers": run.providers,
+        "skipped": run.skipped,
+        "flagged": run.flagged,
+        "newly_flagged": run.newly_flagged,
+        "data": [serialize(r) for r in rows],
     }
 
 
@@ -449,26 +591,13 @@ async def list_cost_reconciliations(
     month: str | None = Query(default=None, pattern=MONTH_PATTERN, description="YYYY-MM"),
     provider: str | None = Query(default=None, max_length=64),
     flagged: bool | None = None,
+    acknowledged: bool | None = None,
     limit: int = Query(default=500, ge=1, le=1000),
     principal: PartnerPrincipal = _READ,
 ):
     await _enforce_rate_limit(request, response, principal)
-    stmt = select(CostReconciliation).where(CostReconciliation.tenant_id == principal.tenant_id)
-    if month:
-        stmt = stmt.where(CostReconciliation.month == parse_month(month))
-    if provider:
-        stmt = stmt.where(CostReconciliation.provider == provider)
-    if flagged is not None:
-        stmt = stmt.where(CostReconciliation.flagged.is_(flagged))
-    rows = (
-        await request.state.db.execute(
-            stmt.order_by(
-                CostReconciliation.month.desc(),
-                CostReconciliation.provider,
-                CostReconciliation.model,
-            ).limit(limit)
-        )
-    ).scalars().all()
+    stmt = _filtered(principal.tenant_id, month, provider, flagged, acknowledged)
+    rows = (await request.state.db.execute(stmt.limit(limit))).scalars().all()
     body = {"data": [serialize(r) for r in rows], "meta": {"total": len(rows)}}
     await _audit(request, principal, "/partner/v1/cost-reconciliations", "GET", 200, len(rows))
     return body
@@ -495,25 +624,140 @@ async def run_cost_reconciliation(
     except ValueError as exc:
         await _audit(request, principal, endpoint, "POST", 422)
         raise _problem(422, "Unprocessable Entity", str(exc)) from None
-    rows = (
-        await db.execute(
-            select(CostReconciliation)
-            .where(
-                CostReconciliation.tenant_id == principal.tenant_id,
-                CostReconciliation.month == month,
-            )
-            .order_by(CostReconciliation.provider, CostReconciliation.model)
-        )
-    ).scalars().all()
-    out = {
-        "month": run.month,
-        "providers": run.providers,
-        "skipped": run.skipped,
-        "flagged": run.flagged,
-        "data": [serialize(r) for r in rows],
-    }
+    rows = await _month_rows(db, principal.tenant_id, month)
+    out = _run_body(run, rows)
     await _audit(request, principal, endpoint, "POST", 200, len(rows))
     return out
+
+
+@partner_router.post(
+    "/cost-reconciliations/{reconciliation_id}/acknowledge",
+    summary="Acknowledge a flagged cost reconciliation row",
+)
+async def acknowledge_cost_reconciliation(
+    reconciliation_id: UUID,
+    request: Request,
+    response: Response,
+    principal: PartnerPrincipal = _RUN,
+):
+    """Mark a flagged row acknowledged. Acknowledging it again changes
+    nothing and returns it as it is; a row that is not flagged is 409."""
+    await _enforce_rate_limit(request, response, principal)
+    db = request.state.db
+    endpoint = f"/partner/v1/cost-reconciliations/{reconciliation_id}/acknowledge"
+    row = await _load(db, principal.tenant_id, reconciliation_id)
+    if row is None:
+        await _audit(request, principal, endpoint, "POST", 404)
+        raise _problem(404, "Not Found", "Cost reconciliation not found")
+    try:
+        await acknowledge(db, row, f"partner:{principal.partner_id}")
+    except NotFlagged:
+        await _audit(request, principal, endpoint, "POST", 409)
+        raise _problem(409, "Conflict", "Only a flagged row can be acknowledged") from None
+    body = {"data": serialize(row)}
+    await db.commit()
+    await _audit(request, principal, endpoint, "POST", 200, 1)
+    return body
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Tenant admin API
+# ──────────────────────────────────────────────────────────────────────
+
+admin_router = APIRouter(prefix="/api/v1/admin", tags=["Admin"], route_class=BoundedJsonRoute)
+_ADMIN = Depends(require_admin(ADMIN_SCOPE))
+
+
+def _admin_actor_id(principal: AdminPrincipal) -> str:
+    if principal.token_id is not None:
+        return f"{principal.kind}:{principal.token_id}"
+    return principal.kind
+
+
+@admin_router.get(
+    "/cost-reconciliations", summary="List the tenant's monthly cost reconciliations"
+)
+async def admin_list_cost_reconciliations(
+    request: Request,
+    month: str | None = Query(default=None, pattern=MONTH_PATTERN, description="YYYY-MM"),
+    provider: str | None = Query(default=None, max_length=64),
+    flagged: bool | None = None,
+    acknowledged: bool | None = None,
+    limit: int = Query(default=500, ge=1, le=1000),
+    principal: AdminPrincipal = _ADMIN,
+) -> dict:
+    stmt = _filtered(principal.tenant_id, month, provider, flagged, acknowledged)
+    rows = (await request.state.db.execute(stmt.limit(limit))).scalars().all()
+    return {"data": [serialize(r) for r in rows], "meta": {"total": len(rows)}}
+
+
+@admin_router.post(
+    "/cost-reconciliations/run", summary="Run the tenant's cost reconciliation for a month"
+)
+async def admin_run_cost_reconciliation(
+    body: RunBody, request: Request, principal: AdminPrincipal = _ADMIN
+) -> dict:
+    """As the Partner API run: recompute the month (rows of a model still
+    there keep their id and acknowledgement) and return its rows. Newly
+    flagged rows are sent as `cost.reconciliation_gap` webhook events."""
+    db = request.state.db
+    month = parse_month(body.month)
+    try:
+        run = await reconcile_month(db, principal.tenant_id, month)
+    except ValueError as exc:
+        raise _problem(422, "Unprocessable Entity", str(exc)) from None
+    await add_audit(
+        request,
+        db,
+        tenant_id=principal.tenant_id,
+        status_code=200,
+        action=RUN_ACTION,
+        principal=principal,
+        target_type="cost_reconciliation_month",
+        target_id=run.month,
+        rows=run.rows,
+        flagged=run.flagged,
+        newly_flagged=run.newly_flagged,
+        skipped=run.skipped,
+    )
+    await db.commit()
+    return _run_body(run, await _month_rows(db, principal.tenant_id, month))
+
+
+@admin_router.post(
+    "/cost-reconciliations/{reconciliation_id}/acknowledge",
+    summary="Acknowledge a flagged cost reconciliation row",
+)
+async def admin_acknowledge_cost_reconciliation(
+    reconciliation_id: UUID, request: Request, principal: AdminPrincipal = _ADMIN
+) -> dict:
+    """Mark a flagged row acknowledged (audited). Acknowledging it again
+    changes nothing; a row that is not flagged is 409."""
+    db = request.state.db
+    row = await _load(db, principal.tenant_id, reconciliation_id)
+    if row is None:
+        raise _problem(404, "Not Found", "Cost reconciliation not found")
+    try:
+        changed = await acknowledge(db, row, _admin_actor_id(principal))
+    except NotFlagged:
+        raise _problem(409, "Conflict", "Only a flagged row can be acknowledged") from None
+    if changed:
+        await add_audit(
+            request,
+            db,
+            tenant_id=principal.tenant_id,
+            status_code=200,
+            action=ACK_ACTION,
+            principal=principal,
+            target_type="cost_reconciliation",
+            target_id=row.id,
+            month=row.month.strftime("%Y-%m"),
+            provider=row.provider,
+            model=row.model,
+        )
+    body = {"data": serialize(row)}
+    await db.commit()
+    return body
 
 
 # ──────────────────────────────────────────────────────────────────────
