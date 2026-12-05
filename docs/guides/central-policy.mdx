@@ -13,13 +13,17 @@ immutable version, and every create, version, activation and delete is on the
 tenant's audit trail.
 
 <Note>
-This is the first part of #340. The collector stores team and project
-policies and compiles them, and gateways validate them, but gateways apply
-only the tenant-wide policy today: they do not yet know which team a caller
-is in. Per-group rules work now through the `access` section's
-identity-provider groups. The `guardrails` section is the exception: its
-team and project rules are added to the tenant's for calls that name the
-team or project.
+The collector stores team and project policies and compiles them, and
+gateways validate all of them. Gateways apply a team's or project's
+`rate_limits`, `guardrails` and `budgets` to calls that name the team or
+project in `X-PS-Team` / `X-PS-Project` (by id or exact name), always on top
+of the tenant's. A virtual-key call (see
+[Gateway Virtual Keys](/guides/gateway-virtual-keys)) gets these headers from
+the key's binding, so its team cannot be chosen by the caller. A team's or
+project's `route` and `access` sections are not applied per call: each
+replaces the tenant's whole, so a caller-declared header could pick a laxer
+one. Per-group access rules work through the tenant `access` section's
+identity-provider groups.
 </Note>
 
 ## The policy document
@@ -62,7 +66,7 @@ section has its own format version:
 | `access` | 1 | `default` and `groups`, the [`PS_OIDC_POLICY`](/guides/gateway-oidc) format: providers, models, MCP servers and tools, and rate limits per identity-provider group | Gateway OIDC authentication (needs `PS_OIDC_ENABLED=true`) |
 | `pseudonymisation` | 1 | `enabled` (required), `categories` (optional, default all) and `on_unsupported` (`refuse`, the default, or `passthrough`) | Gateway [pseudonymisation](/guides/pseudonymisation#at-the-gateway) (replaces `PS_PSEUDONYMISE*`) |
 | `rate_limits` | 1 | `on_store_error` and `rules`, the [`PS_RATE_LIMITS`](/guides/gateway-rate-limits) format: requests, tokens, daily tokens and concurrency per tenant, virtual key, team, project or user | The gateway's rate limiter. A team's or project's `rate_limits` apply on top of the tenant's, never instead of them |
-| `budgets` | 1 | `budgets`: [`budget.v1`](https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/schemas/budget/README.md) budgets (USD or token limits per tenant, team, project, user, service, model or attribution, per day, week or month, mode `warn`, `downgrade` or `block`), and optional `on_store_error` | Gateway spend budgets: replaces the budgets of `PS_BUDGETS` / `PS_BUDGETS_FILE`; the counter namespace and store stay the gateway's (`PS_BUDGET_NAMESPACE`, `PS_BUDGET_REDIS_URL`). An empty `budgets` list turns budgets off |
+| `budgets` | 1 | `budgets`: [`budget.v1`](https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/schemas/budget/README.md) budgets (USD or token limits per tenant, team, project, user, service, model or attribution, per day, week or month, mode `warn`, `downgrade` or `block`), and optional `on_store_error` | Gateway spend budgets: the tenant's replaces the budgets of `PS_BUDGETS` / `PS_BUDGETS_FILE`; the counter namespace and store stay the gateway's (`PS_BUDGET_NAMESPACE`, `PS_BUDGET_REDIS_URL`). An empty `budgets` list turns budgets off. A team's or project's `budgets` apply on top of the tenant's, with counters of their own (see below) |
 | `guardrails` | 1 | `rules`: PII, secret and prompt-injection checks on input and output with `deny`, `redact` or `log`; see [Policy Guardrails](/guides/guardrails). Added up across tenant, team and project rather than replaced | The gateway on every model call, whatever guardrails the caller sends |
 | `prices` | 1 | `currency`, `usd_per_unit` and `overrides`: [negotiated prices](/guides/negotiated-prices) per provider and model, effective-dated. Tenant-scope policies only | The gateway's telemetry cost and cost metric, and the collector at ingest |
 
@@ -208,8 +212,10 @@ What the gateway does with it:
   and the same ETag is not downloaded again.
 - **No policy at all** (nothing created, or nothing active): the bundle is
   empty and the gateway behaves exactly as it does today.
-- Telemetry events carry `policy_version`: the central policy's version, else
-  the route policy file's `policy_version`. The semantic cache keys entries
+- Telemetry events carry `policy_version`: the effective version of the
+  project, else the team, the call names in `X-PS-Project` / `X-PS-Team` when
+  the bundle has an entry for it (`default@3+team-eu@2`), else the tenant's
+  central policy version, else the route policy file's `policy_version`. The semantic cache keys entries
   by it too.
 
 With the default 30 s interval, an edit reaches every replica within about 30
@@ -218,13 +224,42 @@ seconds.
 The collector URL goes through the gateway's egress check, like telemetry: a
 loopback or private address must be listed in `TRUSTED_CUSTOM_HOSTS`.
 
+## Team and project budgets
+
+A team's or project's `budgets` section applies to calls that name it, on top
+of the tenant's budgets (or of the local `PS_BUDGETS` document when the
+tenant policy has no `budgets` section). A section equal to the one the team
+or project would inherit (a project's team's, else the tenant's) adds
+nothing; a project with a section of its own also gets its team's.
+
+Each team and project has its own counters, in the namespace
+`<namespace>/team:<id>` or `<namespace>/project:<id>`: a `global` budget in a
+team's policy caps that team's calls only, and a `user` budget there caps each
+user's calls made for that team. When any layer with a budget on the call has
+`on_store_error: closed`, a store outage fails the call closed. Budget ids are
+how metrics, telemetry (`budget_id`) and threshold webhooks name a budget, so
+keep them distinct across levels (webhook events also carry the layer's
+namespace).
+
+`X-PS-Team` and `X-PS-Project` are declared by the caller unless the call uses
+a virtual key: a team budget then counts the calls that name the team, and a
+caller that leaves the header out is not counted by it (the tenant's budgets
+still apply). Bind virtual keys to teams and projects to make team budgets
+enforcement rather than attribution.
+
 ## Not done yet
 
-- Gateways apply team and project policies: this needs the caller's team
-  (from SSO/SCIM group mapping or virtual keys).
-- Rate limits (#344), guardrails (#349), pseudonymisation (#350), budgets
-  (#29) and prices (#348) are sections now; gateways apply
-  the rate limits and guardrails of the team and project a call names.
+- A team's or project's `route` and `access` sections are validated but not
+  applied per call: each replaces the tenant's section whole, so a
+  caller-declared `X-PS-Team` could select a laxer one. Applying them only to
+  virtual-key calls, whose team is bound, is possible later.
+- `pseudonymisation` and `prices` stay tenant-only (422 in a team or project
+  policy). Pseudonymisation is reversible: the gateway must restore the same
+  placeholders it wrote, and a team section would replace the tenant's whole
+  (fewer categories, or `enabled: false`) for any caller that names the team,
+  and its settings do not add up the way guardrails do.
+- Rate-limit refusals (429) are not telemetry events; budget refusals and
+  guardrail verdicts are, with the effective `policy_version`.
 - Upgrade gateways before you enable `pseudonymisation`. An enabled section
   is listed in the effective policy's `required`, and a gateway that does not
   enforce a required section refuses the whole bundle (logged as an error)
@@ -232,7 +267,7 @@ loopback or private address must be listed in `TRUSTED_CUSTOM_HOSTS`.
   taking policy changes until it is upgraded. A `pseudonymisation` section (like
   `prices`) is accepted in the tenant policy only (422 in a team or project
   policy), since gateways apply team and project policies only for
-  `rate_limits` and `guardrails`.
+  `rate_limits`, `guardrails` and `budgets`.
 - A gateway that starts while the collector is down uses its local settings
   until the first successful pull; the last good policy is not persisted
   across restarts.

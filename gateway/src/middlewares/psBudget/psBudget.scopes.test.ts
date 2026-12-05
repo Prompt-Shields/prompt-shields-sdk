@@ -554,3 +554,139 @@ describe('central policy budgets section', () => {
     ).toThrow('unknown field "namespace"');
   });
 });
+
+describe('central budgets of the team and project a call names (#340)', () => {
+  const TEAM = '01900000-0000-7000-8000-00000000aaaa';
+  const PROJECT = '01900000-0000-7000-8000-00000000bbbb';
+  const block = (id: string, extra: Record<string, unknown> = {}) =>
+    budget({ id, scope: 'global', limit_usd: 1e-9, mode: 'block', ...extra });
+  const section = (budgets: any[], extra: Record<string, unknown> = {}) => ({
+    version: 1,
+    budgets,
+    ...extra,
+  });
+  const entry = (
+    name: string,
+    version: string,
+    sections: Record<string, unknown>,
+    extra: Record<string, unknown> = {}
+  ) => ({ name, version, sections, ...extra });
+
+  test('a team budget applies to calls naming the team, with its own counters', async () => {
+    const store = new MemoryBudgetStore();
+    setBudgetRuntime(null);
+    setBudgetStore({ store, reservationTtlMs: 60_000 });
+    const tenant = section([budget({ id: 'tenant', scope: 'global' })]);
+    setCentralPolicy(
+      parsePolicyBundle({
+        schema: 'ps-policy-bundle.v1',
+        tenant: { version: 'default@1', sections: { budgets: tenant } },
+        teams: {
+          [TEAM]: entry('payments', 'default@1+payments@2', {
+            budgets: section([block('team-cap')]),
+          }),
+        },
+        projects: {
+          // Inherits the team's section unchanged: not a layer of its own.
+          [PROJECT]: entry(
+            'checkout',
+            'default@1+payments@2',
+            { budgets: section([block('team-cap')]) },
+            { team_id: TEAM }
+          ),
+        },
+      })
+    );
+    const { app, seen } = makeApp();
+    // Not named: only the tenant's (warn) budget.
+    expect((await post(app)).status).toBe(200);
+    expect((await post(app)).status).toBe(200);
+    // Named by id: the first call fits, the next is over the team's cap.
+    expect((await post(app, { 'x-ps-team': TEAM })).status).toBe(200);
+    const refused = await post(app, { 'x-ps-team': TEAM });
+    expect(refused.status).toBe(429);
+    expect(((await refused.json()) as any).error.budget_id).toBe('team-cap');
+    // By exact name, or through one of its projects: the same counter.
+    expect((await post(app, { 'x-ps-team': 'payments' })).status).toBe(429);
+    expect((await post(app, { 'x-ps-project': PROJECT })).status).toBe(429);
+    // Still not named: the tenant's budget only, never the team's.
+    expect((await post(app)).status).toBe(200);
+    expect(seen.length).toBe(4);
+
+    // The team's `global` budget counts the team's calls in its own
+    // namespace; the tenant's counter has every served call.
+    const period = periodOf('month', NOW);
+    const [team] = await store.read(
+      [counterKey(`default/team:${TEAM}`, 'global', '_', 'month', period)],
+      NOW
+    );
+    expect(team.spent).toBeGreaterThan(0);
+    const [all] = await store.read(
+      [counterKey('default', 'global', '_', 'month', period)],
+      NOW
+    );
+    expect(all.spent).toBeGreaterThan(team.spent);
+  });
+
+  test('on top of the local document when the tenant has no budgets section', async () => {
+    install([budget({ id: 'local', scope: 'global' })]);
+    setCentralPolicy(
+      parsePolicyBundle({
+        schema: 'ps-policy-bundle.v1',
+        tenant: { version: 'default@1', sections: {} },
+        teams: {},
+        projects: {
+          [PROJECT]: entry(
+            'checkout',
+            'default@1+checkout@1',
+            { budgets: section([block('project-cap')]) },
+            { team_id: TEAM }
+          ),
+        },
+      })
+    );
+    const { app, seen } = makeApp();
+    expect((await post(app, { 'x-ps-project': 'checkout' })).status).toBe(200);
+    expect((await post(app, { 'x-ps-project': 'checkout' })).status).toBe(429);
+    expect((await post(app, { 'x-ps-project': 'other' })).status).toBe(200);
+    // The local budget still applied to every served call.
+    expect(seen.map((s) => s.budget?.budgetId)).toEqual(['local', 'local']);
+  });
+
+  test("a closed team section makes the call's store errors closed", async () => {
+    const store = new MemoryBudgetStore();
+    store.read = async () => {
+      throw new Error('down');
+    };
+    setBudgetRuntime(null);
+    setBudgetStore({ store, reservationTtlMs: 60_000 });
+    setCentralPolicy(
+      parsePolicyBundle({
+        schema: 'ps-policy-bundle.v1',
+        tenant: {
+          version: 'default@1',
+          sections: {
+            budgets: section([budget({ id: 't', scope: 'global' })]),
+          },
+        },
+        teams: {
+          [TEAM]: entry('payments', 'default@1+payments@1', {
+            budgets: section(
+              [budget({ id: 'p', scope: 'global', mode: 'block' })],
+              {
+                on_store_error: 'closed',
+              }
+            ),
+          }),
+        },
+        projects: {},
+      })
+    );
+    const { app } = makeApp();
+    // The tenant's section is open: its warn budget lets the call through.
+    expect((await post(app)).status).toBe(200);
+    const res = await post(app, { 'x-ps-team': TEAM });
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as any).error.budget_id).toBe('p');
+  });
+});

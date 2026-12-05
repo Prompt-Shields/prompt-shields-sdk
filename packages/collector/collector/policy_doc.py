@@ -89,7 +89,11 @@ Sections today:
     month, mode warn / downgrade / block. The gateway replaces the budgets of
     PS_BUDGETS / PS_BUDGETS_FILE with them; the counter namespace stays the
     gateway's (PS_BUDGET_NAMESPACE), so it is not part of the section. The
-    collector checks every budget as the SDK and the gateway do.
+    collector checks every budget as the SDK and the gateway do. Like
+    ``rate_limits``, the ``budgets`` of a team or project are applied on top
+    of the tenant's (to calls that name it in X-PS-Team / X-PS-Project),
+    with counters of their own (namespace ``<namespace>/team:<id>`` or
+    ``<namespace>/project:<id>``), never instead of them.
 ``guardrails`` v1
     ``{"version": 1, "rules": [...], "stream_window_chars": 256}``: checks
     the gateway runs itself on every model call's input and output,
