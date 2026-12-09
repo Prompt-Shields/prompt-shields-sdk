@@ -6,7 +6,11 @@ import Providers from '../providers';
 import { Options } from '../types/requestBody';
 import { RealtimeLlmEventParser } from '../services/realtimeLlmEventParser';
 import { WSContext, WSEvents } from 'hono/ws';
-import { getURLForOutgoingConnection, toWebSocketURL } from './websocketUtils';
+import {
+  getURLForOutgoingConnection,
+  realtimeEgressLookup,
+  toWebSocketURL,
+} from './websocketUtils';
 import { stripPSInternalHeaders } from '../utils/psInternalHeaders';
 
 export async function realTimeHandlerNode(
@@ -49,11 +53,17 @@ export async function realTimeHandlerNode(
       requestParams: {},
     };
 
+    // PS fork (security, #377): resolve the upstream host, refuse loopback,
+    // link-local and metadata addresses, and connect only to the checked
+    // addresses (throws for a refused IP literal).
+    const lookup = realtimeEgressLookup(url, c);
+
     const outgoingWebSocket = new WebSocket(url, {
       // PS fork (privacy): X-PS-* business metadata never reaches the provider.
       headers: stripPSInternalHeaders(headers),
       // PS fork (security): ws's default, stated: never follow a redirect.
       followRedirects: false,
+      ...(lookup ? { lookup: lookup as any } : {}),
     });
     const eventParser = new RealtimeLlmEventParser();
 

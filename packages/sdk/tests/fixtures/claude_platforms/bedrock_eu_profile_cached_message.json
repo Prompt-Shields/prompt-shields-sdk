@@ -1,0 +1,65 @@
+{
+  "_meta": {
+    "recorded": false,
+    "note": "Reconstructed from the platforms' documented wire format, not yet captured from a live call: re-record with scripts/record_claude_platforms.py (needs cloud credentials).",
+    "client": "AnthropicBedrock"
+  },
+  "client": {
+    "platform": "bedrock",
+    "aws_region": "eu-central-1"
+  },
+  "call": {
+    "model": "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "stream": false
+  },
+  "request": {
+    "method": "POST",
+    "host": "bedrock-runtime.eu-central-1.amazonaws.com",
+    "path": "/model/eu.anthropic.claude-haiku-4-5-20251001-v1:0/invoke"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "x-amzn-requestid": "6f1c2b9e-3d4a-4e5f-8a7b-0c1d2e3f4a5b",
+      "x-amzn-bedrock-invocation-latency": "812",
+      "x-amzn-bedrock-input-token-count": "300",
+      "x-amzn-bedrock-output-token-count": "250",
+      "x-amzn-bedrock-cache-read-input-token-count": "2000",
+      "x-amzn-bedrock-cache-write-input-token-count": "0"
+    },
+    "body": {
+      "id": "msg_bdrk_01Xc4Vb6Nm8Lk0Jh2Gf4Ds6A",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-4-5-20251001",
+      "content": [
+        {
+          "type": "text",
+          "text": "Classified: billing."
+        }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+        "input_tokens": 300,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 2000,
+        "output_tokens": 250
+      }
+    }
+  },
+  "expect": {
+    "vendor": "aws-bedrock",
+    "model_family": "anthropic",
+    "served_model": "claude-haiku-4-5-20251001",
+    "tokens_in": 2300,
+    "tokens_out": 250,
+    "tokens_cached": 2000,
+    "region": "eu-central-1",
+    "served_jurisdiction": "EEA",
+    "endpoint_scope": "regional",
+    "cost": 0.001925,
+    "cost_derivation": "(300 x $1 + 2000 x $0.10 cache read + 250 x $5) / 1M x 1.1 regional premium (eu. geographic profile)"
+  }
+}
