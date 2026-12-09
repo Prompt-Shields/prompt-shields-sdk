@@ -746,7 +746,20 @@ export interface CostReconciliation {
   /** (estimated - provider) / provider x 100; null when the provider side is 0. */
   variancePct: number | null;
   thresholdPct: number;
-  /** The gap is over the threshold: the alert. */
+  /**
+   * What the provider's cost report bills for the model that month (token
+   * line items, USD); null without a cost report for the provider, or one
+   * not in USD.
+   */
+  invoicedCostUsd: number | null;
+  /**
+   * (estimatedCostUsd - invoicedCostUsd) / invoicedCostUsd x 100; null when
+   * nothing was invoiced or there is no invoice side.
+   */
+  invoiceVariancePct: number | null;
+  /** The invoice gap is over the threshold. */
+  invoiceFlagged: boolean;
+  /** The usage gap or the invoice gap is over the threshold: the alert. */
   flagged: boolean;
   /**
    * When the row last became flagged (the `cost.reconciliation_gap` webhook
@@ -787,10 +800,25 @@ export interface RunCostReconciliationParams {
   month: string;
 }
 
+/** A provider's cost report for the reconciled month. */
+export interface CostReconciliationInvoices {
+  /**
+   * `ok`; `no_cost_data` when no cost report was pulled for the month;
+   * `non_usd` when it is in another currency (not compared).
+   */
+  status: OpenString<'ok' | 'no_cost_data' | 'non_usd'>;
+  /** Everything the cost report bills for the month (USD); null unless `ok`. */
+  invoicedUsd: number | null;
+  /** The part no model carries (tool calls, storage, training); null unless `ok`. */
+  unattributedUsd: number | null;
+}
+
 export interface CostReconciliationRun {
   month: string;
   /** Provider -> `ok` or `no_provider_data`. */
   providers: Record<string, OpenString<'ok' | 'no_provider_data'>>;
+  /** Provider -> its cost report for the month. */
+  invoices: Record<string, CostReconciliationInvoices>;
   /** `disabled` when the tenant turned reconciliation off. */
   skipped: string | null;
   flagged: number;

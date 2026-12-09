@@ -26,6 +26,30 @@ def _reset_auth_cache():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_live_cost_reports():
+    """The provider usage pull also pulls the providers' cost reports
+    (collector.provider_costs). Tests that stub the usage fetchers without
+    a mock transport would otherwise call the real cost endpoints: without
+    a transport, a cost fetch returns nothing. Not through ``monkeypatch``
+    (see `_legacy_admin_ingest_keys`)."""
+    from collector import provider_costs
+
+    real = dict(provider_costs.COST_FETCHERS)
+
+    def offline(fetch):
+        async def guarded(key, start, end, *, transport=None, **kw):
+            if transport is None:
+                return []
+            return await fetch(key, start, end, transport=transport, **kw)
+
+        return guarded
+
+    provider_costs.COST_FETCHERS.update({p: offline(f) for p, f in real.items()})
+    yield
+    provider_costs.COST_FETCHERS.update(real)
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers",

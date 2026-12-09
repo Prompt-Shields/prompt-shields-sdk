@@ -1029,7 +1029,7 @@ REQUIRED_WHEN: dict[str, Callable[[Any], bool]] = {
 # tenant-wide policy only (not team or project policies yet), so a team never
 # believes it has a protection nothing enforces. `prices`: a negotiated
 # contract is the tenant's, and the gateway and collector read it from the
-# tenant policy only. The one check for both: `tenant_only_problems`.
+# tenant policy only (why team prices stay out: collector/prices.py). The one check for both: `tenant_only_problems`.
 # `budget_alerts`: the collector reads it from the tenant policy only.
 TENANT_ONLY_SECTIONS = frozenset({"budget_alerts", "prices", "pseudonymisation"})
 

@@ -1,0 +1,45 @@
+{
+  "data": [
+    {
+      "starting_at": "2026-10-07T00:00:00Z",
+      "ending_at": "2026-10-08T00:00:00Z",
+      "results": [
+        {
+          "currency": "USD",
+          "amount": "300.00",
+          "workspace_id": "wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ",
+          "description": "Claude Sonnet 4 Usage - Input Tokens",
+          "cost_type": "tokens",
+          "context_window": "0-200k",
+          "model": "claude-sonnet-4-20250514",
+          "service_tier": "standard",
+          "token_type": "uncached_input_tokens"
+        },
+        {
+          "currency": "USD",
+          "amount": "1500.00",
+          "workspace_id": "wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ",
+          "description": "Claude Sonnet 4 Usage - Output Tokens",
+          "cost_type": "tokens",
+          "context_window": "0-200k",
+          "model": "claude-sonnet-4-20250514",
+          "service_tier": "standard",
+          "token_type": "output_tokens"
+        },
+        {
+          "currency": "USD",
+          "amount": "100.00",
+          "workspace_id": null,
+          "description": "Web Search Usage",
+          "cost_type": "web_search",
+          "context_window": null,
+          "model": null,
+          "service_tier": null,
+          "token_type": null
+        }
+      ]
+    }
+  ],
+  "has_more": false,
+  "next_page": null
+}

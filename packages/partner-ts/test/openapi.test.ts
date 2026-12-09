@@ -354,6 +354,7 @@ const SCHEMAS: Record<string, string> = {
   SpendAnomalySettings: 'SpendAnomalySettings',
   // Monthly cost reconciliation (client.costReconciliations).
   CostReconciliation: 'CostReconciliation',
+  CostReconciliationInvoices: 'CostReconciliationInvoices',
   // MCP observability (client.mcp).
   McpTool: 'McpTool',
   McpUsageDay: 'McpUsageDay',

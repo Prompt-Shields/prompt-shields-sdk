@@ -1,0 +1,32 @@
+{
+  "object": "page",
+  "data": [
+    {
+      "object": "bucket",
+      "start_time": 1790985600,
+      "end_time": 1791072000,
+      "results": [
+        {
+          "object": "organization.costs.result",
+          "amount": {"value": 1.25, "currency": "usd"},
+          "line_item": "gpt-4o-2024-08-06, input",
+          "project_id": "proj_7Qx2LmN4aB"
+        },
+        {
+          "object": "organization.costs.result",
+          "amount": {"value": 0.5, "currency": "usd"},
+          "line_item": "gpt-4o-2024-08-06, output",
+          "project_id": "proj_7Qx2LmN4aB"
+        },
+        {
+          "object": "organization.costs.result",
+          "amount": {"value": 0.25, "currency": "usd"},
+          "line_item": "web search tool calls",
+          "project_id": "proj_7Qx2LmN4aB"
+        }
+      ]
+    }
+  ],
+  "has_more": true,
+  "next_page": "page_AAAAAGdGxdEiJdKOAAAAAGcqsYA="
+}
