@@ -111,8 +111,34 @@ rollback guard keeps running.
   warm-started retrain, or an arm's fitted quality at the group's training
   context moved more than ``poison_quality_jump``.
 
-Not built yet (#34): the gateway, and a periodic RouteLLM-style retrain as the
-cold-start prior (:meth:`AutoLearner.retrain` is the manual hook).
+Cold-start prior
+----------------
+Optional (``prior=``, :meth:`AutoLearner.load_prior`): a RouteLLM-style
+matrix-factorisation router trained periodically over all the tenant's
+tuples (:mod:`prompt_shields.learner_prior`, ``ps-learn-prior``). It is used
+only for a *cold* (use case, sensitivity): one the active snapshot has no
+recommendation for and no group with data for (absent, or
+``insufficient_data``), or every group when no snapshot is active. There it
+replaces the policy's pick as the exploit target with
+:func:`~prompt_shields.learner_prior.prior_pick`: the cheapest safe-set model
+predicted within the prior's ``quality_tolerance`` of the policy's pick.
+Such calls are ``mode="prior"`` and carry ``prior_version`` (event field
+``route_learner_prior``). Exploration works around that target as usual.
+
+The prior is checked like a snapshot: it must pass
+:func:`~prompt_shields.learner_prior.verify_prior` and its calibration
+(``evaluation.usable``); loading is refused while frozen; a new prior whose
+model scored-row count grew more than ``poison_volume_ratio`` times, or whose
+model mean quality moved more than ``poison_quality_jump``, freezes learning.
+The rollback guard watches prior-routed calls per group like exploit calls
+(treated: moved off the policy's pick by the prior; parity reference with
+too few control calls: the prior's own prediction for the policy's pick);
+on a breach the prior is switched off for that group (``prior_rollback``)
+until another prior version is loaded. Drift is not measured for a cold
+group: the prior pools every use case, so a use case's own traffic is
+expected to differ from its training mean.
+
+Not built yet: auto mode in the gateway.
 """
 
 from __future__ import annotations
@@ -143,6 +169,13 @@ from prompt_shields.learner import (
     train,
     verify_snapshot,
 )
+from prompt_shields.learner_prior import (
+    PriorConfig,
+    load_prior,
+    prior_pick,
+    train_prior,
+    verify_prior,
+)
 from prompt_shields.route_policy import DEFAULT_LEVELS, use_case_bar
 
 logger = logging.getLogger("prompt_shields.learner_auto")
@@ -164,7 +197,7 @@ RECOMMENDATIONS_PATH = "/partner/v1/learner/recommendations"
 CALL_FAILED = "call_failed"
 _MAX_PENDING = 10_000
 
-ChoiceMode = Literal["policy", "exploit", "explore"]
+ChoiceMode = Literal["policy", "exploit", "explore", "prior"]
 
 
 class AutoModeError(ValueError):
@@ -374,6 +407,11 @@ class LearnerChoice:
     sensitivity: str
     #: Learning was frozen when the call was routed (no exploration).
     frozen: bool = False
+    #: The cold-start prior that decided the target (cold groups only).
+    prior_version: str | None = None
+    #: The prior's predicted quality for the policy's pick (the parity
+    #: reference for prior-routed calls).
+    reference_quality: float | None = None
 
 
 @dataclass
@@ -384,6 +422,8 @@ class _Obs:
     quality: float | None = None
     explicit: bool = False
     failure: bool = False
+    ref_quality: float | None = None
+    prior: str | None = None
 
 
 @dataclass
@@ -410,8 +450,10 @@ class AutoLearner:
     case without an eligible record raises :class:`AutoGateError`.
     ``snapshot`` is the first snapshot to serve (``learner.train`` output);
     without one every call keeps the policy's pick until
-    :meth:`load_snapshot`. ``on_event`` gets a dict for every load, refusal,
-    rollback, promotion and freeze (also kept in ``events``).
+    :meth:`load_snapshot`. ``prior`` is an optional cold-start prior
+    (``learner_prior.train_prior`` output, see the module docstring).
+    ``on_event`` gets a dict for every load, refusal, rollback, promotion and
+    freeze (also kept in ``events``).
     """
 
     def __init__(
@@ -419,6 +461,7 @@ class AutoLearner:
         use_cases: Mapping[str, Any],
         *,
         snapshot: Mapping[str, Any] | None = None,
+        prior: Mapping[str, Any] | None = None,
         explore_rate: float = DEFAULT_EXPLORE_RATE,
         guard: GuardConfig | None = None,
         seed: int | None = None,
@@ -451,6 +494,10 @@ class AutoLearner:
         self._bad: set[str] = set()
         self._recs: dict[tuple[str | None, str], Mapping[str, Any]] = {}
         self._train_means: dict[tuple[str | None, str], list[float] | None] = {}
+        self._status: dict[tuple[str | None, str], Any] = {}
+        self._prior: Mapping[str, Any] | None = None
+        #: (use case, sensitivity) -> prior version switched off there.
+        self.prior_off: dict[tuple[str, str], str] = {}
         self._groups: dict[tuple[str, str], _Group] = {}
         self._pending: OrderedDict = OrderedDict()  # call_id -> (key, _Obs)
         self.freeze_reasons: list[str] = []
@@ -459,6 +506,8 @@ class AutoLearner:
         self.fallbacks: dict[str, int] = {}
         if snapshot is not None:
             self.load_snapshot(snapshot)
+        if prior is not None:
+            self.load_prior(prior)
 
     # --- state ---------------------------------------------------------
 
@@ -469,6 +518,10 @@ class AutoLearner:
     @property
     def active_version(self) -> str | None:
         return self._active.get("learner_version") if self._active else None
+
+    @property
+    def prior_version(self) -> str | None:
+        return self._prior.get("prior_version") if self._prior else None
 
     @property
     def good_versions(self) -> list[str]:
@@ -484,7 +537,8 @@ class AutoLearner:
     def _event(self, kind: str, **details: Any) -> None:
         ev = {"event": kind, **details}
         self.events.append(ev)
-        if kind in ("rollback", "frozen", "snapshot_refused"):
+        if kind in ("rollback", "frozen", "snapshot_refused", "prior_refused",
+                    "prior_rollback"):
             logger.warning("learner auto mode: %s %s", kind, details)
         if self._on_event is not None:
             try:
@@ -536,6 +590,7 @@ class AutoLearner:
         self._active = snapshot
         self._recs = {}
         self._train_means = {}
+        self._status = {}
         self._groups.clear()
         self._pending.clear()
         if snapshot is None:
@@ -544,9 +599,9 @@ class AutoLearner:
             self._recs[(r.get("use_case"), r.get("sensitivity"))] = r
         ridge = float((snapshot.get("config") or {}).get("ridge", 1.0))
         for g in snapshot.get("groups") or ():
-            self._train_means[(g.get("use_case"), g.get("sensitivity"))] = (
-                _training_mean(g, ridge)
-            )
+            gk = (g.get("use_case"), g.get("sensitivity"))
+            self._train_means[gk] = _training_mean(g, ridge)
+            self._status[gk] = g.get("status")
 
     def retrain(
         self, tuples: Iterable[Mapping[str, Any]], route_policy: Mapping[str, Any],
@@ -559,6 +614,79 @@ class AutoLearner:
         snap = train(tuples, route_policy, config, prior=self._active, **kwargs)
         self.load_snapshot(snap)
         return snap
+
+    # --- the cold-start prior ------------------------------------------
+
+    def load_prior(self, prior: Mapping[str, Any]) -> None:
+        """Use ``prior`` for cold groups from now on.
+
+        Refused (:class:`AutoModeError`) when it fails its version check or
+        its calibration (``evaluation.usable``); refused with
+        :class:`LearningFrozen` while frozen, or when the poisoning
+        heuristics fire against the current prior (which also freezes).
+        """
+        with self._lock:
+            version = prior.get("prior_version") if isinstance(prior, Mapping) else None
+            try:
+                if not verify_prior(prior):
+                    raise AutoModeError("not a valid cold-start prior (version check failed)")
+                ev = prior.get("evaluation") or {}
+                if ev.get("usable") is not True:
+                    raise AutoModeError(
+                        "prior is not usable: " + "; ".join(ev.get("reasons") or ["unknown"])
+                    )
+                if self.frozen:
+                    raise LearningFrozen(
+                        "learning is frozen: " + "; ".join(self.freeze_reasons)
+                    )
+                if version == self.prior_version:
+                    return
+                if self._prior is not None:
+                    signals = prior_poisoning_signals(self._prior, prior, self.guard)
+                    if signals:
+                        self._freeze(signals)
+                        raise LearningFrozen("possible poisoning: " + "; ".join(signals))
+            except AutoModeError as e:
+                self._event("prior_refused", version=version, reason=str(e))
+                raise
+            previous = self.prior_version
+            self._prior = prior
+            self.prior_off = {}
+            self._event("prior_loaded", version=version, previous=previous)
+
+    def refresh_prior(self, path: str) -> bool:
+        """Load the prior file at ``path`` (``ps-learn-prior``'s
+        ``latest.json``) when its version differs from the current one.
+        True when a new prior was loaded. Raises like :meth:`load_prior`
+        (and ``OSError`` / ``learner_prior.PriorError`` for the file)."""
+        prior = load_prior(path)
+        if prior.get("prior_version") == self.prior_version:
+            return False
+        self.load_prior(prior)
+        return True
+
+    def retrain_prior(
+        self, tuples: Iterable[Mapping[str, Any]], config: PriorConfig | None = None,
+    ) -> dict[str, Any]:
+        """Train a prior on ``tuples`` in process and load it; returns it.
+        Refused while frozen; an unusable prior raises :class:`AutoModeError`
+        (see :meth:`load_prior`)."""
+        if self.frozen:
+            raise LearningFrozen("learning is frozen: " + "; ".join(self.freeze_reasons))
+        prior = train_prior(tuples, config)
+        self.load_prior(prior)
+        return prior
+
+    def _cold(self, key: tuple[str, str]) -> bool:
+        """True when the prior may decide ``key``: a prior is loaded and not
+        switched off there, and the active snapshot has no recommendation and
+        no group with data for it."""
+        if self._prior is None or key in self.prior_off:
+            return False
+        if key in self._recs:
+            return False
+        status = self._status.get(key, "insufficient_data")
+        return status == "insufficient_data"
 
     def rollback(self, reason: str = "manual", **details: Any) -> str | None:
         """Drop the active snapshot for the last good one (or none: the
@@ -640,10 +768,19 @@ class AutoLearner:
             rate = self.explore_rate_for(policy, use_case, sensitivity)
             rec = self._recs.get((use_case, level))
             target = policy_model
+            prior_v: str | None = None
+            ref_q: float | None = None
             if rec is not None and rec.get("recommended_model") in cands:
                 target = rec["recommended_model"]
+            elif self._cold((use_case, level)):
+                assert self._prior is not None
+                pp = prior_pick(self._prior, cands, policy_model, policy, context)
+                if pp is not None:
+                    target, prior_v, ref_q = pp.model, pp.prior_version, pp.reference_quality
             pick: str = target
-            mode: ChoiceMode = "exploit" if target != policy_model else "policy"
+            mode: ChoiceMode = "policy"
+            if target != policy_model:
+                mode = "prior" if prior_v is not None else "exploit"
             n = len(cands)
             if n < 2:
                 rate = 0.0
@@ -655,6 +792,7 @@ class AutoLearner:
                 explore_rate=rate, policy_model=policy_model,
                 learner_version=self.active_version, use_case=use_case,
                 sensitivity=level, frozen=self.frozen,
+                prior_version=prior_v, reference_quality=ref_q,
             )
 
     def note_fallback(self, stage: str, error: BaseException | None = None) -> None:
@@ -677,7 +815,9 @@ class AutoLearner:
                 return  # routed by a snapshot that is gone
             key = (choice.use_case, choice.sensitivity)
             obs = _Obs(choice.learner_version, choice.mode,
-                       changed=choice.model != choice.policy_model)
+                       changed=choice.model != choice.policy_model,
+                       ref_quality=choice.reference_quality,
+                       prior=choice.prior_version)
             g = self._groups.setdefault(key, _Group())
             cid = call_id if isinstance(call_id, str) else f"_anon{id(obs)}"
             g.obs[cid] = obs
@@ -731,6 +871,8 @@ class AutoLearner:
         cfg = self.guard
         version = self.active_version
         obs = [o for o in g.obs.values() if o.version == version]
+        if self._evaluate_prior(key, obs):
+            obs = [o for o in obs if o.mode != "prior"]
         treated = [o for o in obs if o.changed and o.mode == "exploit"]
         if len(treated) < cfg.min_samples:
             return
@@ -768,6 +910,43 @@ class AutoLearner:
             self._good.append(self._active)
             self._event("promoted", version=version, treated=sum(moved.values()),
                         groups={f"{k[0]}/{k[1]}": n for k, n in sorted(moved.items())})
+
+    def _evaluate_prior(self, key, obs: list[_Obs]) -> bool:
+        """The rollback guard for prior-routed calls of one group. True when
+        it switched the prior off there."""
+        cfg = self.guard
+        if key in self.prior_off or self._prior is None:
+            return False
+        version = self.prior_version
+        treated = [o for o in obs if o.changed and o.mode == "prior" and o.prior == version]
+        if len(treated) < cfg.min_samples:
+            return False
+        control = [o for o in obs if not o.changed]
+        fail_t = sum(o.failure for o in treated) / len(treated)
+        q_vals = [o.quality for o in treated if o.quality is not None]
+        q_t = sum(q_vals) / len(q_vals) if q_vals else None
+        if len(control) >= cfg.min_samples:
+            fail_ref = sum(o.failure for o in control) / len(control) + cfg.max_failure_increase
+            cq = [o.quality for o in control if o.quality is not None]
+            ref_q = sum(cq) / len(cq) if cq else None
+        else:
+            fail_ref = cfg.max_failure_rate
+            rq = [o.ref_quality for o in treated if o.ref_quality is not None]
+            ref_q = sum(rq) / len(rq) if rq else None
+        reason: str | None = None
+        details: dict[str, Any] = {"use_case": key[0], "sensitivity": key[1],
+                                   "treated": len(treated), "control": len(control)}
+        if fail_t > fail_ref:
+            reason = "implicit_failure"
+            details.update(failure_rate=round(fail_t, 4), threshold=round(fail_ref, 4))
+        elif q_t is not None and ref_q is not None and q_t < ref_q - cfg.parity_tolerance:
+            reason = "parity"
+            details.update(quality=round(q_t, 4), reference=round(ref_q, 4))
+        if reason is None or version is None:
+            return False
+        self.prior_off[key] = version
+        self._event("prior_rollback", version=version, reason=reason, **details)
+        return True
 
     def _observe_context(self, use_case: str, level: str, x: Sequence[float]) -> None:
         g = self._groups.setdefault((use_case, level), _Group())
@@ -852,6 +1031,28 @@ def poisoning_signals(
     return out
 
 
+def prior_poisoning_signals(
+    old: Mapping[str, Any], new: Mapping[str, Any], guard: GuardConfig | None = None
+) -> list[str]:
+    """Reasons to distrust prior ``new`` against the current ``old`` one: a
+    model's scored-row count grew more than ``poison_volume_ratio`` times, or
+    its mean quality moved more than ``poison_quality_jump``."""
+    cfg = guard or GuardConfig()
+    out = []
+    old_models = old.get("models") or {}
+    for m, ns in sorted((new.get("models") or {}).items()):
+        os_ = old_models.get(m)
+        if not os_:
+            continue
+        old_n, new_n = int(os_.get("n", 0)), int(ns.get("n", 0))
+        if old_n >= cfg.min_samples and new_n > cfg.poison_volume_ratio * old_n:
+            out.append(f"prior_volume_spike:{m}:{old_n}->{new_n}")
+        q_old, q_new = _finite(os_.get("mean_quality")), _finite(ns.get("mean_quality"))
+        if q_old is not None and q_new is not None and abs(q_new - q_old) > cfg.poison_quality_jump:
+            out.append(f"prior_quality_jump:{m}:{q_old:.3f}->{q_new:.3f}")
+    return out
+
+
 __all__ = [
     "CALL_FAILED",
     "DEFAULT_EXPLORE_RATE",
@@ -870,5 +1071,6 @@ __all__ = [
     "TrackRecord",
     "fetch_recommendations",
     "poisoning_signals",
+    "prior_poisoning_signals",
     "track_record",
 ]
