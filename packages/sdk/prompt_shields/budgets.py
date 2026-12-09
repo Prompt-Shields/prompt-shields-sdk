@@ -2,7 +2,8 @@
 
 A budget caps the USD spend, or the tokens, of one attribution subject (a
 business unit, use case, owner, team, project, user, calling service,
-requested model, or everything) per UTC day, ISO week or calendar month,
+requested model, cost tag value (``tag:<key>``), or everything) per UTC day,
+ISO week or calendar month,
 with mode ``warn``, ``downgrade`` or ``block``. The document format is
 ``schemas/budget/budget.v1.schema.json``; the counter key format, shared
 with the gateway, is in ``schemas/budget/README.md`` and pinned by
@@ -66,6 +67,17 @@ KEY_PREFIX = "ps:budget:v1"
 SCOPES = ("global", "business_unit", "use_case", "owner", "team", "project",
           "user", "service", "model")
 ATTRIBUTE_SCOPES = SCOPES[1:]
+#: A cost tag scope is ``tag:<key>``: the budget is keyed on the value of the
+#: call's cost tag ``<key>`` (``budget_attributes`` puts the call's parsed
+#: tags under ``"tags"``).
+TAG_SCOPE_PREFIX = "tag:"
+#: Cost tags as the collector reads them (collector/cost_attribution.py
+#: ``parse_tags``; pinned by schemas/budget/vectors/tags.json).
+MAX_TAGS = 20
+MAX_TAGS_HEADER_LENGTH = 4096
+_TAG_KEY_RE = re.compile(r"[a-z0-9][a-z0-9_.:/-]{0,62}")
+_TAG_VALUE_RE = re.compile(r"[A-Za-z0-9_.:/@+ -]{1,128}")
+_RESERVED_TAG_PREFIX = "ps:"
 WINDOWS = ("day", "week", "month")
 MODES = ("warn", "downgrade", "block")
 #: What a budget limits: ``usd`` (``limit_usd``) or ``tokens`` (``limit_tokens``).
@@ -144,10 +156,16 @@ class Budget:
 
     def subject_for(self, attributes: Mapping[str, Any]) -> str | None:
         """The counter subject for a call with ``attributes``, or ``None``
-        when this budget does not apply to it."""
+        when this budget does not apply to it. A ``tag:<key>`` budget reads
+        the tag from ``attributes["tags"]`` (a mapping of parsed tags)."""
         if self.scope == "global":
             return GLOBAL_SUBJECT
-        value = attributes.get(self.scope)
+        key = tag_scope_key(self.scope)
+        if key is not None:
+            tags = attributes.get("tags")
+            value = tags.get(key) if isinstance(tags, Mapping) else None
+        else:
+            value = attributes.get(self.scope)
         if not isinstance(value, str) or not value:
             return None
         if self.subject == "*" or self.subject == value:
@@ -160,6 +178,50 @@ class BudgetPolicy:
     budgets: tuple[Budget, ...]
     namespace: str = "default"
     on_store_error: str = "open"
+
+
+def tag_scope_key(scope: Any) -> str | None:
+    """The cost tag key of a valid ``tag:<key>`` scope, else ``None``."""
+    if not (isinstance(scope, str) and scope.startswith(TAG_SCOPE_PREFIX)):
+        return None
+    key = scope[len(TAG_SCOPE_PREFIX):]
+    if not _TAG_KEY_RE.fullmatch(key) or key.startswith(_RESERVED_TAG_PREFIX):
+        return None
+    return key
+
+
+def _tag_pairs(value: Any) -> list[tuple[Any, Any]]:
+    if isinstance(value, Mapping):
+        return list(value.items())
+    if isinstance(value, str):
+        if len(value) > MAX_TAGS_HEADER_LENGTH:
+            return []
+        value = value.split(",")
+    if isinstance(value, (list, tuple)):
+        return [tuple(item.partition("=")[::2]) for item in value
+                if isinstance(item, str) and "=" in item]
+    return []
+
+
+def parse_tags(value: Any) -> dict[str, str] | None:
+    """Cost tags as the collector stores them: from a mapping, a list of
+    ``key=value`` strings or the ``X-PS-Tags`` header form
+    (``key=value,key=value``). Keys are trimmed and lower-cased, values
+    trimmed; invalid pairs and keys starting with ``ps:`` are dropped one by
+    one; a repeated key keeps its first value; at most ``MAX_TAGS``. ``None``
+    when none is valid."""
+    tags: dict[str, str] = {}
+    for raw_key, raw_value in _tag_pairs(value):
+        if not isinstance(raw_key, str) or not isinstance(raw_value, str):
+            continue
+        key, val = raw_key.strip().lower(), raw_value.strip()
+        if (not _TAG_KEY_RE.fullmatch(key) or key.startswith(_RESERVED_TAG_PREFIX)
+                or not _TAG_VALUE_RE.fullmatch(val) or key in tags):
+            continue
+        tags[key] = val
+        if len(tags) == MAX_TAGS:
+            break
+    return tags or None
 
 
 def _token(value: Any, what: str) -> str:
@@ -189,8 +251,10 @@ def parse_budget(raw: Any) -> Budget:
         raise BudgetError(f"budget {raw.get('id')!r}: unknown field(s) {extra}")
     bid = _token(raw.get("id"), "budget id")
     scope = raw.get("scope")
-    if scope not in SCOPES:
-        raise BudgetError(f"budget {bid!r}: scope must be one of {SCOPES}")
+    if scope not in SCOPES and tag_scope_key(scope) is None:
+        raise BudgetError(
+            f"budget {bid!r}: scope must be one of {SCOPES} or tag:<key> "
+            "(a cost tag key: [a-z0-9][a-z0-9_.:/-]{0,62}, not starting with ps:)")
     subject = raw.get("subject")
     if scope == "global":
         if subject is not None:
@@ -312,11 +376,19 @@ def window_period(window: str, now: datetime) -> tuple[str, datetime]:
     raise BudgetError(f"window must be one of {WINDOWS}, got {window!r}")
 
 
+def scope_segment(scope: str) -> str:
+    """A counter key's scope segment: the scope, with a ``tag:<key>``
+    scope's key percent-encoded (tag keys may hold ``:`` and ``/``)."""
+    if scope.startswith(TAG_SCOPE_PREFIX):
+        return TAG_SCOPE_PREFIX + encode_segment(scope[len(TAG_SCOPE_PREFIX):])
+    return scope
+
+
 def counter_key(namespace: str, scope: str, subject: str, window: str,
                 period: str, unit: str = "usd") -> str:
     """``ps:budget:v1:{namespace}:{scope}:{subject}:{window}:{period}``, with
     ``:tokens`` appended for a token counter."""
-    key = ":".join((KEY_PREFIX, encode_segment(namespace), scope,
+    key = ":".join((KEY_PREFIX, encode_segment(namespace), scope_segment(scope),
                     encode_segment(subject), window, period))
     return key + TOKENS_SUFFIX if unit == "tokens" else key
 
@@ -813,9 +885,11 @@ def budget_attributes(metadata: Mapping[str, Any] | None,
                       model: str | None = None) -> dict:
     """A call's budget attributes from the client's metadata (``business_unit``,
     ``use_case``, ``owner``, ``calling_service``, and ``team`` / ``project``
-    when set there), the call's ``ps_metadata`` (``team``, ``project``,
-    ``user_id``) and the requested ``model``. ``user`` is the hashed user id
-    (``hash_user_id``), never the raw one."""
+    / ``tags`` when set there), the call's ``ps_metadata`` (``team``,
+    ``project``, ``user_id``, ``tags``) and the requested ``model``. ``user``
+    is the hashed user id (``hash_user_id``), never the raw one. ``tags`` is
+    the parsed cost tags (``parse_tags``) the call's event carries: the
+    call's ``ps_metadata`` tags when set, else the client's."""
     from prompt_shields.feedback import hash_user_id
 
     md = metadata or {}
@@ -831,6 +905,7 @@ def budget_attributes(metadata: Mapping[str, Any] | None,
     }
     user = pm.get("user_id")
     attrs["user"] = hash_user_id(user) if isinstance(user, str) and user else None
+    attrs["tags"] = parse_tags(pm["tags"] if "tags" in pm else md.get("tags"))
     return attrs
 
 
