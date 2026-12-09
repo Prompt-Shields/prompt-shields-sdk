@@ -7,6 +7,7 @@
  * drop spend governance.
  */
 import { BudgetScope, BudgetUnit, BudgetWindow } from './keys';
+import { tagScopeKey } from './tags';
 
 export type BudgetMode = 'warn' | 'downgrade' | 'block';
 
@@ -83,8 +84,11 @@ export function parseBudgets(list: unknown): Budget[] {
     }
     if (seen.has(id)) fail(`duplicate budget id "${id}"`);
     seen.add(id);
-    if (!SCOPES.includes(raw.scope))
-      fail(`budget "${id}": scope must be one of ${SCOPES.join(', ')}`);
+    if (!SCOPES.includes(raw.scope) && tagScopeKey(raw.scope) === undefined)
+      fail(
+        `budget "${id}": scope must be one of ${SCOPES.join(', ')} or ` +
+          'tag:<key> (a cost tag key: [a-z0-9][a-z0-9_.:/-]{0,62}, not starting with ps:)'
+      );
     const subject = raw.subject;
     if (raw.scope === 'global') {
       if (subject !== undefined)

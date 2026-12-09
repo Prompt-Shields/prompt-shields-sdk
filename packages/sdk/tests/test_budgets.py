@@ -37,6 +37,7 @@ from prompt_shields.budgets import (
     counter_ttl,
     decide,
     load_budget_policy,
+    parse_tags,
     window_period,
 )
 from prompt_shields.failover import NoCompliantCandidate
@@ -55,6 +56,7 @@ from tests.test_router_failover import ProviderError
 SCHEMA_DIR = Path(__file__).resolve().parents[3] / "schemas" / "budget"
 KEY_VECTORS = json.loads((SCHEMA_DIR / "vectors" / "keys.json").read_text())
 DECISION_VECTORS = json.loads((SCHEMA_DIR / "vectors" / "decisions.json").read_text())
+TAG_VECTORS = json.loads((SCHEMA_DIR / "vectors" / "tags.json").read_text())
 NOW = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
 DETERMINISTIC = _policy("deterministic")
 
@@ -105,6 +107,11 @@ def test_key_vector(vector):
     assert counter_key(i["namespace"], i["scope"], i["subject"], i["window"],
                        period, i.get("unit", "usd")) == vector["expected"]["key"]
     assert counter_ttl(i["window"], now) == vector["expected"]["ttl_seconds"]
+
+
+@pytest.mark.parametrize("vector", TAG_VECTORS["vectors"], ids=lambda v: v["id"])
+def test_tag_vector(vector):
+    assert parse_tags(vector["input"]) == vector["expected"]
 
 
 @pytest.mark.parametrize("vector", DECISION_VECTORS["vectors"], ids=lambda v: v["id"])

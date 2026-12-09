@@ -13,6 +13,7 @@ import {
 import { setBudgetRuntime } from './runtime';
 import { BudgetStore, MemoryBudgetStore } from './store';
 import { pickDowngrade } from './downgrade';
+import { parseTags } from './tags';
 import { estimateCost } from '../psPricing';
 import { defaultRegistry } from '../psMetrics/registry';
 import { RoutePolicy } from '../router/types';
@@ -34,6 +35,7 @@ const vectorFile = (name: string) =>
   );
 const keyVectors = vectorFile('keys.json');
 const decisionVectors = vectorFile('decisions.json');
+const tagVectors = vectorFile('tags.json');
 
 const NOW = Date.parse('2026-11-06T13:45:00.000Z');
 
@@ -57,6 +59,12 @@ describe('shared key format (schemas/budget/vectors/keys.json)', () => {
       '{ps:budget:v1:a:global:_:day:2026-11-06}:res'
     );
     expect(encodeSegment('a:{b}~')).toBe('a%3A%7Bb%7D~');
+  });
+});
+
+describe('cost tags (schemas/budget/vectors/tags.json)', () => {
+  test.each(tagVectors.vectors as any[])('$id', ({ input, expected }) => {
+    expect(parseTags(input) ?? null).toEqual(expected);
   });
 });
 

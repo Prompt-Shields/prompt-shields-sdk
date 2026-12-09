@@ -41,6 +41,9 @@ def test_valid_alerts():
              "limit_tokens": 1_000_000},
             {"id": "cc", "scope": "tag:cost-center/eu", "subject": "42", "window": "day",
              "limit_usd": 3},
+            {"id": "own", "scope": "owner", "subject": "lead@example.com", "window": "month",
+             "limit_usd": 3},
+            {"id": "usr", "scope": "user", "subject": "*", "window": "day", "limit_usd": 3},
         ],
     }
     assert _problems(body, "tenant") == []
@@ -50,7 +53,7 @@ def test_valid_alerts():
 @pytest.mark.parametrize(
     "alert, fragment",
     [
-        ({"id": "x", "scope": "user", "subject": "u", "window": "day", "limit_usd": 1},
+        ({"id": "x", "scope": "tenant", "subject": "u", "window": "day", "limit_usd": 1},
          ".scope must be one of"),
         ({"id": "x", "scope": "tag:", "subject": "u", "window": "day", "limit_usd": 1},
          ".scope must be one of"),
@@ -122,6 +125,12 @@ def test_rules_from_sections():
              "mode": "warn", "warn_at": 1},
             {"id": "u", "scope": "user", "subject": "*", "window": "day",
              "limit_usd": 1, "mode": "warn"},
+            {"id": "o", "scope": "owner", "subject": "lead@example.com", "window": "day",
+             "limit_usd": 1, "mode": "warn"},
+            {"id": "tg", "scope": "tag:env", "subject": "prod", "window": "day",
+             "limit_usd": 1, "mode": "block"},
+            {"id": "bad", "scope": "galaxy", "subject": "x", "window": "day",
+             "limit_usd": 1, "mode": "warn"},
         ]},
         "budget_alerts": {"version": 1, "alerts": [
             {"id": "env", "scope": "tag:env", "subject": "prod", "window": "week",
@@ -130,19 +139,22 @@ def test_rules_from_sections():
     }
     rules, skipped = budget_alerts.rules_from_sections("tenant", None, sections, include_budgets=True)
     by_id = {r.id: r for r in rules}
-    assert set(by_id) == {"t", "w", "env"}
+    assert set(by_id) == {"t", "w", "u", "o", "tg", "env"}
+    assert by_id["u"].dimension == "user" and by_id["o"].dimension == "owner"
+    assert (by_id["tg"].dimension, by_id["tg"].tag_key) == ("tag", "env")
     assert by_id["t"].marks == (("warn", 0.8), ("exceeded", 1.0))
     assert by_id["t"].mode == "block" and by_id["t"].unit == "usd"
     assert by_id["w"].marks == (("exceeded", 1.0),) and by_id["w"].unit == "tokens"
     assert by_id["env"].marks == (("warn", 0.5), ("exceeded", 1.2))
     assert (by_id["env"].dimension, by_id["env"].tag_key) == ("tag", "env")
-    assert [(s.id, s.source) for s in skipped] == [("u", "budgets")]
+    assert [(s.id, s.source) for s in skipped] == [("bad", "budgets")]
 
     rules, _ = budget_alerts.rules_from_sections("tenant", None, sections, include_budgets=False)
     assert [r.id for r in rules] == ["env"]
     # A team policy's budget_alerts section is never read (tenant only).
     rules, _ = budget_alerts.rules_from_sections("team", "t1", sections, include_budgets=True)
-    assert {r.id for r in rules} == {"t", "w"} and {r.level for r in rules} == {"team"}
+    assert {r.id for r in rules} == {"t", "w", "u", "o", "tg"}
+    assert {r.level for r in rules} == {"team"}
 
 
 def test_event_types_and_scopes():
@@ -153,6 +165,9 @@ def test_event_types_and_scopes():
     assert webhooks.SPEND_DIGEST not in webhooks.EVENT_TYPES
     assert webhooks.required_scope(webhooks.BUDGET_THRESHOLD_CROSSED) == "spend-alerts:read"
     assert webhooks.required_scope(webhooks.SPEND_DIGEST) == "usage:read"
+    assert webhooks.SPEND_TEAM_DIGEST in webhooks.SUBSCRIBABLE_EVENT_TYPES
+    assert webhooks.SPEND_TEAM_DIGEST not in webhooks.EVENT_TYPES
+    assert webhooks.required_scope(webhooks.SPEND_TEAM_DIGEST) == "usage:read"
 
 
 def test_dedupe_key_is_a_hash():
