@@ -1,8 +1,9 @@
 # Stream usage (#389)
 
 Every streamed call reports token usage: measured when the provider sends it,
-estimated otherwise. Events say which with `usage_source` (`provider` or
-`estimated`); OpenTelemetry spans with `ps.usage_source`.
+estimated otherwise. Events say which with `usage_source` (`provider`,
+`estimated`, or `counted` for an opt-in exact Claude input count, below);
+OpenTelemetry spans with `ps.usage_source`.
 
 - `include-usage.v1.json` — where the gateway (`gateway/src/middlewares/psStreamUsage.ts`)
   and the SDK (`prompt_shields/streaming.py`) ask for usage with
@@ -89,7 +90,11 @@ Limits, honestly: the estimate is a fit, not a tokenizer, and texts unlike
 the fixtures can be further off. Anthropic says its published tokenizer is
 not exact for Claude 3 and later models, whose tokenizer is not public;
 exact Claude counts need Anthropic's token-counting API, which the estimate
-does not call. Gemini's tokenizer is checked through Gemma 3, on Google's
+does not call. The SDK and gateway can call it instead, opt-in
+(`PS_ANTHROPIC_COUNT_TOKENS=true`): an estimated input count of a stream sent
+to Anthropic is replaced by Anthropic's count after the stream ends, and the
+event says `usage_source: "counted"` when every other count is the
+provider's (fixture: `count-tokens/anthropic.json`). Gemini's tokenizer is checked through Gemma 3, on Google's
 statement that they share it; Gemini 1.x is not separately checked.
 Estimates are only used when the provider sent no usage, and are marked
 `usage_source: "estimated"`.

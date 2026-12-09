@@ -51,6 +51,7 @@ import { RequestContext } from './services/requestContext';
 import { ResponseService } from './services/responseService';
 import { recordAttempt } from '../middlewares/psAttempts';
 import { recordServedTarget } from '../middlewares/psServedTarget';
+import { recordCountTarget } from '../middlewares/psCountTokens';
 import {
   applyStreamUsageStrip,
   maybeInjectStreamUsage,
@@ -1699,13 +1700,25 @@ export async function recursiveAfterRequestHookHandler(
   await recordCredentialFingerprint(c, providerOption, env(c));
   // PS fork (#20): the target that served the call (the last successful
   // one), for served_provider / served_jurisdiction in ps-telemetry.
-  if (response?.ok)
+  if (response?.ok) {
     recordServedTarget(
       c,
       providerOption.provider,
       requestContext.customHost,
       gatewayParams?.model
     );
+    // PS fork (#389): opt-in exact input counts for Claude streams that end
+    // without usage (psCountTokens).
+    if (isStreamingMode)
+      recordCountTarget(
+        c,
+        env(c),
+        providerOption.provider,
+        requestContext.customHost,
+        url,
+        options
+      );
+  }
 
   if (requestContext.customHost) {
     response = limitResponseSize(
