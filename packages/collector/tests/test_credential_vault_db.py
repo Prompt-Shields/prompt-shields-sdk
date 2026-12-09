@@ -828,6 +828,106 @@ async def test_expiry_check_cli_runs_every_tenant_under_rls(env, monkeypatch):
     assert db_.payload["data"]["credential"]["label"] == "b"
 
 
+async def test_expiry_notice_is_not_marked_sent_when_nothing_was_queued(env):
+    c, tok, f, tid = env["c"], env["tok"], env["f"], env["tid"]
+    now = datetime.now(UTC)
+    cred = await _create(c, tok, label="soon", expires_at=(now + timedelta(days=10)).isoformat())
+    # No endpoint subscribed: nothing queued, and the row is left unmarked.
+    assert await _expiry_check(f, tid, now) == {"notified": 0, "webhooks_queued": 0}
+    (row,) = await _rows(f)
+    assert row.expiry_notice_days is None and row.expiry_notice_for is None
+    # An endpoint subscribed later still gets the 14-day notice, once.
+    sub = await _subscribe(f, tid, ["credential-alerts:read"])
+    later = now + timedelta(days=1)
+    assert await _expiry_check(f, tid, later) == {"notified": 1, "webhooks_queued": 1}
+    (d,) = await _deliveries(f, sub)
+    assert d.payload["data"]["credential"]["id"] == cred["id"]
+    assert d.payload["data"]["credential"]["notice_days"] == 14
+    (row,) = await _rows(f)
+    assert row.expiry_notice_days == 14
+    assert await _expiry_check(f, tid, later) == {"notified": 0, "webhooks_queued": 0}
+
+
+async def test_cli_commands_list_tenants_under_their_own_bypass_reason(env, caplog):
+    factory = async_sessionmaker(env["engine"], class_=AsyncSession, expire_on_commit=False)
+    await _create(env["c"], env["tok"], label="a")
+    for command, reason in (
+        ("status", "credential-vault-status"),
+        ("rewrap", "credential-vault-rewrap"),
+        ("expiry-check", "credential-vault-expiry-check"),
+    ):
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="collector.rls"):
+            await cv.run(factory, command, None, dry_run=True)
+        granted = [r.getMessage() for r in caplog.records if "rls bypass granted" in r.getMessage()]
+        assert granted == [f"rls bypass granted reason={reason} actor=cli"], command
+
+
+# ── rate limits ───────────────────────────────────────────────────────
+
+
+async def test_routes_are_rate_limited_per_tenant_with_retry_after(env, monkeypatch):
+    from collector.partner_rate_limit import (
+        FixedWindowRateLimiter,
+        get_credential_kms_rate_limiter,
+        get_inference_credential_rate_limiter,
+    )
+
+    c, tok, f, engine = env["c"], env["tok"], env["f"], env["engine"]
+    clock = [1_800_000_000.0]
+    routes = FixedWindowRateLimiter(clock=lambda: clock[0])
+    kms_writes = FixedWindowRateLimiter(clock=lambda: clock[0])
+    app.dependency_overrides[get_inference_credential_rate_limiter] = lambda: routes
+    app.dependency_overrides[get_credential_kms_rate_limiter] = lambda: kms_writes
+    monkeypatch.setattr(settings, "inference_credential_rate_limit_per_minute", 6)
+    monkeypatch.setattr(settings, "credential_kms_rate_limit_per_minute", 2)
+    try:
+        a = await _create(c, tok, label="a")  # routes 1, kms 1
+        r = await c.post(f"{BASE}/{a['id']}/rotate", headers=H(tok), json={"api_key": API_KEY_2})
+        assert r.status_code == 200  # routes 2, kms 2
+        assert r.headers["X-RateLimit-Limit"] == "2" and r.headers["X-RateLimit-Remaining"] == "0"
+        # A third KMS write this minute: 429, nothing stored or audited.
+        r = await c.post(
+            BASE, headers=H(tok), json={"provider": "openai", "label": "b", "api_key": API_KEY}
+        )  # routes 3
+        assert r.status_code == 429, r.text
+        assert int(r.headers["Retry-After"]) >= 1 and API_KEY not in r.text
+        assert r.json()["detail"]["status"] == 429
+        r = await c.post(f"{BASE}/{a['id']}/rotate", headers=H(tok), json={"api_key": API_KEY})
+        assert r.status_code == 429  # routes 4
+        # Routes that do not call the KMS still work, up to the route limit.
+        assert (await c.get(BASE, headers=H(tok))).status_code == 200  # routes 5
+        r = await c.patch(f"{BASE}/{a['id']}", headers=H(tok), json={"label": "a2"})
+        assert r.status_code == 200  # routes 6
+        r = await c.get(f"{BASE}/{a['id']}", headers=H(tok))
+        assert r.status_code == 429 and "Retry-After" in r.headers  # routes 7
+        # Another tenant has its own buckets.
+        b = await _add_tenant_b(engine)
+        tok_b = await _token(c, b, ["admin:inference-credentials"])
+        await _create(c, tok_b, label="b")
+        # The next minute starts over.
+        clock[0] += 60
+        assert (await c.get(f"{BASE}/{a['id']}", headers=H(tok))).status_code == 200
+    finally:
+        app.dependency_overrides.pop(get_inference_credential_rate_limiter, None)
+        app.dependency_overrides.pop(get_credential_kms_rate_limiter, None)
+    rows = await _rows(f)
+    assert sorted(r.label for r in rows) == ["a2", "b"]
+    async with f() as s:
+        actions = [
+            a.action
+            for a in (await s.execute(select(AuditEvent).order_by(AuditEvent.created_at))).scalars()
+            if a.action.startswith("inference_credential.")
+        ]
+    assert actions.count("inference_credential.create") == 2
+    assert actions.count("inference_credential.rotate") == 1
+
+
+def test_rate_limit_defaults():
+    assert settings.inference_credential_rate_limit_per_minute == 120
+    assert settings.credential_kms_rate_limit_per_minute == 30
+
+
 def test_notice_days_setting(monkeypatch):
     assert cv.notice_days("3,14,14") == (14, 3)
     assert cv.notice_days() == (14, 3)

@@ -867,11 +867,18 @@ class IdpGroupRole(Base):
 class ProviderCredential(Base):
     """A tenant's provider admin key for the org usage pull (#93).
 
-    `secret_ciphertext` is the key sealed with the PS_WEBHOOK_SECRET_KEYS
-    keyring ("v2.<kid>.<data>", AES-GCM, bound to the tenant, provider and row
-    id and a provider credential purpose label). The key is write-only: the
-    API returns `key_hint` (last four characters), the key id and
-    timestamps, never the key. One row per tenant and provider. See collector/provider_credentials.py.
+    `secret_ciphertext` is the key, sealed one of two ways (bound to the
+    tenant, provider and row id either way):
+
+      - envelope (#342): ``"e1." + base64url(nonce || AES-256-GCM)`` under
+        the row's own data key; `wrapped_dek` is that data key wrapped by a
+        credential vault KEK (collector.kms) and `kek_ref` names the KEK;
+      - legacy: the PS_WEBHOOK_SECRET_KEYS keyring ("v2.<kid>.<data>"),
+        with `wrapped_dek` and `kek_ref` NULL, until migrated.
+
+    The key is write-only: the API returns `key_hint` (last four
+    characters), the key id or KEK reference and timestamps, never the key.
+    One row per tenant and provider. See collector/provider_credentials.py.
     """
 
     __tablename__ = "provider_credentials"
@@ -880,12 +887,19 @@ class ProviderCredential(Base):
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
     provider = Column(Text, nullable=False)  # openai | anthropic
     secret_ciphertext = Column(Text, nullable=False)
+    wrapped_dek = Column(Text)  # NULL: legacy keyring token
+    kek_ref = Column(Text)
     key_hint = Column(Text, nullable=False)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
     rotated_at = Column(TIMESTAMP(timezone=True))
+    rewrapped_at = Column(TIMESTAMP(timezone=True))
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "provider", name="uq_provider_credentials_tenant_provider"),
+        CheckConstraint(
+            "(wrapped_dek IS NULL) = (kek_ref IS NULL)",
+            name="ck_provider_credentials_envelope",
+        ),
     )
 
 

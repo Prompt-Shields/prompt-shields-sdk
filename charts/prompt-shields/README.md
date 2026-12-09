@@ -281,6 +281,21 @@ keys get `429` instead of `401`.
 
 ## Upgrading
 
+### To 0.4.41: provider admin keys under the credential vault KEK
+
+Nothing changes until a credential vault KEK is configured
+(`PS_CREDENTIAL_KEK_PROVIDER` and its settings): provider admin keys stay
+sealed with `PS_WEBHOOK_SECRET_KEYS` and keep working. With a KEK, new and
+rotated provider admin keys are wrapped by it, and the next usage pull moves
+each stored one. To move them all at once, run
+`python -m collector.provider_credentials migrate --all-tenants` in a
+collector pod (needs migration `075`, run by the migration hook), check
+`status --all-tenants`, then set
+`PS_PROVIDER_CREDENTIALS_ALLOW_KEYRING: "false"` in `collector.config`. The
+credential admin routes are now rate limited per tenant
+(`PS_INFERENCE_CREDENTIAL_RATE_LIMIT_PER_MINUTE`,
+`PS_CREDENTIAL_KMS_RATE_LIMIT_PER_MINUTE`).
+
 ### To 0.4.38: budget alert CronJob
 
 The new `budgetAlerts` CronJob (every 15 minutes) is on by default. It
@@ -634,6 +649,8 @@ in the component's Secret. The chart itself sets the ones marked *chart*.
 | `PS_SECURITY_EVENTS_RATE_LIMIT_PER_MINUTE` | `600` | Per-tenant limit on `/ingest/security-events` and `/ingest/otel/v1/logs`, counted apart |
 | `PS_OTEL_TRACES_RATE_LIMIT_PER_MINUTE` | `600` | Per-tenant limit on `/ingest/otel/v1/traces`, counted apart |
 | `PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE` | `30` | Per-tenant limit on erasure by end user (`/api/v1/admin/users/erase` and `/api/v1/admin/users/{hash}/data` together) |
+| `PS_INFERENCE_CREDENTIAL_RATE_LIMIT_PER_MINUTE` | `120` | Per-tenant limit on the inference credential admin routes, all together (`0` turns it off) |
+| `PS_CREDENTIAL_KMS_RATE_LIMIT_PER_MINUTE` | `30` | Per-tenant limit on credential writes that call the KEK provider: inference credential create and rotate, provider admin key store and rotate, together (`0` turns it off) |
 | `PS_COLLECTOR_REDIS_URL` (*config* or secret) | empty (per process) | Redis shared by the partner and ingest rate limiters, e.g. `redis://redis:6379/0` |
 | `PS_COLLECTOR_REDIS_TIMEOUT_SECONDS`, `PS_COLLECTOR_REDIS_KEY_PREFIX` | `0.5`, `ps:collector:rl` | Redis call deadline before the per-process fallback; key prefix |
 | `PS_TENANT_LIMITS_CACHE_TTL_SECONDS` | `30` | Per-process cache of tenant ingest limit overrides |
@@ -646,8 +663,9 @@ in the component's Secret. The chart itself sets the ones marked *chart*.
 | `PS_ASSET_STALE_AFTER_DAYS`, `PS_ASSET_RETIRE_AFTER_DAYS`, `PS_ASSET_LIFECYCLE_SOURCE_THRESHOLDS` | `30`, `90`, `""` | Lifecycle sweep |
 | `PS_EMBEDDINGS_BACKEND`, `PS_EMBEDDINGS_MODEL`, `PS_EMBEDDINGS_OPENAI_BASE_URL`, `PS_EMBEDDINGS_CACHE_DIR` | `auto`, —, `https://api.openai.com/v1`, — | Semantic search embeddings |
 | `OPENAI_API_KEY` (secret) | — | Embeddings with the `openai` / `auto` backend |
-| `PS_WEBHOOK_SECRET_KEYS`, `PS_WEBHOOK_SECRET_KEY` (secret) | — | Keyring for webhook, provider credential and SSO (OIDC) client secrets |
-| `PS_CREDENTIAL_KEK_PROVIDER` | `local` | Inference credential vault key-encryption key: `azure-keyvault`, `aws-kms`, `gcp-kms` or `vault-transit` (production), or `local` (development only). See docs/guides/credential-vault.mdx; `python -m collector.credential_vault check` tests the configuration |
+| `PS_WEBHOOK_SECRET_KEYS`, `PS_WEBHOOK_SECRET_KEY` (secret) | — | Keyring for webhook and SSO (OIDC) client secrets, and for provider admin keys stored before a credential vault KEK was configured |
+| `PS_PROVIDER_CREDENTIALS_ALLOW_KEYRING` | `true` | `false` stops the webhook keyring from sealing or opening provider admin keys; recommended after `python -m collector.provider_credentials migrate --all-tenants` |
+| `PS_CREDENTIAL_KEK_PROVIDER` | `local` | Inference credential vault key-encryption key (also wraps provider admin keys and payload data keys): `azure-keyvault`, `aws-kms`, `gcp-kms` or `vault-transit` (production), or `local` (development only). See docs/guides/credential-vault.mdx; `python -m collector.credential_vault check` tests the configuration |
 | `PS_CREDENTIAL_KEK_KEYS` (secret) | — | `local` provider keyring (`kid:key,...`, separate from the webhook keyring); not for production |
 | `PS_AZURE_KEYVAULT_KEY_ID`, `PS_AZURE_KEYVAULT_WRAP_ALGORITHM`, `PS_AZURE_KEYVAULT_TIMEOUT_SECONDS` | —, `RSA-OAEP-256`, `5` | Azure Key Vault / Managed HSM key that wraps credential data keys (`https://<vault>.vault.azure.net/keys/<name>[/<version>]` or a sovereign-cloud host). Needs the image built with `COLLECTOR_EXTRAS=azure-keyvault` and workload identity (pod label `azure.workload.identity/use: "true"`, service account annotation) or a managed identity with the "Key Vault Crypto User" role on the key |
 | `PS_AZURE_KEYVAULT_UNWRAP_KEY_IDS` | — | Further Key Vault key ids (comma-separated) whose data keys may still be unwrapped, e.g. the old key while `credential_vault rewrap` moves to another vault or key; otherwise unwrap is pinned to `PS_AZURE_KEYVAULT_KEY_ID`'s vault and key name |
