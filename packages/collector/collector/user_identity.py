@@ -10,6 +10,8 @@ sent unless the tenant asked for that:
   event that carries a ``user_id`` and never leaves the database: no API,
   export or log reads ``tenant_secrets``. Without the salt, a hash cannot be
   matched to a guessed user id, and hashes of one user differ across tenants.
+  The budget alert job (collector/budget_alerts.py) also reads it, to hash
+  a ``user`` budget's subject the same way; it never sends or logs it.
 * A tenant whose ``settings["store_raw_user_ids"]`` is ``true`` also gets the
   value as sent in ``user_id_raw``.
 

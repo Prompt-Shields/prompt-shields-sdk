@@ -1,5 +1,5 @@
 /**
- * Budgets #29 / #347: team, project, user, service and model scopes, token
+ * Budgets #29 / #347: team, project, user, service, model and tag scopes, token
  * budgets, threshold notifications and the central policy's budgets section.
  */
 import { createHmac } from 'crypto';
@@ -227,6 +227,106 @@ describe('scopes', () => {
     expect(
       (await store.read([key('user', SUBJECT)], NOW))[0].spent
     ).toBeGreaterThan(0);
+  });
+});
+
+describe('tag:<key> budgets (#347)', () => {
+  test('parse; invalid tag keys are refused', () => {
+    const cfg = parseBudgetConfig({
+      schema_version: 'budget.v1',
+      budgets: [
+        budget({ id: 'env', scope: 'tag:env', subject: 'prod' }),
+        budget({ id: 'cc', scope: 'tag:cost/center:id', subject: '*' }),
+      ],
+    });
+    expect(cfg.budgets.map((b) => b.scope)).toEqual([
+      'tag:env',
+      'tag:cost/center:id',
+    ]);
+    for (const scope of [
+      'tag:',
+      'tag:Env',
+      'tag:ps:asset',
+      'tag:-x',
+      'tag:' + 'a'.repeat(64),
+      'tags:env',
+    ])
+      expect(() =>
+        parseBudgetConfig({
+          schema_version: 'budget.v1',
+          budgets: [budget({ id: 'x', scope, subject: 'prod' })],
+        })
+      ).toThrow('tag:<key>');
+    expect(() =>
+      parseBudgetConfig({
+        schema_version: 'budget.v1',
+        budgets: [budget({ id: 'x', scope: 'tag:env' })],
+      })
+    ).toThrow('needs a subject');
+  });
+
+  test('X-PS-Tags drives them; a block budget stops only that value', async () => {
+    const store = install([
+      budget({
+        id: 'prod',
+        scope: 'tag:env',
+        subject: 'prod',
+        limit_usd: 1e-9,
+        mode: 'block',
+      }),
+      budget({ id: 'cc', scope: 'tag:cost/center', subject: '*' }),
+    ]);
+    const { app } = makeApp();
+    const tags = { 'x-ps-tags': ' Env = prod ,cost/center=cc 1,ps:x=y' };
+    expect((await post(app, tags)).status).toBe(200);
+    const [prod, cc] = await store.read(
+      [key('tag:env', 'prod'), key('tag:cost/center', 'cc 1')],
+      NOW
+    );
+    expect(prod.spent).toBeGreaterThan(0);
+    expect(cc.spent).toBe(prod.spent);
+    expect(key('tag:cost/center', 'cc 1')).toBe(
+      'ps:budget:v1:default:tag:cost%2Fcenter:cc%201:month:2026-11'
+    );
+    const refused = await post(app, tags);
+    expect(refused.status).toBe(429);
+    expect(((await refused.json()) as any).error.message).toContain(
+      'tag:env "prod"'
+    );
+    expect((await post(app, { 'x-ps-tags': 'env=dev' })).status).toBe(200);
+    expect((await post(app)).status).toBe(200);
+  });
+
+  test('a central budgets section may carry them', async () => {
+    install([]);
+    setCentralPolicy(
+      parsePolicyBundle({
+        schema: 'ps-policy-bundle.v1',
+        tenant: {
+          version: 'default@1',
+          sections: {
+            budgets: {
+              version: 1,
+              budgets: [
+                budget({
+                  id: 'prod',
+                  scope: 'tag:env',
+                  subject: 'prod',
+                  limit_usd: 1e-9,
+                  mode: 'block',
+                }),
+              ],
+            },
+          },
+        },
+        teams: {},
+        projects: {},
+      })
+    );
+    const { app } = makeApp();
+    expect((await post(app, { 'x-ps-tags': 'env=prod' })).status).toBe(200);
+    expect((await post(app, { 'x-ps-tags': 'env=prod' })).status).toBe(429);
+    expect((await post(app, { 'x-ps-tags': 'env=staging' })).status).toBe(200);
   });
 });
 
