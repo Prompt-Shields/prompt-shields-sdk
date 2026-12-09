@@ -46,6 +46,7 @@
 import { telemetryDroppedTotal } from './psMetrics/security';
 import { isSafeUpstreamURL } from './requestValidator';
 import { guardedUpstreamFetch } from '../utils/egressFetch';
+import { isEgressRefused } from '../utils/egressGuard';
 
 // Drop reasons (a superset of the SDK's DROP_REASONS):
 //   buffer_overflow       too many events already waiting to be delivered
@@ -195,6 +196,7 @@ export class PSTelemetrySender {
   private closed = false;
   private idleWaiters: Array<() => void> = [];
   private warnedUnsafe = false;
+  private warnedRefused = false;
 
   private readonly maxPending: number;
   private readonly maxAttempts: number;
@@ -512,6 +514,19 @@ export class PSTelemetrySender {
       }
       console.warn(`[PS Telemetry] send failed: ${resp.status}`);
     } catch (err) {
+      // #377: the collector host resolves to a link-local or metadata
+      // address. Retrying (or backing off) cannot help, so the event is
+      // dropped, as for a URL the name check refuses.
+      if (isEgressRefused(err)) {
+        if (!this.warnedRefused) {
+          this.warnedRefused = true;
+          console.warn(
+            '[PS Telemetry] the collector host resolves to a link-local or ' +
+              'metadata address; events are dropped'
+          );
+        }
+        return { ok: false, reason: 'send_failed', final: true };
+      }
       console.warn('[PS Telemetry] send error:', err);
     }
     this.backlogReason = 'send_failed';
