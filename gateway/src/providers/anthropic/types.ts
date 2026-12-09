@@ -15,6 +15,9 @@ export type AnthropicStreamState = {
     cache_creation_input_tokens?: number;
     // PS fork (#9): cache writes by TTL, from message_start
     cache_creation?: AnthropicCacheCreation;
+    // PS fork (#71): billing fields from message_start, for telemetry
+    service_tier?: string;
+    speed?: string;
   };
   model?: string;
 };

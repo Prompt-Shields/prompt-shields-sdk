@@ -845,6 +845,264 @@ def build_optin() -> list[dict]:
     return out
 
 
+# --- second held-out set for names and addresses (#351, recall work) ------------
+#
+# Written before the name and address rules were changed for #351's recall
+# work, and never used to tune them: the rules were tuned on the misses of
+# dataset.optin.v1.jsonl (which is therefore no longer held out for names and
+# addresses) and on general knowledge of each language. Only person_name and
+# postal_address are labelled and scored. People are fictional (common given
+# names and surnames combined at random; "Jan Kowalski" is the Polish
+# placeholder name); streets are common street names with invented numbers and
+# postcodes. Positives cover names outside any list, inflected names, lowercase
+# and abbreviated titles, sign-offs, surname-first forms, PO boxes and streets
+# without a street word. Hard negatives are companies, sports clubs, products,
+# streets without a number, and platform or gate numbers.
+
+OPTIN_V2_DATASET = HERE / "dataset.optin.v2.jsonl"
+OPTIN_V2_CATEGORIES = ("person_name", "postal_address")
+
+_N, _A, _NA = ["person_name"], ["postal_address"], ["person_name", "postal_address"]
+
+OPTIN_V2: dict[str, tuple[str, list[tuple[list[str], str]]]] = {
+    "se": ("sv", [
+        (_N, "Kan du boka ett möte med Birgitta Holmqvist på tisdag?"),
+        (_N, "Avtalet undertecknades av Leif Gustafsson."),
+        (_N, "Ring Åsa Bergström när leveransen kommer."),
+        (_N, "Jag pratade med fru Lindqvist på kontoret."),
+        (_N, "Hälsningar, Göran Nyberg"),
+        (_N, "Ärendet handläggs av Ingela Sjöberg på kundtjänst."),
+        (_N, "Kontaktperson: Holm, Ebba"),
+        (_A, "Leverera till Lönnvägen 14, 352 36 Växjö."),
+        (_A, "Vi har flyttat till Kungsgatan 8B, 2 tr, 411 19 Göteborg."),
+        (_A, "Postadress: Box 1234, 103 95 Stockholm."),
+        (_A, "Butiken ligger på Östra Hamngatan 21 i Göteborg."),
+        (_NA, "Skicka kortet till Elsa Wikström, Björkstigen 3, 762 31 Rimbo."),
+        (_NA, "Faktura till Henrik Dahl, Stora Nygatan 40, 211 37 Malmö."),
+        ([], "Volvo Cars presenterade en ny modell i går."),
+        ([], "Vi ses vid Kungsgatan, utanför biografen."),
+        ([], "Gröna Lund öppnar den 25 april."),
+        ([], "Tåget avgår från spår 4 klockan 08.15."),
+        ([], "Sverige vann mot Norge med 3 mot 1."),
+    ]),
+    "no": ("nb", [
+        (_N, "Møtet ble ledet av Ragnhild Haugen."),
+        (_N, "Send kontrakten til Terje Solberg innen fredag."),
+        (_N, "Jeg snakket med fru Berg i resepsjonen."),
+        (_N, "Hilsen Åse Johansen"),
+        (_N, "Saken behandles av Geir Pedersen."),
+        (_N, "Spør Ingrid Lie om nøklene."),
+        (_N, "Mitt navn er Håkon Strand."),
+        (_A, "Adressen er Storgata 15, 0184 Oslo."),
+        (_A, "Pakken leveres til Fjellveien 7B, 5019 Bergen."),
+        (_A, "Kontoret holder til i Dronningens gate 10, 7011 Trondheim."),
+        (_A, "Postboks 456 Sentrum, 0105 Oslo"),
+        (_NA, "Faktura sendes til Lars Eide, Skolegata 3, 4006 Stavanger."),
+        (_NA, "Varene sendes til Marit Hagen, Elvebakken 12, 9008 Tromsø."),
+        ([], "Norsk Hydro la frem resultatene i dag."),
+        ([], "Storgata er stengt for trafikk i helgen."),
+        ([], "Flyet går fra gate 22 på Gardermoen."),
+        ([], "Vi bestilte 3 pizzaer til lunsj."),
+        ([], "Nordlyset kan sees fra Tromsø i vinter."),
+    ]),
+    "dk": ("da", [
+        (_N, "Mødet ledes af Birthe Kristensen."),
+        (_N, "Spørg Henning Larsen om nøglerne."),
+        (_N, "Med venlig hilsen Lone Mortensen"),
+        (_N, "Jeg talte med fru Thomsen i går."),
+        (_N, "Kontrakten blev underskrevet af Bent Poulsen."),
+        (_N, "Ring til Kirsten Jensen inden kl. 12."),
+        (_N, "Mit navn er Torben Nielsen."),
+        (_A, "Adressen er Vesterbrogade 32, 1620 København V."),
+        (_A, "Vi er flyttet til Skovvej 18, 8000 Aarhus C."),
+        (_A, "Butikken ligger på Store Kongensgade 50, 1264 København K."),
+        (_A, "Afhentning på Havnegade 4, 1. sal, 5000 Odense C."),
+        (_NA, "Pakken sendes til Jesper Holm, Engvej 9, 4000 Roskilde."),
+        (_NA, "Fakturaen skal til Signe Bach, Algade 21, 9000 Aalborg."),
+        ([], "Novo Nordisk hæver forventningerne til året."),
+        ([], "Vesterbrogade er lukket på grund af vejarbejde."),
+        ([], "Vi spiste frokost i Nyhavn i går."),
+        ([], "Kampen sluttede 2-1 til FC København."),
+        ([], "Opdater Microsoft Word til den nyeste version."),
+    ]),
+    "fi": ("fi", [
+        (_N, "Kokouksen puheenjohtajana toimii Raili Koskinen."),
+        (_N, "Soita Jouni Mäkiselle huomenna."),
+        (_N, "Ystävällisin terveisin Tuula Virtanen"),
+        (_N, "Sopimuksen allekirjoitti Esa Järvinen."),
+        (_N, "Kysy Hanna Laaksolta avaimista."),
+        (_N, "Asiaa hoitaa Markku Heinonen asiakaspalvelussa."),
+        (_N, "Minun nimeni on Pertti Korhonen."),
+        (_A, "Osoite on Mannerheimintie 12 B 5, 00100 Helsinki."),
+        (_A, "Toimitus osoitteeseen Hämeenkatu 20, 33200 Tampere."),
+        (_A, "Toimisto sijaitsee osoitteessa Läntinen Pitkäkatu 4, 20100 Turku."),
+        (_A, "Postiosoite: PL 123, 00101 Helsinki"),
+        (_NA, "Lähetä paketti: Anna Lehtinen, Koivukuja 3, 90100 Oulu."),
+        (_NA, "Lasku osoitteeseen Mika Rantanen, Rantatie 7, 15100 Lahti."),
+        ([], "Nokia julkaisi uuden puhelimen."),
+        ([], "Mannerheimintie on suljettu liikenteeltä."),
+        ([], "Juna lähtee raiteelta 7 kello 9."),
+        ([], "Suomen Pankki nosti korkoa."),
+        ([], "Linux Mint 21 on asennettu palvelimelle."),
+    ]),
+    "de": ("de", [
+        (_N, "Bitte rufen Sie Herrn Dr. Bauer zurück."),
+        (_N, "Die Sitzung leitet Ursula Fischer."),
+        (_N, "Mit freundlichen Grüßen Dieter Schmitt"),
+        (_N, "Ich habe mit Frau Krüger gesprochen."),
+        (_N, "Das Angebot kommt von Sebastian Wolf."),
+        (_N, "Ansprechpartnerin ist Petra Neumann aus dem Vertrieb."),
+        (_N, "Der Vertrag wurde von Herrn Zimmermann unterschrieben."),
+        (_A, "Bitte liefern an Hauptstraße 45, 10827 Berlin."),
+        (_A, "Unser Büro: Goethestr. 7, 80336 München."),
+        (_A, "Die Praxis ist in der Kaiser-Wilhelm-Straße 3, 20355 Hamburg."),
+        (_A, "Postfach 10 12 34, 70011 Stuttgart"),
+        (_NA, "Rechnung an Anna Schäfer, Bergweg 12, 69117 Heidelberg."),
+        (_NA, "Versand an Moritz Krämer, An der Alster 8, 20099 Hamburg."),
+        ([], "Die Deutsche Telekom erhöht die Preise."),
+        ([], "Die Hauptstraße ist wegen Bauarbeiten gesperrt."),
+        ([], "Wir treffen uns am Brandenburger Tor."),
+        ([], "Version 12 von Microsoft Office ist veraltet."),
+        ([], "Bayern München gewann mit 3:0."),
+    ]),
+    "fr": ("fr", [
+        (_N, "Veuillez contacter M. Lefèvre au service juridique."),
+        (_N, "Le contrat a été signé par Isabelle Moreau."),
+        (_N, "Cordialement, Thierry Lambert"),
+        (_N, "J'ai parlé avec madame Fontaine ce matin."),
+        (_N, "La réunion est animée par Sylvie Garnier."),
+        (_N, "Demandez les clés à François Mercier."),
+        (_N, "Je m'appelle Gaëlle Bonnet."),
+        (_A, "Notre adresse : 15 avenue Victor Hugo, 69002 Lyon."),
+        (_A, "Livraison au 27, rue Nationale, 59000 Lille."),
+        (_A, "Le cabinet est situé 4 place Bellecour, 69002 Lyon."),
+        (_A, "BP 4521, 33000 Bordeaux Cedex"),
+        (_NA, "Envoyer à Céline Dupont, 9 allée des Tilleuls, 44000 Nantes."),
+        (_NA, "Facture à Olivier Martin, 112 boulevard de la Liberté, 13001 Marseille."),
+        ([], "La Société Générale publie ses résultats."),
+        ([], "L'avenue Victor Hugo est fermée dimanche."),
+        ([], "Rendez-vous place de la Concorde à midi."),
+        ([], "Le TGV part du quai 4 à 8 h."),
+        ([], "Le Paris Saint-Germain a gagné 2 à 0."),
+    ]),
+    "nl": ("nl", [
+        (_N, "Het contract is getekend door Marieke de Vries."),
+        (_N, "Bel meneer Jansen even terug."),
+        (_N, "Met vriendelijke groet, Henk Bakker"),
+        (_N, "De vergadering wordt geleid door Annelies van Dijk."),
+        (_N, "Vraag het aan Kees Hendriks."),
+        (_N, "Ik heb gesproken met mevrouw De Boer."),
+        (_N, "Mijn naam is Sven van den Berg."),
+        (_A, "Ons adres is Prinsengracht 263, 1016 GV Amsterdam."),
+        (_A, "Bezorgen op Dorpsstraat 12a, 3732 HJ De Bilt."),
+        (_A, "Het kantoor zit aan de Coolsingel 40, 3011 AD Rotterdam."),
+        (_A, "Postbus 1234, 2500 BB Den Haag"),
+        (_NA, "Stuur de factuur naar Joris Peters, Lindelaan 5, 5611 AA Eindhoven."),
+        (_NA, "Levering aan Ilse Vos, Molenweg 18, 9711 KA Groningen."),
+        ([], "Albert Heijn verlaagt de prijzen."),
+        ([], "De Prinsengracht is afgesloten voor verkeer."),
+        ([], "De trein vertrekt van spoor 5."),
+        ([], "Ajax won met 2-0 van PSV."),
+        ([], "Open Microsoft Teams voor de vergadering."),
+    ]),
+    "es": ("es", [
+        (_N, "Por favor, llama al Sr. Fernández."),
+        (_N, "El contrato lo firmó Lucía Herrera."),
+        (_N, "Un saludo, Ramón Castillo"),
+        (_N, "La reunión la dirige Pilar Ortega."),
+        (_N, "Pregunta a Andrés Molina por las llaves."),
+        (_N, "He hablado con la señora Delgado."),
+        (_N, "Mi nombre es Rocío Vega."),
+        (_A, "Nuestra dirección es Calle Mayor 25, 28013 Madrid."),
+        (_A, "Envío a C/ Sierpes 12, 2º B, 41004 Sevilla."),
+        (_A, "La tienda está en Avenida de la Constitución 8, 46001 Valencia."),
+        (_A, "Apartado de Correos 345, 08080 Barcelona"),
+        (_NA, "Factura a Sergio Romero, Plaza de España 3, 50001 Zaragoza."),
+        (_NA, "Mandar a Elena Torres, Calle Larios 7, 29005 Málaga."),
+        ([], "El Corte Inglés abre el domingo."),
+        ([], "La Calle Mayor está cortada por la procesión."),
+        ([], "El tren sale del andén 3."),
+        ([], "El Barcelona ganó 3 a 1."),
+        ([], "Actualiza Windows 11 esta noche."),
+    ]),
+    "it": ("it", [
+        (_N, "Si prega di contattare il dott. Russo."),
+        (_N, "Il contratto è stato firmato da Alessandra Conti."),
+        (_N, "Cordiali saluti, Stefano Gallo"),
+        (_N, "La riunione è guidata da Silvia Marino."),
+        (_N, "Chiedi a Massimo Bruno le chiavi."),
+        (_N, "Ho parlato con la signora Colombo."),
+        (_N, "Il mio nome è Federico Rinaldi."),
+        (_A, "Il nostro indirizzo è Via Dante 15, 20121 Milano."),
+        (_A, "Consegna in Corso Vittorio Emanuele II 45, 10125 Torino."),
+        (_A, "L'ufficio si trova in Piazza del Duomo 2, 50122 Firenze."),
+        (_A, "Casella Postale 123, 00187 Roma"),
+        (_NA, "Spedire a Giorgio Esposito, Via dei Mille 8, 80121 Napoli."),
+        (_NA, "Fattura a Laura Moretti, Viale Europa 30, 40133 Bologna."),
+        ([], "La Banca d'Italia ha pubblicato il rapporto."),
+        ([], "Via Dante è chiusa per lavori."),
+        ([], "Il treno parte dal binario 9."),
+        ([], "La Juventus ha vinto 2 a 1."),
+        ([], "Aggiorna Google Chrome alla versione 120."),
+    ]),
+    "pl": ("pl", [
+        (_N, "Proszę zadzwonić do pana Nowaka."),
+        (_N, "Umowę podpisała Ewa Wiśniewska."),
+        (_N, "Pozdrawiam, Marek Kamiński"),
+        (_N, "Spotkanie prowadzi Beata Wójcik."),
+        (_N, "Zapytaj Pawła Dąbrowskiego o klucze."),
+        (_N, "Rozmawiałem z panią Lewandowską."),
+        (_N, "Mam na imię Grzegorz."),
+        (_A, "Adres: ul. Piotrkowska 120, 90-006 Łódź."),
+        (_A, "Dostawa na ul. Nowy Świat 15/17, 00-029 Warszawa."),
+        (_A, "Biuro znajduje się przy al. Jerozolimskie 65, 00-697 Warszawa."),
+        (_A, "Skrytka pocztowa 12, 80-001 Gdańsk"),
+        (_NA, "Wysłać do Anny Mazur, ul. Długa 8, 80-827 Gdańsk."),
+        (_NA, "Faktura dla Jan Kowalski, ul. Słoneczna 4, 30-001 Kraków."),
+        ([], "Orlen podniósł ceny paliw."),
+        ([], "Ulica Piotrkowska jest pełna turystów."),
+        ([], "Pociąg odjeżdża z peronu 2."),
+        ([], "Legia wygrała 2:0."),
+        ([], "Zainstaluj Microsoft Office na laptopie."),
+    ]),
+    "gb": ("en", [
+        (_N, "Please call Mr O'Brien back today."),
+        (_N, "The contract was signed by Gemma Thornton."),
+        (_N, "Kind regards, Nigel Pritchard"),
+        (_N, "The meeting is chaired by Fiona MacLeod."),
+        (_N, "Ask Ravi Chandra for the keys."),
+        (_N, "I spoke to Ms Okafor this morning."),
+        (_N, "Contact: Jones, Rebecca"),
+        (_A, "Deliver to 14 Elm Road, Leeds LS6 2AB."),
+        (_A, "Our office is at Flat 3, 22 Victoria Avenue, Bristol."),
+        (_A, "Send it to 5 Church Lane, Little Snoring, Norfolk."),
+        (_A, "PO Box 123, Manchester M60 1AA"),
+        (_NA, "Ship to Daniel Hughes, 8 Park Crescent, Bath BA1 2AA."),
+        (_NA, "Invoice Sophie Kendall, 31 Kings Road, Reading."),
+        ([], "Marks and Spencer reported strong sales."),
+        ([], "Oxford Street is busy before Christmas."),
+        ([], "Your train leaves from platform 9."),
+        ([], "Arsenal beat Chelsea 2-1."),
+        ([], "Install Windows Server 2022 on the new box."),
+    ]),
+}
+
+
+def build_optin_v2() -> list[dict]:
+    out = []
+    for locale, (lang, rows) in OPTIN_V2.items():
+        for i, (labels, text) in enumerate(rows, 1):
+            out.append({
+                "id": f"{locale}-optin2-{i:03d}",
+                "locale": locale,
+                "lang": lang,
+                "kind": "positive" if labels else "hard_negative",
+                "text": text,
+                "labels": sorted(labels),
+            })
+    return out
+
+
 def render(records: list[dict]) -> str:
     return "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in records)
 
@@ -853,7 +1111,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true", help="fail if the dataset would change")
     args = ap.parse_args(argv)
-    outputs = ((DATASET, render(build())), (OPTIN_DATASET, render(build_optin())))
+    outputs = ((DATASET, render(build())), (OPTIN_DATASET, render(build_optin())),
+               (OPTIN_V2_DATASET, render(build_optin_v2())))
     if args.check:
         stale = [p for p, text in outputs
                  if not p.exists() or p.read_text(encoding="utf-8") != text]
