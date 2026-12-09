@@ -36,8 +36,9 @@
  *    reported (./notify.ts: metric, log line, optional signed webhook).
  *
  * Attributes come from X-PS-Business-Unit, X-PS-Use-Case, X-PS-Owner,
- * X-PS-Team, X-PS-Project and X-PS-Service, as the caller declares them for
- * attribution, and `model` from the requested model. They are not
+ * X-PS-Team, X-PS-Project, X-PS-Service and X-PS-Tags (for `tag:<key>`
+ * budgets, parsed as the collector parses them: ./tags.ts), as the caller
+ * declares them for attribution, and `model` from the requested model. They are not
  * authenticated: a caller can send another value, or none, and so move its
  * spend to another budget or out of one. Only `global` budgets (never
  * header-controlled) and, when OIDC is on, `owner` and `user` budgets are
@@ -107,6 +108,7 @@ import {
   budgetStoreErrorsTotal,
 } from './metrics';
 import { notifyThresholds, thresholdCrossings } from './notify';
+import { parseTags, tagScopeKey } from './tags';
 import {
   BudgetRuntime,
   budgetLayers,
@@ -172,8 +174,11 @@ export function budgetUnmeteredPath(path: string): boolean {
 }
 
 export type BudgetAttributes = Partial<
-  Record<Exclude<BudgetScope, 'global'>, string>
->;
+  Record<Exclude<BudgetScope, 'global' | `tag:${string}`>, string>
+> & {
+  /** The call's cost tags (X-PS-Tags, parsed by ./tags.ts), for tag:<key>. */
+  tags?: Record<string, string>;
+};
 
 export interface Matched {
   budget: Budget;
@@ -207,6 +212,7 @@ export function attributesOf(
     service: clean(headers['x-ps-service']),
     user: verifiedOwner || undefined,
     model: clean(model),
+    tags: parseTags(headers['x-ps-tags']),
   };
 }
 
@@ -221,7 +227,11 @@ export function matchBudgets(
     let subject: string;
     if (budget.scope === 'global') subject = GLOBAL_SUBJECT;
     else {
-      const value = attributes[budget.scope];
+      const tagKey = tagScopeKey(budget.scope);
+      const value =
+        tagKey !== undefined
+          ? attributes.tags?.[tagKey]
+          : attributes[budget.scope as keyof Omit<BudgetAttributes, 'tags'>];
       if (typeof value !== 'string' || !value) continue;
       if (budget.subject !== '*' && budget.subject !== value) continue;
       subject = value;

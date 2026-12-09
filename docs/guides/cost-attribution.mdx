@@ -85,6 +85,8 @@ Team, project and calling service are not personal data. Cost tags are free-form
 
 ## Not yet
 
-The monthly showback is also sent as a `spend.digest` webhook, and budget thresholds per team, project or cost tag (`tag:<key>`) as `budget.threshold_crossed` webhooks: see [Budget alerts](/guides/budget-alerts).
+The monthly showback is also sent as a `spend.digest` webhook, each team's share of it to the team's owners as a `spend.team_digest` webhook, and budget thresholds per team, project, owner, user or cost tag (`tag:<key>`) as `budget.threshold_crossed` webhooks: see [Budget alerts](/guides/budget-alerts).
 
-Shared-cost allocation rules (FOCUS `Allocated*`), a `tag` scope enforced by the SDK and gateway budgets (the collector only alerts on it), per-owner routing of the digest, and anomaly grouping by team or project are planned.
+Budgets can be keyed on a cost tag too: a `tag:<key>` budget in the SDK, the gateway or a central policy's `budgets` section counts the spend of calls whose tag `<key>` has the budget's value (`X-PS-Tags` at the gateway, `ps_metadata.tags` in the SDK, read as the collector reads them), and in `block` mode stops only those calls. See the [budget.v1 format](https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/schemas/budget/README.md).
+
+Shared-cost allocation rules (FOCUS `Allocated*`) and anomaly grouping by team or project are planned.

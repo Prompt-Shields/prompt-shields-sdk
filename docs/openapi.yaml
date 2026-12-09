@@ -2459,10 +2459,13 @@ components:
         guide); it needs `spend-alerts:read`.
         `spend.digest` sends the past month's spend per team, project,
         calling service and cost tag once the month has ended (payload in
-        the same guide); it needs `usage:read`. Neither is a default.
+        the same guide); it needs `usage:read`. `spend.team_digest` sends,
+        at the same time, one team's spend per project and calling service,
+        naming the team's owners so the receiver can forward it to them; it
+        needs `usage:read`. None of the three is a default.
         New values are added over time: clients should treat this as an
         open string and ignore types they do not handle.
-      enum: [asset.created, asset.changed, asset.retired, asset.attested, audit.*, spend.anomaly, credential.expiring, cost.reconciliation_gap, budget.threshold_crossed, spend.digest]
+      enum: [asset.created, asset.changed, asset.retired, asset.attested, audit.*, spend.anomaly, credential.expiring, cost.reconciliation_gap, budget.threshold_crossed, spend.digest, spend.team_digest]
 
     CreateWebhookSubscriptionRequest:
       type: object
@@ -2477,7 +2480,8 @@ components:
             `audit:read` for `audit.*`, `spend-alerts:read` for
             `spend.anomaly` and `budget.threshold_crossed`,
             `credential-alerts:read` for `credential.expiring`, and
-            `usage:read` for `cost.reconciliation_gap` and `spend.digest`.
+            `usage:read` for `cost.reconciliation_gap`, `spend.digest` and
+            `spend.team_digest`.
         url:
           type: string
           maxLength: 2048
@@ -2487,7 +2491,7 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/WebhookEventType'
-          description: Defaults to every asset event type (not `audit.*`, `spend.anomaly`, `credential.expiring`, `cost.reconciliation_gap`, `budget.threshold_crossed` or `spend.digest`)
+          description: Defaults to every asset event type (not `audit.*`, `spend.anomaly`, `credential.expiring`, `cost.reconciliation_gap`, `budget.threshold_crossed`, `spend.digest` or `spend.team_digest`)
         description:
           type: string
           maxLength: 200

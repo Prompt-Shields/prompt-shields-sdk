@@ -14,17 +14,31 @@ Threshold alerts (``budget.threshold_crossed``)
     * the tenant policy's ``budget_alerts`` section: alert-only budgets,
       evaluated here only, with the scopes ``global``, ``team``,
       ``project``, ``service``, ``model``, ``use_case``,
-      ``business_unit`` and ``tag:<key>`` (a cost tag; the key must be in
-      the tenant's ``settings.cost_tag_keys``, since only those tags are kept
-      in the rollups), and thresholds as shares of the limit (default 0.8
-      and 1);
+      ``business_unit``, ``owner``, ``user`` and ``tag:<key>``, and
+      thresholds as shares of the limit (default 0.8 and 1);
     * unless that section sets ``include_budgets: false``, every
-      ``budgets`` section (tenant, team and project policies): each budget's
-      warn share (``warn_at``, default 0.8) and its limit. A team's or
-      project's budgets count only that team's or project's spend, as the
-      gateway applies them. Budgets with the scope ``owner`` or ``user``
-      are skipped (the rollups hold no owner and only a user id hash) and
-      reported in the run's result.
+      ``budgets`` section (tenant, team and project policies), with the same
+      scopes: each budget's warn share (``warn_at``, default 0.8) and its
+      limit. A team's or project's budgets count only that team's or
+      project's spend, as the gateway applies them.
+
+    How a scope's subject is found in the rollups:
+
+    * ``tag:<key>``: the rollups' cost tag ``<key>``; the key must be in the
+      tenant's ``settings.cost_tag_keys`` (only those tags are kept in the
+      rollups), else the rule is skipped and reported in the run's result.
+    * ``owner``: the owner of the asset the spend is on (``X-PS-Owner`` /
+      the SDK's ``owner``, kept on the asset). A gateway with OIDC keys its
+      own ``owner`` budgets on the caller's subject hash instead, which
+      the asset does not hold.
+    * ``user``: the user id as sent with the events (the gateway's OIDC
+      subject hash; the SDK's ``ps_metadata.user_id``), matched through the
+      tenant's user id salt (collector/user_identity.py: the rollups hold
+      only the salted hash). A ``user`` budget's subject is the hash the
+      gateway and the SDK key it on, so it matches the gateway's spend and
+      the SDK's when its ``user_id`` already is a hex hash (the SDK hashes
+      other ids before keying a budget, but sends them as given). With
+      ``subject: "*"`` each user is reported under the stored salted hash.
 
     Spend for a budget's current window (UTC day, ISO week or month) is
     summed from ``usage_rollup_daily``: ``cost`` for USD limits, input
@@ -48,10 +62,18 @@ Monthly digest (``spend.digest``)
     project, calling service and each of the tenant's cost tag keys: each
     group's cents, the ``unallocated`` bucket and the total, which add up
     to the cent. At most `MAX_DIGEST_GROUPS` entries per dimension; the rest
-    are summed into ``other``. Team and project owners are not addressed
-    individually: receivers fan the event out (it names each team).
+    are summed into ``other``.
 
-Both events are only computed for tenants with an active subscription that
+Team digests (``spend.team_digest``)
+    At the same time, one event per team with spend in the month, for its
+    owners: the team (id, name), its owners (the principals holding the
+    ``owner`` role on the team: id, email, display name), the team's spend
+    per project and per calling service (each with ``unallocated`` and the
+    team's total, which add up to the cent) and the cents the tenant digest
+    gave the team. A receiver sends each to the owners it names. Once per
+    team and month.
+
+The events are only computed for tenants with an active subscription that
 names them (and a partner holding the event's scope), so the job costs
 nothing for others. A subscription created mid-window receives the
 crossings already reached in that window on the next run.
@@ -66,9 +88,10 @@ Each tenant runs in its own session under its RLS context; tenants are
 listed through a logged RLS bypass. Rows older than `NOTIFICATION_RETENTION`
 are deleted by the run.
 
-No personal data: ``budget_notifications`` stores a hash of what identifies
-the notification, never the subject; events carry ids, names of teams and
-projects, the subject value and numbers.
+No personal data in ``budget_notifications``: it stores a hash of what
+identifies the notification, never the subject. Events carry ids, names of
+teams and projects, the subject value and numbers; team digests also carry
+the team owners' email addresses and display names (whom to send them to).
 """
 
 from __future__ import annotations
@@ -88,12 +111,15 @@ from uuid import UUID, uuid4
 from db.models import (
     AIAsset,
     BudgetNotification,
+    Membership,
     PartnerCredential,
     Policy,
     PolicyVersion,
+    Principal,
     Project,
     Team,
     Tenant,
+    TenantSecret,
     UsageRollupDaily,
     WebhookSubscription,
 )
@@ -101,7 +127,14 @@ from sqlalchemy import Text, and_, delete, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from collector import cost_attribution, policy_doc, rls, usage_rollups, webhooks
+from collector import (
+    cost_attribution,
+    policy_doc,
+    rls,
+    usage_rollups,
+    user_identity,
+    webhooks,
+)
 from collector.partner_scopes import expand_scopes
 
 logger = logging.getLogger(__name__)
@@ -109,10 +142,14 @@ logger = logging.getLogger(__name__)
 LIST_BYPASS_REASON = "budget-alert-job"
 SECTION = "budget_alerts"
 BUDGETS_SECTION = "budgets"
-# budgets-section scopes the rollups can attribute spend to.
+# Scopes the rollups can attribute spend to (plus tag:<key>).
 EVALUATED_BUDGET_SCOPES = frozenset(
-    {"global", "team", "project", "service", "model", "use_case", "business_unit"}
+    {"global", "team", "project", "service", "model", "use_case", "business_unit",
+     "owner", "user"}
 )
+# Dimensions read through the spend's asset.
+ASSET_DIMENSIONS = frozenset({"use_case", "business_unit", "owner"})
+OWNER_ROLE = "owner"
 GLOBAL_SUBJECT = "_"
 DEFAULT_WARN_AT = 0.8
 DIGEST_DELAY = timedelta(hours=6)
@@ -205,7 +242,10 @@ def rules_from_sections(
     for b in (budgets or {}).get("budgets") or []:
         if not isinstance(b, dict) or not isinstance(b.get("id"), str):
             continue
-        if b.get("scope") not in EVALUATED_BUDGET_SCOPES:
+        if (
+            b.get("scope") not in EVALUATED_BUDGET_SCOPES
+            and policy_doc.budget_alert_tag_key(b.get("scope")) is None
+        ):
             skipped.append(
                 Skipped(b["id"], BUDGETS_SECTION, f"scope {b.get('scope')!r} is not in the rollups")
             )
@@ -306,6 +346,10 @@ def _key_expr(dimension: str, tag_key: str | None):
         return AIAsset.use_case_name
     if dimension == "business_unit":
         return AIAsset.business_unit
+    if dimension == "owner":
+        return AIAsset.owner_email
+    if dimension == "user":
+        return t.c.user_id_hash
     if dimension == "tag":
         return t.c.tags[tag_key].astext
     raise ValueError(dimension)
@@ -331,7 +375,7 @@ async def spend_by(
         func.coalesce(func.sum(t.c.cost), 0).label("cost"),
         func.coalesce(func.sum(t.c.tokens_in + t.c.tokens_out), 0).label("tokens"),
     ).where(t.c.tenant_id == tenant_id, t.c.bucket_start >= start, t.c.bucket_start < end)
-    if dimension in ("use_case", "business_unit"):
+    if dimension in ASSET_DIMENSIONS:
         stmt = stmt.select_from(
             t.outerjoin(
                 AIAsset, and_(AIAsset.id == t.c.asset_id, AIAsset.tenant_id == tenant_id)
@@ -362,8 +406,22 @@ async def _names(db: AsyncSession, tenant_id: UUID) -> dict[str, dict[str, str]]
     }
 
 
+async def _user_salt(db: AsyncSession, tenant_id: UUID) -> str | None:
+    """The tenant's user id salt (collector/user_identity.py), None before
+    the first event with a user id. Only used to hash a budget's subject
+    here; never logged or sent."""
+    return (
+        await db.execute(
+            select(TenantSecret.user_id_salt).where(TenantSecret.tenant_id == tenant_id)
+        )
+    ).scalar_one_or_none()
+
+
 def _subjects(
-    rule: Rule, spend: Mapping[str, tuple[Decimal, int]], names: Mapping[str, Mapping[str, str]]
+    rule: Rule,
+    spend: Mapping[str, tuple[Decimal, int]],
+    names: Mapping[str, Mapping[str, str]],
+    user_salt: str | None = None,
 ) -> list[tuple[str, tuple[Decimal, int]]]:
     """(subject, spend) pairs a rule applies to."""
     if rule.dimension == "global":
@@ -371,6 +429,10 @@ def _subjects(
     if rule.subject == "*":
         return sorted(spend.items())
     subject = rule.subject or ""
+    if rule.dimension == "user":
+        # The rollups hold the salted hash of the user id as sent.
+        stored = user_identity.hash_user_id(user_salt, subject) if user_salt else None
+        return [(subject, spend.get(stored, (Decimal(0), 0)) if stored else (Decimal(0), 0))]
     if rule.dimension in ("team", "project"):
         # The gateway compares X-PS-Team / X-PS-Project as sent (an id or a
         # name); the rollups hold the resolved id.
@@ -393,6 +455,8 @@ class TenantRun:
     webhooks_queued: int = 0
     thresholds: str = "checked"
     digest: str = "not run"
+    team_digests: str = "not run"
+    team_digests_sent: int = 0
     skipped: list[dict] = field(default_factory=list)
     notifications_purged: int = 0
 
@@ -460,6 +524,9 @@ async def check_thresholds(
     result.skipped += [asdict(s) for s in skipped]
     tag_keys = set(cost_attribution.rollup_tag_keys(tenant_settings))
     names = await _names(db, tenant_id)
+    user_salt = (
+        await _user_salt(db, tenant_id) if any(r.dimension == "user" for r in rules) else None
+    )
     mark = await usage_rollups.watermark(db, tenant_id)
     cache: dict[tuple, dict[str, tuple[Decimal, int]]] = {}
     for rule in rules:
@@ -488,7 +555,7 @@ async def check_thresholds(
                 level_id=rule.level_id,
             )
         result.rules_checked += 1
-        for subject, (cost, tokens) in _subjects(rule, cache[ck], names):
+        for subject, (cost, tokens) in _subjects(rule, cache[ck], names, user_salt):
             spent = float(cost) if rule.unit == "usd" else float(tokens)
             if spent <= 0:
                 continue
@@ -545,6 +612,125 @@ def _cap(body: dict) -> dict:
     return out
 
 
+async def _digest_due(
+    db: AsyncSession, tenant_id: UUID, now: datetime, delay: timedelta
+) -> tuple[str | None, datetime | None]:
+    """(None, rollup watermark) once last month's digests are due, else
+    (why not, None)."""
+    now = now.astimezone(UTC)
+    month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
+    if now < month_start + delay:
+        return "not due", None
+    mark = await usage_rollups.watermark(db, tenant_id)
+    if mark is None or mark < month_start:
+        return "rollups behind", None
+    return None, mark
+
+
+async def _sent(db: AsyncSession, tenant_id: UUID, kind: str, key: str, period: str) -> bool:
+    return (
+        await db.execute(
+            select(BudgetNotification.id).where(
+                BudgetNotification.tenant_id == tenant_id,
+                BudgetNotification.kind == kind,
+                BudgetNotification.dedupe_key == key,
+                BudgetNotification.period == period,
+            )
+        )
+    ).scalar_one_or_none() is not None
+
+
+async def team_owners(
+    db: AsyncSession, tenant_id: UUID, team_ids: Iterable[str]
+) -> dict[str, list[dict]]:
+    """{team id: [{principal_id, email, display_name}]} of the enabled
+    principals holding the owner role on each team (not on one of its
+    projects), ordered by principal id."""
+    ids = [UUID(t) for t in team_ids]
+    if not ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(Membership.team_id, Principal.id, Principal.email, Principal.display_name)
+            .join(Principal, Principal.id == Membership.principal_id)
+            .where(
+                Membership.tenant_id == tenant_id,
+                Principal.tenant_id == tenant_id,
+                Membership.team_id.in_(ids),
+                Membership.project_id.is_(None),
+                Membership.role == OWNER_ROLE,
+                Principal.disabled_at.is_(None),
+            )
+            .order_by(Principal.id)
+        )
+    ).all()
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        out.setdefault(str(r.team_id), []).append(
+            {"principal_id": str(r.id), "email": r.email, "display_name": r.display_name}
+        )
+    return out
+
+
+async def send_team_digests(
+    db: AsyncSession,
+    tenant_id: UUID,
+    result: TenantRun,
+    now: datetime,
+    delay: timedelta = DIGEST_DELAY,
+) -> None:
+    """One ``spend.team_digest`` event per team with spend last month (see
+    the module docstring), each once."""
+    status, mark = await _digest_due(db, tenant_id, now, delay)
+    if status is not None:
+        result.team_digests = status
+        return
+    period = previous_month(now)
+    start, end = cost_attribution.month_window(period)
+    tenant_teams = await cost_attribution.showback(
+        db, tenant_id, dimension="team", tag_key=None, start=start, end=end
+    )
+    if not tenant_teams["data"]:
+        result.team_digests = "no team spend"
+        return
+    pending = [
+        t for t in tenant_teams["data"]
+        if not await _sent(db, tenant_id, "digest", dedupe_key("team", t["key"]), period)
+    ]
+    owners = await team_owners(db, tenant_id, [t["key"] for t in pending])
+    for team in pending:
+        team_id = UUID(team["key"])
+        groups = {}
+        total = None
+        for dimension in ("project", "service"):
+            body = await cost_attribution.showback(
+                db, tenant_id, dimension=dimension, tag_key=None, start=start, end=end,
+                team_id=team_id,
+            )
+            total = body["total"]
+            groups[dimension] = _cap(body)
+        event_id = await _record(db, tenant_id, "digest", dedupe_key("team", team["key"]), period, now)
+        if event_id is None:
+            continue
+        data = {
+            "period": period,
+            "from": _iso(start),
+            "to": _iso(end),
+            "currency": "USD",
+            "team": {"id": team["key"], "name": team["name"]},
+            "owners": owners.get(team["key"], []),
+            "total": total,
+            "cost_cents_in_tenant_digest": team["cost_cents"],
+            "groups": groups,
+            "rolled_up_at": _iso(mark),
+        }
+        result.webhooks_queued += await webhooks.enqueue_tenant_event(
+            db, tenant_id, webhooks.SPEND_TEAM_DIGEST, event_id, data, now
+        )
+        result.team_digests_sent += 1
+    result.team_digests = "sent" if result.team_digests_sent else "already sent"
+
+
 async def send_digest(
     db: AsyncSession,
     tenant_id: UUID,
@@ -553,28 +739,13 @@ async def send_digest(
     now: datetime,
     delay: timedelta = DIGEST_DELAY,
 ) -> None:
-    now = now.astimezone(UTC)
-    month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
-    if now < month_start + delay:
-        result.digest = "not due"
-        return
-    mark = await usage_rollups.watermark(db, tenant_id)
-    if mark is None or mark < month_start:
-        result.digest = "rollups behind"
+    status, mark = await _digest_due(db, tenant_id, now, delay)
+    if status is not None:
+        result.digest = status
         return
     period = previous_month(now)
     key = dedupe_key("monthly")
-    exists = (
-        await db.execute(
-            select(BudgetNotification.id).where(
-                BudgetNotification.tenant_id == tenant_id,
-                BudgetNotification.kind == "digest",
-                BudgetNotification.dedupe_key == key,
-                BudgetNotification.period == period,
-            )
-        )
-    ).scalar_one_or_none()
-    if exists is not None:
+    if await _sent(db, tenant_id, "digest", key, period):
         result.digest = "already sent"
         return
     start, end = cost_attribution.month_window(period)
@@ -638,6 +809,10 @@ async def run_tenant(
             await send_digest(db, tenant_id, result, tenant_settings, now, digest_delay)
         else:
             result.digest = "no subscribers"
+        if await has_subscribers(db, tenant_id, webhooks.SPEND_TEAM_DIGEST, now):
+            await send_team_digests(db, tenant_id, result, now, digest_delay)
+        else:
+            result.team_digests = "no subscribers"
     result.notifications_purged = (
         await db.execute(
             delete(BudgetNotification).where(
@@ -723,7 +898,9 @@ def main(argv: list[str] | None = None) -> None:
     target.add_argument("--tenant", type=UUID)
     target.add_argument("--all-tenants", action="store_true")
     parser.add_argument("--no-thresholds", action="store_true", help="skip threshold alerts")
-    parser.add_argument("--no-digest", action="store_true", help="skip the monthly digest")
+    parser.add_argument(
+        "--no-digest", action="store_true", help="skip the monthly digest and team digests"
+    )
     parser.add_argument(
         "--digest-delay-hours",
         type=float,

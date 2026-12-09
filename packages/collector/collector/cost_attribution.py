@@ -321,8 +321,11 @@ async def showback(
     tag_key: str | None,
     start: datetime,
     end: datetime,
+    team_id: UUID | None = None,
 ) -> dict:
-    """Cost and usage of [start, end) per group, from the daily rollups."""
+    """Cost and usage of [start, end) per group, from the daily rollups;
+    with ``team_id``, of that team's spend only (its groups, unallocated and
+    total then add up to the team's total)."""
     t = UsageRollupDaily.__table__
     key = _showback_key(dimension, tag_key).label("key")
     stmt = (
@@ -338,6 +341,8 @@ async def showback(
         .group_by(key)
         .order_by(func.sum(t.c.cost).desc(), key.asc().nulls_first())
     )
+    if team_id is not None:
+        stmt = stmt.where(t.c.team_id == team_id)
     rows = (await db.execute(stmt)).mappings().all()
     groups = [r for r in rows if r["key"] is not None]
     unallocated = [r for r in rows if r["key"] is None]

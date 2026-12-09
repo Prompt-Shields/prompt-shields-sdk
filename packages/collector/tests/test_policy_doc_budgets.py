@@ -42,6 +42,8 @@ def test_valid_section_with_every_scope_and_token_budgets():
         _budget(id="svc", scope="service", subject="billing", mode="downgrade",
                 downgrade_model="gpt-4o-mini"),
         _budget(id="model", scope="model", subject="gpt-4o", window="week"),
+        _budget(id="env", scope="tag:env", subject="prod", mode="block"),
+        _budget(id="cc", scope="tag:cost/center:id", subject="*"),
     ]
     doc = _doc({"version": 1, "on_store_error": "closed", "budgets": budgets})
     assert policy_doc.validate_document(doc) is doc
@@ -63,6 +65,11 @@ def test_decision_vector_budgets_are_a_valid_section():
         ({"version": 1, "budgets": [_budget(), _budget()]}, 'id "b" is used twice'),
         ({"version": 1, "budgets": [_budget(id="Bad")]}, ".id must match"),
         ({"version": 1, "budgets": [_budget(scope="tenant")]}, ".scope must be one of"),
+        ({"version": 1, "budgets": [_budget(scope="tag:")]}, ".scope must be one of"),
+        ({"version": 1, "budgets": [_budget(scope="tag:ps:asset")]}, ".scope must be one of"),
+        ({"version": 1, "budgets": [_budget(scope="tag:Env")]}, ".scope must be one of"),
+        ({"version": 1, "budgets": [_budget(scope="tag:env", subject=None)]},
+         "subject is required"),
         ({"version": 1, "budgets": [_budget(scope="global")]}, "global budget has no subject"),
         ({"version": 1, "budgets": [_budget(subject=None)]}, "subject is required"),
         ({"version": 1, "budgets": [_budget(window="year")]}, ".window must be one of"),
@@ -102,3 +109,16 @@ def test_sections_are_inherited_whole():
     eff = policy_doc.compile_effective([tenant, team])
     assert eff["sections"]["budgets"]["budgets"] == []
     assert eff["version"] == "default@1+eu@2"
+
+
+@pytest.mark.parametrize(
+    "vector",
+    json.loads((VECTORS / "tags.json").read_text())["vectors"],
+    ids=lambda v: v["id"],
+)
+def test_tag_vectors_match_the_collectors_parsing(vector):
+    """The SDK and the gateway read cost tags for tag:<key> budgets with
+    these vectors; the collector's parse_tags must give the same tags."""
+    from collector.cost_attribution import parse_tags
+
+    assert parse_tags(vector["input"]) == vector["expected"]
