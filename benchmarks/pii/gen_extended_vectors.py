@@ -29,7 +29,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / "schemas" / "pii-extended" / "vectors.v1.json"
-DATASETS = ("dataset.v1.jsonl", "dataset.optin.v1.jsonl")
+DATASETS = ("dataset.v1.jsonl", "dataset.optin.v1.jsonl", "dataset.optin.v2.jsonl")
 
 # (name, text, options). Options are detect_pii_categories_extended keywords.
 CASES: list[tuple[str, str, dict]] = [
@@ -88,6 +88,31 @@ CASES: list[tuple[str, str, dict]] = [
      {"names": False, "addresses": False, "vocabulary": False}),
     ("default-categories-kept", "Mail lars@example.com, Storgatan 12", {}),
     ("unicode-digits", "Storgatan ١٢", {}),
+    ("title-lowercase", "Ring fru Berg i morgon.", {}),
+    ("title-lowercase-abbrev", "Chiedi al dott. Russo.", {}),
+    ("title-inflected", "Rozmawiałem z panią Nowak.", {}),
+    ("title-lowercase-next-lowercase", "the pan is hot", {}),
+    ("inflected-given-pl", "Zapytaj Piotra Nowaka.", {}),
+    ("cue-new", "Mitt navn er Strand.", {}),
+    ("label-new", "Ansprechpartner: Bauer", {}),
+    ("sign-off-given", "Mvh\nKarin", {}),
+    ("sign-off-two-words", "Kind regards,\nQuentin Blake", {}),
+    ("sign-off-space", "Hilsen Quentin Blake", {}),
+    ("sign-off-strict-space", "with regards Quentin Blake", {}),
+    ("sign-off-team", "Kind regards, Customer Service", {}),
+    ("sign-off-lowercase", "Viele Grüße aus Berlin", {}),
+    ("name-before-street-word", "Karl Johans gate er stengt.", {}),
+    ("name-after-street-word", "L'avenue Victor Hugo est fermée.", {}),
+    ("street-sv-separate", "Södra vägen 7", {}),
+    ("street-hyphenated", "Kaiser-Wilhelm-Straße 3", {}),
+    ("street-abbrev-str", "Goethestr. 7", {}),
+    ("street-it-particles", "Via dei Mille 8", {}),
+    ("street-no-street-word-postcode", "Strøget 2, 5000 Odense C", {}),
+    ("street-parts-postcode", "Kungsgatan 8B, 2 tr, 411 19 Göteborg", {}),
+    ("postcode-without-town", "Room 12, 4000 people", {}),
+    ("po-box", "PO Box 123", {}),
+    ("po-box-de", "Postfach 10 12 34", {}),
+    ("box-alone", "Put it in Box 3.", {}),
     ("mixed", "Namn: Lars Andersson, Storgatan 12, diagnos: astma, IBAN SE45 5000 0000 0583 9825 7466", {}),
 ]
 
@@ -106,6 +131,11 @@ def build() -> dict:
         "titles": _sorted(m._TITLES),
         "name_cues": [list(c) for c in m._NAME_CUES],
         "name_labels": _sorted(m._NAME_LABELS),
+        "lower_titles": _sorted(m._LOWER_TITLES),
+        "sign_offs": _sorted(m._SIGN_OFFS),
+        "sign_offs_strict": _sorted(m._SIGN_OFFS_STRICT),
+        "street_words_after": _sorted(m._STREET_WORDS_AFTER),
+        "street_words_before": _sorted(m._STREET_WORDS_BEFORE),
         "vocabulary": {
             cat: {kind: _sorted(words) for kind, words in v.items()}
             for cat, v in sorted(m._VOCAB.items())

@@ -77,6 +77,12 @@ LEGACY_LONG_CONTEXT = {
     ("google", "gemini-2.5-pro"): (200_000, (0.0025, 0.015, 0.00025, 0.0025)),
     ("anthropic", "claude-sonnet-4-20250514"): (200_000, (0.006, 0.0225)),
 }
+# Long-context bands added to a model after the catalog took over its rates
+# (#71): Bedrock's Claude Sonnet 4 is billed at the long-context rates above
+# 200k prompt tokens, as on the Anthropic API.
+ADDED_LONG_CONTEXT = {
+    ("bedrock", "anthropic.claude-sonnet-4-20250514-v1:0"): (200_000, (0.006, 0.0225, 0.0006, 0.0075)),
+}
 LEGACY_AUDIO = {
     ("openai", "gpt-4o-audio-preview"): (0.040, 0.080),
     ("openai", "gpt-4o-mini-audio-preview"): (0.010, 0.020),
@@ -142,6 +148,17 @@ def test_legacy_long_context_bands_unchanged(key):
     )
 
 
+@pytest.mark.parametrize("key", sorted(ADDED_LONG_CONTEXT))
+def test_added_long_context_bands(key):
+    threshold, rates = ADDED_LONG_CONTEXT[key]
+    assert LONG_CONTEXT_PRICING[key] == (threshold, pytest.approx(rates, rel=1e-12, abs=0))
+
+
+def test_long_context_band_thresholds_come_from_the_catalog():
+    # GPT-5.4 is billed at its long-context rates above 272k prompt tokens.
+    assert LONG_CONTEXT_PRICING[("openai", "gpt-5.4")][0] == 272_000
+
+
 def test_legacy_audio_rates_unchanged():
     for key, rates in LEGACY_AUDIO.items():
         assert AUDIO_PRICING[key] == pytest.approx(rates, rel=1e-12, abs=0)
@@ -169,7 +186,7 @@ def test_legacy_costs_unchanged(key):
         tokens_in = usage.pop("tokens_in")
         tokens_out = usage.pop("tokens_out")
         legacy_rates = LEGACY_DEFAULT_PRICING[key]
-        band = LEGACY_LONG_CONTEXT.get(key)
+        band = LEGACY_LONG_CONTEXT.get(key) or ADDED_LONG_CONTEXT.get(key)
         if band and tokens_in > band[0]:
             legacy_rates = band[1]
         expected = estimate_cost(
@@ -426,6 +443,10 @@ def test_gateway_pricing_tables_match_sdk_pricing():
         k: (v["threshold"], tuple(v["rates"]))
         for k, v in keyed(tables["longContextPricing"]).items()
     } == pricing.LONG_CONTEXT_PRICING
+    assert {
+        k: {tier: tuple(r) for tier, r in v.items()}
+        for k, v in keyed(tables["longContextTierPricing"]).items()
+    } == pricing.LONG_CONTEXT_TIER_PRICING
     assert {k: tuple(v) for k, v in keyed(tables["audioPricing"]).items()} == (
         pricing.AUDIO_PRICING
     )
@@ -438,6 +459,60 @@ def test_gateway_pricing_tables_match_sdk_pricing():
         key: {(q, s): rate for q, sizes in by_quality.items() for s, rate in sizes.items()}
         for key, by_quality in keyed(tables["imagePricing"]).items()
     } == pricing.IMAGE_PRICING
+
+
+def test_tier_and_band_layouts_match_the_builder():
+    assert catalog.LONG_CONTEXT_THRESHOLDS_K == build_catalog.LONG_CONTEXT_THRESHOLDS_K
+    assert catalog.SERVICE_TIER_SUFFIXES == build_catalog.SERVICE_TIER_SUFFIXES
+    assert catalog.SERVICE_TIER_RATES == build_catalog.SERVICE_TIER_CHAINS
+
+
+def test_long_context_tier_rates_from_the_catalog():
+    assert pricing.LONG_CONTEXT_TIER_PRICING[("openai", "gpt-5.4")] == {
+        "batch": pytest.approx((0.0025, 0.01125, 0.00025)),
+        "flex": pytest.approx((0.0025, 0.01125, 0.00025)),
+    }
+
+
+def _source_with(key: str, **fields) -> dict:
+    source = json.loads(build_catalog.SOURCE.read_text())
+    source["models"][key].update(fields)
+    return source
+
+
+def test_a_model_has_at_most_one_long_context_band():
+    source = _source_with(
+        "openai/gpt-5.4",
+        input_cost_per_token_above_128k_tokens=3e-06,
+        output_cost_per_token_above_128k_tokens=1.6e-05,
+    )
+    with pytest.raises(build_catalog.CatalogError, match="at most one long-context band"):
+        build_catalog.validate(source)
+
+
+def test_band_tier_rates_need_the_band():
+    source = _source_with(
+        "openai/gpt-5",
+        input_cost_per_token_above_272k_tokens_priority=5e-06,
+        output_cost_per_token_above_272k_tokens_priority=3e-05,
+    )
+    with pytest.raises(build_catalog.CatalogError, match="needs input_cost_per_token_above_272k_tokens"):
+        build_catalog.validate(source)
+
+
+def test_fast_tier_rates_price_fast_mode():
+    source = _source_with(
+        "anthropic/claude-opus-4-7",
+        input_cost_per_token_fast=3e-05,
+        output_cost_per_token_fast=1.5e-04,
+    )
+    build_catalog.validate(source)
+    built = build_catalog.build_sdk_catalog(source)
+    tiers = catalog.service_tier_pricing(built)
+    assert tiers[("anthropic", "claude-opus-4-7")]["fast"] == pytest.approx((0.03, 0.15))
+    assert build_catalog.build_gateway_pricing(source)["serviceTierPricing"][
+        "anthropic/claude-opus-4-7"
+    ]["fast"] == pytest.approx([0.03, 0.15])
 
 
 def test_gateway_policy_prices_match_sdk_pricing():
