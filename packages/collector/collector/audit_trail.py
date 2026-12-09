@@ -4,6 +4,8 @@
 module records *changes* and security events in ``audit_events``:
 
   provider_credential.create|rotate|delete|use
+  provider_credential.migrate|rewrap           (moved onto / between KEKs,
+                                                counts only, #342)
   provider_key_fingerprint.put|delete
   partner_credential.create|update|revoke      (scopes, rate-limit tier)
   webhook_subscription.create|update|delete|rotate_secret

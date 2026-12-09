@@ -14,7 +14,9 @@ const ADMIN_KEY = 'sk-admin-0123456789abcdefWXYZ';
 const CREDENTIAL_WIRE = {
   provider: 'openai',
   key_hint: '****WXYZ',
-  key_id: 'k2',
+  key_id: null,
+  kek_provider: 'azure-keyvault',
+  kek_ref: 'azure-keyvault:RSA-OAEP-256:https://ps-kek.vault.azure.net/keys/kek/0123',
   created_at: '2026-11-01T10:00:00Z',
   rotated_at: null,
 };
@@ -22,7 +24,9 @@ const CREDENTIAL_WIRE = {
 const CREDENTIAL: ProviderCredential = {
   provider: 'openai',
   keyHint: '****WXYZ',
-  keyId: 'k2',
+  keyId: null,
+  kekProvider: 'azure-keyvault',
+  kekRef: 'azure-keyvault:RSA-OAEP-256:https://ps-kek.vault.azure.net/keys/kek/0123',
   createdAt: '2026-11-01T10:00:00Z',
   rotatedAt: null,
 };
