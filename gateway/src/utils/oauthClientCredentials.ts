@@ -8,7 +8,11 @@
  *   isSafeUpstreamURL (no internal or metadata hosts). When the operator sets
  *   OAUTH_TOKEN_URL_ALLOWED_HOSTS the host must be on that list; otherwise IP
  *   literals, loopback, single-label, `*.svc` and internal-TLD names are
- *   refused too. Redirects are not followed. AWS `awsAuthType: oauth`
+ *   refused too. The host is then resolved and refused when it resolves to a
+ *   loopback, link-local or cloud metadata address, and on Node the
+ *   connection is pinned to the checked addresses (#377), unless the operator
+ *   lists it in both OAUTH_TOKEN_URL_ALLOWED_HOSTS and TRUSTED_CUSTOM_HOSTS.
+ *   Redirects are not followed. AWS `awsAuthType: oauth`
  *   (./awsOAuthWebIdentity.ts) fetches its token through here as well.
  * - Tokens are cached per (token URL, client id, client secret, scope,
  *   audience) via a SHA-256 key, so a caller only gets a cached token if it
@@ -18,7 +22,11 @@
  */
 import { Context } from 'hono';
 import { GatewayError } from '../errors/GatewayError';
-import { isSafeUpstreamURL } from '../middlewares/requestValidator';
+import {
+  isSafeUpstreamURL,
+  isTrustedUpstreamHost,
+} from '../middlewares/requestValidator';
+import { isEgressRefused, withEgressGuard } from './egressGuard';
 import { Environment } from './env';
 import { externalServiceFetch } from './fetch';
 
@@ -143,12 +151,41 @@ export async function oauthCacheKey(
   );
 }
 
+/**
+ * #377: the request init for the token URL, with the host resolved and
+ * checked (policy `local`: loopback, link-local and metadata refused) and,
+ * on Node, the connection pinned to the checked addresses. Only a host the
+ * operator names in both OAUTH_TOKEN_URL_ALLOWED_HOSTS and
+ * TRUSTED_CUSTOM_HOSTS skips it, keeping what those settings meant before.
+ */
+async function guardTokenRequest(
+  tokenUrl: string,
+  init: RequestInit,
+  c?: Context | Record<string, any>
+): Promise<RequestInit> {
+  const host = new URL(tokenUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    allowedHosts(c).includes(host) &&
+    isTrustedUpstreamHost(tokenUrl, c as Context)
+  ) {
+    return init;
+  }
+  try {
+    return await withEgressGuard(tokenUrl, init, 'local');
+  } catch (err) {
+    if (isEgressRefused(err))
+      throw new GatewayError('Invalid OAuth token URL', 400);
+    throw new GatewayError('OAuth token request failed', 502);
+  }
+}
+
 async function requestToken(
   tokenUrl: string,
   clientId: string,
   clientSecret: string,
-  scope?: string,
-  audience?: string
+  scope: string | undefined,
+  audience: string | undefined,
+  c?: Context | Record<string, any>
 ): Promise<{ token: string; lifetimeMs: number }> {
   const body = new URLSearchParams({
     grant_type: 'client_credentials',
@@ -158,9 +195,9 @@ async function requestToken(
   if (scope) body.set('scope', scope);
   if (audience) body.set('audience', audience);
 
-  let response: Response;
-  try {
-    response = await externalServiceFetch(tokenUrl, {
+  const init = await guardTokenRequest(
+    tokenUrl,
+    {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -168,8 +205,16 @@ async function requestToken(
       },
       body,
       redirect: 'manual',
-    });
-  } catch {
+    },
+    c
+  );
+  let response: Response;
+  try {
+    response = await externalServiceFetch(tokenUrl, init);
+  } catch (err) {
+    // With a pinning dispatcher the refusal surfaces as a network error.
+    if (isEgressRefused(err))
+      throw new GatewayError('Invalid OAuth token URL', 400);
     throw new GatewayError('OAuth token request failed', 502);
   }
   if (!response.ok) {
@@ -233,7 +278,8 @@ export async function getOAuthClientCredentialsToken(
       oauthClientId,
       oauthClientSecret,
       options.oauthScope,
-      options.oauthAudience
+      options.oauthAudience,
+      c
     )
       .then(({ token, lifetimeMs }) => {
         const skew = Math.min(MAX_REFRESH_SKEW_MS, lifetimeMs / 2);
