@@ -3479,7 +3479,7 @@ components:
         project_id:
           type: string
           format: uuid
-          description: The call's project (the gateway sends its virtual key's project, never a caller-declared one); its own setting applies when it has one. An id that is not one of the tenant's projects is ignored
+          description: The call's project (the gateway sends its virtual key's project, never a caller-declared one). Its own setting applies when it has one, but a setting that logs more than the tenant's applies only when the posting key also holds `virtual-keys:resolve` (the gateway's credential); for other keys only an equal or narrower project setting applies, else the tenant's. An id that is not one of the tenant's projects is ignored
         refused_by:
           type: string
           enum: [guardrails, budget, rate_limit]
@@ -5958,7 +5958,8 @@ paths:
         `x-ps-logging: full`. The tenant is the ingest key's. Counts against
         the tenant's `events` ingest limit, apart from `/ingest/events`.
         With `project_id`, the project's own setting applies when it has
-        one. With `refused_by` (a call the gateway refused before it ran),
+        one; a setting wider than the tenant's only for a key that also
+        holds `virtual-keys:resolve` (the gateway's). With `refused_by` (a call the gateway refused before it ran),
         only metadata is stored, whatever the mode.
       security:
         - TenantApiKey: []

@@ -47,6 +47,17 @@ async def _project(c, token, name=None) -> str:
     return proj.json()["id"]
 
 
+async def _gateway_key(c, token) -> str:
+    """A key as the gateway holds it: ingest and virtual-key resolution."""
+    resp = await c.post(
+        f"{A}/api-keys",
+        headers=H(token),
+        json={"name": f"gw-{uuid.uuid4().hex[:6]}", "scopes": ["ingest:write", "virtual-keys:resolve"]},
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()["key"]
+
+
 def _url(project_id: str) -> str:
     return f"{A}/projects/{project_id}/payload-logging"
 
@@ -103,6 +114,8 @@ async def test_project_setting_owner_rules_audit_and_isolation(rls_db, client): 
         ("inherit", "metadata"), ("metadata", "full"), ("full", "off"), ("off", "inherit"),
     ]
     assert {r.target_id for r in rows} == {pid}
+    assert rows[-1].details["effective_mode"] == "full"
+    assert "effective_mode" not in rows[0].details
 
     # Another tenant's project, and an unknown one, are 404.
     other_boot = await _bootstrap(c, b)
@@ -127,9 +140,16 @@ async def test_ingest_applies_the_calls_project_setting(rls_db, client):  # noqa
     await _set(c, boot, mode="metadata")
     await _set_project(c, boot, logged, mode="full")
     await _set_project(c, boot, silent, mode="off")
+    gw = await _gateway_key(c, boot)
 
-    out = await _ingest(c, KEY_A, "p-full", project_id=logged)
+    # The gateway's key (it resolves virtual-key bindings) applies a project
+    # setting wider than the tenant's.
+    out = await _ingest(c, gw, "p-full", project_id=logged)
     assert out["stored"] and out["mode"] == "full" and out["project_id"] == logged
+    # Any other ingest key does not: the tenant's setting applies.
+    out = await _ingest(c, KEY_A, "p-widen", project_id=logged)
+    assert out["stored"] and out["mode"] == "metadata" and out["project_id"] is None
+    # A narrower project setting applies for every sender.
     out = await _ingest(c, KEY_A, "p-off", project_id=silent)
     assert not out["stored"] and out["reason"] == "off" and out["project_id"] == silent
     # A project without its own setting, an unknown one and none: the tenant's.
@@ -147,13 +167,53 @@ async def test_ingest_applies_the_calls_project_setting(rls_db, client):  # noqa
     rows = {r.call_id: r for r in await _rows(rls_db["plain"], a)}
     assert rows["p-full"].mode == "full" and rows["p-full"].ciphertext
     assert str(rows["p-full"].project_id) == logged
+    assert rows["p-widen"].mode == "metadata" and rows["p-widen"].ciphertext is None
     assert str(rows["p-plain"].project_id) == plain and rows["p-plain"].ciphertext is None
     assert rows["p-unknown"].project_id is None and rows["p-foreign"].project_id is None
     assert "p-off" not in rows
 
     # Turning the project's setting off stops its writes at once.
     await _set_project(c, boot, logged, mode="off")
-    assert (await _ingest(c, KEY_A, "p-full-2", project_id=logged))["reason"] == "off"
+    assert (await _ingest(c, gw, "p-full-2", project_id=logged))["reason"] == "off"
+
+
+async def test_untrusted_senders_get_only_narrower_project_settings(rls_db, client):  # noqa: F811
+    """A tenant logging ``redacted``: an ingest key that is not the gateway's
+    can name a ``full`` project but never gets unredacted content stored;
+    narrower project settings (lower mode, smaller sample, fewer routes)
+    apply to it."""
+    c, a = client, rls_db["a"]
+    boot = await _bootstrap(c, a)
+    await _set(c, boot, mode="redacted", routes=["/v1/*"])
+    wide, narrow, more_routes = [await _project(c, boot) for _ in range(3)]
+    await _set_project(c, boot, wide, mode="full")
+    await _set_project(c, boot, narrow, mode="metadata", routes=["/v1/chat/*"])
+    await _set_project(c, boot, more_routes, mode="redacted", routes=["/v2/*"])
+    ingest_only = (
+        await c.post(f"{A}/api-keys", headers=H(boot), json={"name": "otlp", "scopes": ["ingest:write"]})
+    ).json()["key"]
+    email = "jane.doe@example.com"
+    for key, call in ((KEY_A, "u-legacy"), (ingest_only, "u-ingest")):
+        out = await _ingest(c, key, call, project_id=wide, request={"q": email})
+        assert out["mode"] == "redacted" and out["project_id"] is None
+        out = await _ingest(c, key, call + "-n", project_id=narrow)
+        assert out["mode"] == "metadata" and out["project_id"] == narrow
+        out = await _ingest(c, key, call + "-r", project_id=more_routes, route="/v2/x")
+        assert out["mode"] == "redacted" and out["reason"] == "route_not_logged"
+    rows = {r.call_id: r for r in await _rows(rls_db["plain"], a)}
+    for call in ("u-legacy", "u-ingest"):
+        assert rows[call].mode == "redacted" and rows[call].redactions == {"email": 1}
+        assert rows[call + "-n"].mode == "metadata"
+    async with rls_db["admin"]() as s:
+        dump = (
+            await s.execute(text("SELECT string_agg(t::text, ' ') FROM call_payloads t"))
+        ).scalar_one()
+    assert "jane.doe" not in dump
+
+    # The gateway's key gets the project's full setting.
+    gw = await _gateway_key(c, boot)
+    out = await _ingest(c, gw, "u-gw", project_id=wide)
+    assert out["mode"] == "full" and out["project_id"] == wide
 
 
 async def test_refused_calls_are_metadata_only_never_content(rls_db, client):  # noqa: F811

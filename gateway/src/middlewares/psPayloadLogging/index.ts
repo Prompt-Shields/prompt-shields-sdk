@@ -14,7 +14,10 @@
  * (../policyPull/credentialScope.ts), never the caller's X-PS-Project
  * header, since a project's setting may log more than the tenant's. That
  * project id is posted with each payload so the collector applies the same
- * setting; other calls get the tenant's.
+ * setting; other calls get the tenant's. The collector applies a project
+ * setting wider than the tenant's only when PS_API_KEY also holds
+ * `virtual-keys:resolve` (it cannot tell the gateway from other ingest
+ * senders otherwise).
  *
  * While it is on:
  *   - `psPayloadLogging()` (mounted early in src/index.ts) sets

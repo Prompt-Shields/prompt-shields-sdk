@@ -189,8 +189,10 @@ logs nothing::
 The gateway applies an entry only to a call whose project comes from its
 credential (a virtual key's binding), never from a caller's X-PS-Project
 header (which could otherwise pick a project that logs more), and posts
-that project id with the payload so the collector applies the same
-setting. Gateways that predate it ignore the key and use the tenant's.
+that project id with the payload. The collector applies a project setting
+wider than the tenant's only for a posting key holding
+``virtual-keys:resolve`` (the gateway's), equal or narrower ones for any
+key (collector/payload_policy.py effective_config). Gateways that predate it ignore the key and use the tenant's.
 """
 
 from __future__ import annotations

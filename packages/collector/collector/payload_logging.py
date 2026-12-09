@@ -41,11 +41,16 @@ the tenant's)::
   DELETE /api/v1/admin/projects/{project_id}/payload-logging   (inherit again)
 
 with the same rules (full needs an owner; every change audited as
-``payload_logging.set`` with target ``project``). A call's project is the
-one the gateway took from the caller's virtual key (its binding), never
-from a caller-declared ``X-PS-Project`` header, so a caller cannot pick a
-project whose setting logs more; calls without one get the tenant's
-setting.
+``payload_logging.set`` with target ``project``). The gateway names a
+call's project only from the caller's virtual key (its binding), never from
+a caller-declared ``X-PS-Project`` header. At ingest, a project setting that
+logs more than the tenant's (higher mode, larger sample, more routes, or
+dropping ``on_error_only``; payload_policy.narrower_or_equal) is applied
+only for a sender whose key holds ``virtual-keys:resolve`` (the gateway's
+credential, which resolves those bindings); any other ingest key (OTLP,
+Kong, MCP, SDK senders) can name any project, so for it only a project
+setting equal to or narrower than the tenant's applies, else the tenant's.
+Calls without a project get the tenant's setting.
 
 Ingest (tenant ingest key, scope ``ingest:write``; one call per request)::
 
@@ -59,8 +64,8 @@ in ``metadata`` mode so that no content leaves it; the stored size is
 otherwise measured from the content.
 
 ``project_id`` (optional) is the call's project: its setting applies when
-it has one of its own (an id that is not one of the tenant's projects is
-ignored). ``refused_by`` (optional: ``guardrails``, ``budget`` or
+it has one of its own, within the rule above (an id that is not one of the
+tenant's projects is ignored). ``refused_by`` (optional: ``guardrails``, ``budget`` or
 ``rate_limit``) marks a call the gateway refused before it ran; it is
 stored as a ``metadata`` row whatever the mode, and any content sent with
 it is discarded unread (never redacted, encrypted or written), so blocked
@@ -405,11 +410,18 @@ def _stores_content(config: PayloadLoggingConfig, payload: PayloadIn) -> bool:
 
 
 async def store_payload(
-    db: AsyncSession, tenant_id: UUID, payload: PayloadIn, *, now: datetime | None = None
+    db: AsyncSession,
+    tenant_id: UUID,
+    payload: PayloadIn,
+    *,
+    now: datetime | None = None,
+    trusted: bool = False,
 ) -> IngestResult:
     """Apply the setting (the call's project's, else the tenant's; read
-    now) and store the payload if it says so. Commits."""
-    effective = await effective_config(db, tenant_id, payload.project_id)
+    now) and store the payload if it says so. ``trusted``: the sender may
+    apply a project setting wider than the tenant's
+    (payload_policy.effective_config). Commits."""
+    effective = await effective_config(db, tenant_id, payload.project_id, trusted=trusted)
     config = effective.config
     result = IngestResult(
         call_id=payload.call_id,
@@ -551,7 +563,13 @@ async def ingest_payload(
         raise _problem(400, "Bad Request", "Body is not valid JSON") from None
     payload = parse_payload(body)
     try:
-        result = await store_payload(request.state.db, tenant_id, payload)
+        scopes = getattr(request.state, "tenant_key_scopes", frozenset())
+        result = await store_payload(
+            request.state.db,
+            tenant_id,
+            payload,
+            trusted=tenant_keys.VIRTUAL_KEYS_RESOLVE in scopes,
+        )
     except (
         payload_keys.PayloadKeyUnavailable,
         payload_storage.PayloadStorageError,
@@ -722,6 +740,7 @@ async def _audit_project_set(
     project_id: UUID,
     previous: PayloadLoggingConfig | None,
     config: PayloadLoggingConfig | None,
+    effective_mode: str | None = None,
 ) -> None:
     await audit_trail.record(
         db,
@@ -734,6 +753,7 @@ async def _audit_project_set(
         details={
             "mode": config.mode if config else "inherit",
             "previous_mode": previous.mode if previous else "inherit",
+            **({} if config else {"effective_mode": effective_mode}),
             **(
                 {
                     "sample_rate": config.sample_rate,
@@ -825,7 +845,15 @@ async def delete_project_payload_logging(
         )
     if previous is not None:
         project.payload_logging = None
-        await _audit_project_set(db, request, principal, project_id, previous, None)
+        await _audit_project_set(
+            db,
+            request,
+            principal,
+            project_id,
+            previous,
+            None,
+            effective_mode=config_from_settings(tenant_settings).mode,
+        )
     await db.commit()
     return project_setting_dict(project_id, None, tenant_settings)
 

@@ -88,3 +88,21 @@ def test_project_settings_only_for_projects_that_have_one():
     assert policy_doc.build_bundle(None, {}, {}, None, None) == policy_doc.build_bundle(
         None, {}, {}
     )
+
+
+def test_narrower_or_equal():
+    C = payload_policy.PayloadLoggingConfig
+    nar = payload_policy.narrower_or_equal
+    tenant = C(mode="redacted", sample_rate=0.5, on_error_only=True, routes=("/v1/*",))
+    assert nar(C(mode="off"), tenant) and nar(C(mode="off"), C())
+    assert nar(tenant, tenant)
+    assert nar(C("metadata", 0.1, True, ("/v1/chat/*", "/v1/embeddings")), tenant)
+    assert not nar(C("full", 0.1, True, ("/v1/*",)), tenant)  # higher mode
+    assert not nar(C("redacted", 0.6, True, ("/v1/*",)), tenant)  # larger sample
+    assert not nar(C("redacted", 0.5, False, ("/v1/*",)), tenant)  # drops on_error_only
+    assert not nar(C("redacted", 0.5, True, ()), tenant)  # every route
+    assert not nar(C("redacted", 0.5, True, ("/v2/*",)), tenant)
+    assert not nar(C("metadata"), C())  # tenant off
+    exact = C(mode="full", routes=("/v1/chat/completions",))
+    assert nar(C(mode="full", routes=("/v1/chat/completions",)), exact)
+    assert not nar(C(mode="full", routes=("/v1/chat/*",)), exact)

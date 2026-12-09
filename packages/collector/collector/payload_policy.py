@@ -174,25 +174,62 @@ async def held_tenant_ids(db) -> set[UUID]:
     return {tid for tid, tenant_settings in rows if on_legal_hold(tenant_settings or {})}
 
 
+MODE_RANK = {mode: i for i, mode in enumerate(MODES)}
+
+
+def _route_covered(pattern: str, patterns: tuple[str, ...]) -> bool:
+    """Whether every route ``pattern`` matches is matched by ``patterns``."""
+    if not patterns:
+        return True
+    if pattern.endswith("*"):
+        prefix = pattern[:-1]
+        return any(p.endswith("*") and prefix.startswith(p[:-1]) for p in patterns)
+    return route_logged(pattern, patterns)
+
+
+def narrower_or_equal(project: PayloadLoggingConfig, tenant: PayloadLoggingConfig) -> bool:
+    """Whether ``project`` logs nothing ``tenant`` would not: no higher mode,
+    no larger sample (the same hash, so a subset), not dropping
+    ``on_error_only``, and only routes the tenant logs."""
+    if project.mode == "off":
+        return True
+    if tenant.mode == "off" or MODE_RANK[project.mode] > MODE_RANK[tenant.mode]:
+        return False
+    if project.sample_rate > tenant.sample_rate:
+        return False
+    if tenant.on_error_only and not project.on_error_only:
+        return False
+    if tenant.routes and not project.routes:
+        return False
+    return all(_route_covered(p, tenant.routes) for p in project.routes)
+
+
 @dataclass(frozen=True)
 class EffectiveConfig:
     """The setting a call is logged under: its project's own, else the
     tenant's. ``project_id`` is the call's project when it is one of the
     tenant's (whether or not it has a setting of its own); ``from_project``
-    says whose setting applies."""
+    says whose setting applies; ``widening_refused`` that the project's own
+    setting logs more than the tenant's and the sender was not trusted to
+    apply it (the tenant's applied instead)."""
 
     config: PayloadLoggingConfig
     tenant_settings: dict
     project_id: UUID | None = None
     from_project: bool = False
+    widening_refused: bool = False
 
 
 async def effective_config(
-    db, tenant_id: UUID, project_id: UUID | None = None
+    db, tenant_id: UUID, project_id: UUID | None = None, *, trusted: bool = False
 ) -> EffectiveConfig:
     """Read now (no cache), so a change applies to the next call. A project
     id that is not one of the tenant's is ignored (the tenant's setting
-    applies)."""
+    applies). A project setting that logs more than the tenant's
+    (narrower_or_equal) applies only when ``trusted``: the sender's key is
+    the gateway's (it holds ``virtual-keys:resolve``, so its project_id
+    comes from a virtual key's binding). Any other ingest key can name any
+    project, so for it the tenant's setting applies instead."""
     tenant_settings = (
         await db.execute(select(Tenant.settings).where(Tenant.id == tenant_id))
     ).scalar_one_or_none() or {}
@@ -211,4 +248,6 @@ async def effective_config(
     own = project_config(row.payload_logging)
     if own is None:
         return EffectiveConfig(tenant_config, tenant_settings, row.id)
+    if not trusted and not narrower_or_equal(own, tenant_config):
+        return EffectiveConfig(tenant_config, tenant_settings, row.id, widening_refused=True)
     return EffectiveConfig(own, tenant_settings, row.id, from_project=True)
