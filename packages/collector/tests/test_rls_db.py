@@ -61,6 +61,7 @@ from db.models import (
     PolicyVersion,
     Principal,
     Project,
+    ProviderCost,
     ProviderCredential,
     ProviderKeyFingerprint,
     RetentionAuditLog,
@@ -241,6 +242,18 @@ async def _seed(factory, tenant_id, name: str, partner_key: str) -> None:
                     dedupe_key=f"seed-{name}",
                     period="2026-01",
                     event_id=uuid.uuid4(),
+                ),
+                ProviderCost(
+                    id=uuid.uuid4(),
+                    tenant_id=tenant_id,
+                    provider="openai",
+                    day=date(2026, 1, 15),
+                    line_item=f"seed-{name}, input",
+                    model=f"seed-{name}",
+                    cost_type="tokens",
+                    amount=1,
+                    currency="usd",
+                    pulled_at=datetime(2026, 1, 16, tzinfo=UTC),
                 ),
                 TenantApiKey(
                     tenant_id=tenant_id,
@@ -1233,6 +1246,55 @@ async def test_cost_reconciliation_job_and_partner_api_under_rls(rls_db, caplog)
         row = await cost_reconciliation._load(s, a, row_id)
         assert row is not None and row.acknowledged_by == "partner:test"
 
+
+
+async def test_invoice_reconciliation_reads_only_own_cost_reports_under_rls(rls_db):
+    """Both tenants report $1.00 of gpt-4o and the provider metered the same
+    usage; A's cost report bills $10.00, B's $1.00. Under RLS each run sees
+    its own cost report only, and a cross-tenant cost row is refused."""
+    a, b = rls_db["a"], rls_db["b"]
+    async with rls_db["admin"]() as s:
+        for tenant_id, billed in ((a, "10.00"), (b, "1.00")):
+            sdk = AIAsset(tenant_id=tenant_id, vendor="openai", model="gpt-4o",
+                          discovery_source=["sdk"])
+            pull = AIAsset(tenant_id=tenant_id, vendor="openai", model="gpt-4o",
+                           discovery_source=["platform_signal"])
+            s.add_all([sdk, pull])
+            await s.flush()
+            ts = datetime(2026, 10, 5, tzinfo=UTC)
+            s.add_all([
+                AIUsageEvent(tenant_id=tenant_id, asset_id=sdk.id, source="sdk", timestamp=ts,
+                             tokens_in=200_000, tokens_out=50_000, cost=1),
+                AIUsageEvent(tenant_id=tenant_id, asset_id=pull.id, source="platform_signal",
+                             timestamp=ts, tokens_in=200_000, tokens_out=50_000),
+                ProviderCost(id=uuid.uuid4(), tenant_id=tenant_id, provider="openai",
+                             day=date(2026, 10, 5), line_item="gpt-4o-2024-08-06, input",
+                             model="gpt-4o-2024-08-06", cost_type="tokens",
+                             amount=billed, currency="usd",
+                             pulled_at=datetime(2026, 10, 6, tzinfo=UTC)),
+            ])
+        await s.commit()
+
+    summary = await cost_reconciliation.run_all_tenants(
+        rls_db["plain"], month=date(2026, 10, 1), now=datetime(2026, 11, 2, tzinfo=UTC))
+    assert summary["tenants"][str(a)]["invoices"]["openai"]["invoiced_usd"] == 10.0
+    assert summary["tenants"][str(b)]["invoices"]["openai"]["invoiced_usd"] == 1.0
+    assert summary["tenants"][str(a)]["flagged"] == 1
+    assert summary["tenants"][str(b)]["flagged"] == 0
+
+    async with rls_db["plain"]() as s:
+        await rls.set_tenant(s, a)
+        rows = (await s.execute(text(
+            "SELECT tenant_id, invoice_flagged, invoice_variance_pct FROM cost_reconciliations "
+            "WHERE month = '2026-10-01'"
+        ))).all()
+        assert [(r.tenant_id, r.invoice_flagged) for r in rows] == [(a, True)]
+        assert rows[0].invoice_variance_pct == pytest.approx(-90.0)
+        s.add(ProviderCost(id=uuid.uuid4(), tenant_id=b, provider="openai",
+                           day=date(2026, 10, 6), line_item="evil", cost_type="other",
+                           amount=1, currency="usd", pulled_at=datetime(2026, 10, 7, tzinfo=UTC)))
+        with pytest.raises(DBAPIError, match="row-level security"):
+            await s.flush()
 
 async def test_usage_rollup_job_and_series_under_rls(rls_db, caplog):
     a, b = rls_db["a"], rls_db["b"]

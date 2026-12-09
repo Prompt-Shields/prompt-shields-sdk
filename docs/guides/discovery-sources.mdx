@@ -373,6 +373,8 @@ Add `owner_label_emails` by hand if you use owner labels; it works as in the pul
 
 The OpenAI organization usage API and the Anthropic Admin usage report list usage per project or workspace, API key and model, including keys nobody instrumented. The collector pulls them and turns each (project/workspace, key, model) into an asset with `discovery_source: ["platform_signal"]` (`medium` confidence until another source corroborates it) and `calling_service` `openai:project=<id>:key=<key id>` or `anthropic:workspace=<id>:key=<key id>`, with one usage event per day. Run it with `python -m collector.provider_usage_admin --tenant <uuid> [--days 7]` or `POST /api/v1/admin/provider-usage/pull` (`Authorization: Bearer $PS_ADMIN_TOKEN`, `{"tenant_id": "<uuid>"}`).
 
+With the same key, each pull also reads the provider's **cost report** for the window (OpenAI `GET /v1/organization/costs`, Anthropic `GET /v1/organizations/cost_report`): what the provider bills per day, project or workspace and line item, stored in `provider_costs` for the [invoice side of the monthly cost reconciliation](/guides/negotiated-prices#invoice-reconciliation). A provider's pull result reports it under `costs`; a failing cost pull (for example a key without cost access) is reported there and keeps the usage.
+
 ### Scheduling the pull
 
 To pull every tenant that has a stored credential or a `PS_PROVIDER_ADMIN_KEYS` entry, use one of these:
@@ -384,7 +386,7 @@ The collector lists the tenants through a logged row-level-security bypass (`pro
 
 ### Admin credentials (stored encrypted, write-only)
 
-Use an OpenAI admin key and an Anthropic Admin API key, the most restricted the provider lets you create (read-only where offered). The collector only sends `GET` requests to the usage endpoints, but it cannot limit what the key itself allows. A tenant admin (tenant API key, `/api/v1/admin/...`) or a partner granted `provider-credentials:manage` (`/partner/v1/...`) stores them:
+Use an OpenAI admin key and an Anthropic Admin API key, the most restricted the provider lets you create (read-only where offered). The collector only sends `GET` requests to the usage and cost endpoints, but it cannot limit what the key itself allows. A tenant admin (tenant API key, `/api/v1/admin/...`) or a partner granted `provider-credentials:manage` (`/partner/v1/...`) stores them:
 
 ```bash
 curl -X POST "$COLLECTOR/api/v1/admin/provider-credentials/openai" \
