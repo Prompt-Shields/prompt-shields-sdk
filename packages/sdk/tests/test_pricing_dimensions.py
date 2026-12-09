@@ -272,3 +272,88 @@ def test_streamed_anthropic_1h_cache_and_web_search():
     assert event["tokens_cache_write_1h"] == 8000
     assert event["web_search_requests"] == 3
     assert event["cost"] == pytest.approx(0.099)
+
+
+# --- Anthropic fast mode, long-context tiers, Responses reported cost --------
+
+
+def test_anthropic_fast_mode_is_recorded_and_unmetered_without_fast_rates():
+    usage = NS(input_tokens=1000, output_tokens=1000, service_tier="standard",
+               speed="fast")
+    response = NS(model="claude-opus-4-7", content=[], usage=usage)
+    assert AnthropicAdapter().extract(response)["service_tier"] == "fast"
+    client, events = _client("anthropic", response)
+    client.chat.completions.create(model="claude-opus-4-7", messages=MESSAGES)
+    # No fast-mode price in the catalog: unmetered, not the standard rate.
+    assert events[0]["service_tier"] == "fast"
+    assert events[0]["cost"] is None
+
+
+def test_anthropic_standard_speed_is_priced_at_standard_rates():
+    usage = NS(input_tokens=1000, output_tokens=1000, service_tier="standard",
+               speed="standard")
+    response = NS(model="claude-sonnet-4-20250514", content=[], usage=usage)
+    client, events = _client("anthropic", response)
+    client.chat.completions.create(
+        model="claude-sonnet-4-20250514", messages=MESSAGES
+    )
+    assert events[0]["service_tier"] == "standard"
+    assert events[0]["cost"] == pytest.approx(0.018)
+
+
+def test_streamed_fast_mode_survives_a_later_plain_tier():
+    chunks = [
+        NS(type="message_start", message=NS(
+            model="claude-opus-4-7",
+            usage=NS(input_tokens=1000, output_tokens=1, service_tier="standard",
+                     speed="fast"),
+        )),
+        NS(type="content_block_delta", index=0, delta=NS(text="hi")),
+        NS(type="message_delta", delta=NS(stop_reason="end_turn"),
+           usage=NS(output_tokens=1000, service_tier="standard")),
+        NS(type="message_stop"),
+    ]
+    client, events = _client("anthropic", _stream(chunks))
+    list(client.chat.completions.create(
+        model="claude-opus-4-7", messages=MESSAGES, stream=True
+    ))
+    assert events[0]["service_tier"] == "fast"
+    assert events[0]["cost"] is None
+
+
+def test_fast_rates_price_fast_mode(monkeypatch):
+    from prompt_shields import pricing
+
+    monkeypatch.setitem(
+        pricing.SERVICE_TIER_PRICING, ("anthropic", "claude-opus-4-7"),
+        {"fast": (0.03, 0.15)},
+    )
+    # 1000 x $30 + 1000 x $150, cache reads scaled by fast / standard input
+    assert estimate_cost(
+        "anthropic", "claude-opus-4-7", 1000, 1000, service_tier="fast"
+    ) == pytest.approx(0.18)
+    assert estimate_cost(
+        "anthropic", "claude-opus-4-7", 2000, 1000, tokens_cached=1000,
+        service_tier="fast",
+    ) == pytest.approx(0.03 + 0.003 + 0.15)
+
+
+def test_long_context_band_tier_rates():
+    # GPT-5.4 above 272k: batch and flex have their own band rates.
+    assert estimate_cost(
+        "openai", "gpt-5.4", 300_000, 2000, service_tier="flex"
+    ) == pytest.approx(300_000 * 2.5e-6 + 2000 * 11.25e-6)
+    # Priority has no band rate: unmetered.
+    assert estimate_cost(
+        "openai", "gpt-5.4", 300_000, 2000, service_tier="priority"
+    ) is None
+    # At the threshold the standard tier rates apply.
+    assert estimate_cost(
+        "openai", "gpt-5.4", 272_000, 2000, service_tier="priority"
+    ) == pytest.approx(272_000 * 5e-6 + 2000 * 30e-6)
+
+
+def test_responses_provider_reported_cost():
+    usage = NS(input_tokens=1000, output_tokens=500, cost=0.0042)
+    fields = _extract_responses(NS(usage=usage, output=[], model="x/y"))
+    assert fields["provider_cost"] == 0.0042

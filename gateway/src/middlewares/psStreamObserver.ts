@@ -106,10 +106,22 @@ export interface UsageDetails {
   /** 1-hour TTL cache writes, a subset of tokens_cache_write (Anthropic). */
   tokens_cache_write_1h?: number;
   tokens_reasoning?: number;
+  /** Audio tokens, subsets of tokens_in / tokens_out (OpenAI audio models). */
+  tokens_audio_in?: number;
+  tokens_audio_out?: number;
+  /** Server-side web searches billed per request (Anthropic). */
+  web_search_requests?: number;
+  /** The provider's tier; "fast" for Anthropic fast mode (`usage.speed`). */
   service_tier?: string;
   /** Cost the provider billed, in USD (OpenRouter `usage.cost`). */
   provider_cost?: number;
 }
+
+/**
+ * The service tier a call that ran in Anthropic fast mode is recorded and
+ * priced at (SDK providers.py FAST_SERVICE_TIER).
+ */
+export const FAST_SERVICE_TIER = 'fast';
 
 /** Costs at or above this (USD) do not fit the collector's cost column. */
 export const MAX_PROVIDER_COST = 10_000;
@@ -125,7 +137,10 @@ const count = (v: unknown) =>
  * `cache_*_input_tokens`), Responses (`input_tokens_details`,
  * `output_tokens_details`) and Anthropic Messages (`cache_read_input_tokens`,
  * `cache_creation_input_tokens`, `cache_creation.ephemeral_1h_input_tokens`,
- * `service_tier`). Absent values are left out.
+ * `server_tool_use.web_search_requests`, `service_tier`, `speed`), plus
+ * OpenAI audio token details. Absent values are left out; as in the SDK,
+ * zero audio and web search counts are not reported, and fast mode
+ * (`speed: "fast"`) is reported as service tier "fast".
  */
 export function usageDetailsOf(u: any): UsageDetails {
   if (!u || typeof u !== 'object') return {};
@@ -144,10 +159,22 @@ export function usageDetailsOf(u: any): UsageDetails {
     tokens_reasoning:
       count(u.completion_tokens_details?.reasoning_tokens) ??
       count(u.output_tokens_details?.reasoning_tokens),
+    tokens_audio_in:
+      count(u.prompt_tokens_details?.audio_tokens) ||
+      count(u.input_tokens_details?.audio_tokens) ||
+      undefined,
+    tokens_audio_out:
+      count(u.completion_tokens_details?.audio_tokens) ||
+      count(u.output_tokens_details?.audio_tokens) ||
+      undefined,
+    web_search_requests:
+      count(u.server_tool_use?.web_search_requests) || undefined,
     service_tier:
-      typeof u.service_tier === 'string' && u.service_tier
-        ? u.service_tier
-        : undefined,
+      u.speed === 'fast'
+        ? FAST_SERVICE_TIER
+        : typeof u.service_tier === 'string' && u.service_tier
+          ? u.service_tier
+          : undefined,
     // Bounded by the collector's cost column (Numeric(10, 6)): a larger
     // value would fail the insert and lose the whole event.
     provider_cost:
@@ -161,12 +188,18 @@ export function usageDetailsOf(u: any): UsageDetails {
   return definedOnly(out);
 }
 
-/** `a` with every defined value of `b` laid over it. */
+/**
+ * `a` with every defined value of `b` laid over it. Fast mode, once seen,
+ * stays: Anthropic reports `speed` on some stream events only.
+ */
 export function mergeUsageDetails(
   a: UsageDetails | undefined,
   b: UsageDetails
 ): UsageDetails {
-  return { ...(a ?? {}), ...definedOnly(b) };
+  const out = { ...(a ?? {}), ...definedOnly(b) };
+  if (a?.service_tier === FAST_SERVICE_TIER)
+    out.service_tier = FAST_SERVICE_TIER;
+  return out;
 }
 
 function definedOnly<T extends object>(o: T): T {

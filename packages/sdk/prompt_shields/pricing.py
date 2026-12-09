@@ -21,15 +21,19 @@ vendor defaults below, `(input_per_1k, output_per_1k, cached_input_per_1k)`,
 
 Further pricing dimensions (#71):
 - `service_tier`: a model's own tier rates from the catalog
-  (`SERVICE_TIER_PRICING`: batch, flex and priority input / output / cache
-  read) win; otherwise batch and flex traffic is discounted by
+  (`SERVICE_TIER_PRICING`: batch, flex, priority and fast input / output /
+  cache read; `LONG_CONTEXT_TIER_PRICING` inside a long-context band) win; otherwise batch and flex traffic is discounted by
   `SERVICE_TIER_MULTIPLIER`. A tier with no known price (e.g. OpenAI
-  `priority` on a model the catalog has no priority rates for, `scale`)
-  returns None rather than a wrong standard-rate number.
+  `priority` on a model the catalog has no priority rates for, `scale`,
+  Anthropic fast mode on a model with no fast rates) returns None rather
+  than a wrong standard-rate number. Anthropic reports fast mode as
+  `usage.speed == "fast"`; the adapters record it as service tier "fast".
 - 1-hour cache writes (`tokens_cache_write_1h`, a subset of
   `tokens_cache_write`) at their own rate.
-- Long-context bands (`LONG_CONTEXT_PRICING`): prompts above a threshold are
-  priced at the band's rates. Applies to the default table only.
+- Long-context bands (`LONG_CONTEXT_PRICING`): prompts above a threshold
+  (200k for Claude Sonnet 4 / 4.5 and Gemini 2.5 Pro, 272k for GPT-5.4) are
+  priced at the band's rates, through vendor fallbacks too (Claude on
+  Vertex AI and Bedrock). Applies to the default table only.
 - Audio tokens (`tokens_audio_in` / `tokens_audio_out`, subsets of
   `tokens_in` / `tokens_out`) at `AUDIO_PRICING` rates. Audio tokens on a model
   with no audio rate return None.
@@ -94,6 +98,14 @@ WEB_SEARCH_FEE: dict[str, float] = {
 # Sonnet 4 / 4.5 above 200k prompt tokens.
 LONG_CONTEXT_PRICING: dict[tuple[str, str], tuple[int, tuple[float, ...]]] = (
     _catalog.long_context_pricing()
+)
+
+# Service-tier rates inside a long-context band, as SERVICE_TIER_PRICING
+# (catalog `*_above_<N>k_tokens_batches` / `_flex` / `_priority` / `_fast`,
+# e.g. GPT-5.4 batch above 272k prompt tokens). A tier the band does not
+# price falls back to SERVICE_TIER_MULTIPLIER on the band's rates.
+LONG_CONTEXT_TIER_PRICING: dict[tuple[str, str], dict[str, tuple[float, ...]]] = (
+    _catalog.long_context_tier_pricing()
 )
 
 # Per-model service-tier rates, {(vendor, model): {tier: (input_per_1k,
@@ -372,11 +384,13 @@ def estimate_cost(
         pricing_vendor, rates
     )
 
-    # A model's own tier rates replace the standard ones; what the tier does
-    # not price is scaled by tier input / standard input. Else a multiplier.
+    # A model's own tier rates (inside its long-context band when the prompt
+    # is above it) replace the standard ones; what the tier does not price is
+    # scaled by tier input / standard input. Else a multiplier.
     tier_rates = None
-    if pricing_table is None and not long_context and pricing_vendor == vendor:
-        tier_rates = SERVICE_TIER_PRICING.get((vendor, model), {}).get(service_tier)
+    if pricing_table is None and pricing_vendor == vendor:
+        by_tier = LONG_CONTEXT_TIER_PRICING if long_context else SERVICE_TIER_PRICING
+        tier_rates = by_tier.get((vendor, model), {}).get(service_tier)
     scale = 1.0
     if tier_rates is not None:
         tier = 1.0
