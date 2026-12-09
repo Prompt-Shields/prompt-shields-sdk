@@ -1,6 +1,8 @@
 /**
  * The examples from docs/sdks/typescript.mdx, run against a mocked fetch.
  * Code inside each block is copied from the docs; keep them in step.
+ * The Quick Start is not copied: test/quickstart.test.ts reads it out of
+ * the docs page and runs it verbatim.
  */
 import { PartnerClient, APIError, RateLimitError } from '../src';
 import type {
@@ -44,44 +46,6 @@ describe('docs/sdks/typescript.mdx', () => {
     });
   });
   afterEach(() => jest.restoreAllMocks());
-
-  it('Quick Start', async () => {
-    routeFetch((url) => {
-      if (url.pathname === '/partner/v1/assets') {
-        expect(url.searchParams.get('business_unit')).toBe('HR');
-        expect(url.searchParams.get('confidence')).toBe('high');
-        return onePage([asset('1')]);
-      }
-      if (url.pathname === '/partner/v1/changes') {
-        expect(url.searchParams.get('since')).toBe('2026-03-25T10:00:00Z');
-        return onePage([{ change_type: 'created', asset: asset('2', { use_case_name: 'contract-review' }), changed_at: null, changed_fields: null }]);
-      }
-      throw new Error(`unexpected ${url}`);
-    });
-
-    // ---- begin docs ----
-    const client = new PartnerClient({
-      clientId: 'ps-partner-ardoq-abc123',
-      clientSecret: 'sk-partner-secret-xyz789',
-      // Or use API key:
-      // apiKey: 'ps-pk-your-key-here',
-    });
-
-    // List all assets
-    const assets = await client.assets.list({ businessUnit: 'HR', confidence: 'high' });
-    for (const asset of assets) {
-      console.log(`${asset.vendor}/${asset.model} - ${asset.useCaseName}`);
-    }
-
-    // Get changes since last sync
-    const changes = await client.changes.list({ since: '2026-03-25T10:00:00Z' });
-    for (const change of changes) {
-      console.log(`${change.changeType}: ${change.asset.useCaseName}`);
-    }
-    // ---- end docs ----
-
-    expect(logs).toEqual(['openai/gpt-4o - interview-screening', 'created: contract-review']);
-  });
 
   it('Pagination', async () => {
     let calls = 0;
