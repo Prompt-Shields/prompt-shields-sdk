@@ -201,6 +201,7 @@ def test_webhook_schemas_match_serializers():
         ("CreatePolicyVersionRequest", policies_api.CreateVersionBody),
         ("ActivatePolicyRequest", policies_api.ActivateBody),
         ("PutPayloadLoggingRequest", payload_logging.PayloadLoggingBody),
+        ("PutProjectPayloadLoggingRequest", payload_logging.ProjectPayloadLoggingBody),
         ("PutLegalHoldRequest", payload_logging.LegalHoldBody),
         ("CreateVirtualKeyRequest", virtual_keys_api.CreateVirtualKeyBody),
         ("UpdateVirtualKeyRequest", virtual_keys_api.UpdateVirtualKeyBody),
@@ -1097,13 +1098,21 @@ def test_payload_logging_schemas_match_serializers():
     row = SimpleNamespace(
         call_id="c", mode="full", received_at=datetime.now(UTC), route=None,
         status_code=200, is_error=False, request_bytes=1, response_bytes=2, redactions={},
+        project_id=None, refused_by=None,
     )
     out = payload_logging.call_payload_dict(row, {"request": 1, "response": 2})
     assert _props("CallPayload") == set(out) == set(SCHEMAS["CallPayload"]["required"])
+    refusals = SCHEMAS["CallPayload"]["properties"]["refused_by"]["enum"]
+    assert [r for r in refusals if r is not None] == list(payload_policy.REFUSALS)
     assert _props("PayloadIngestRequest") == {
         "call_id", "route", "status_code", "error", "user_id", "request", "response",
-        "request_bytes", "response_bytes",
+        "request_bytes", "response_bytes", "project_id", "refused_by",
     }
+    ingest_refusals = SCHEMAS["PayloadIngestRequest"]["properties"]["refused_by"]["enum"]
+    assert ingest_refusals == list(payload_policy.REFUSALS)
+    project = payload_logging.project_setting_dict(uuid.uuid4(), None, {})
+    assert _props("ProjectPayloadLoggingSettings") == set(project)
+    assert set(SCHEMAS["ProjectPayloadLoggingSettings"]["required"]) == set(project)
     op = SPEC["paths"]["/partner/v1/calls/{call_id}"]["get"]
     assert op["security"][0] == {"OAuth2": [payload_logging.READ_SCOPE]}
     assert "/ingest/payloads" in SPEC["paths"]

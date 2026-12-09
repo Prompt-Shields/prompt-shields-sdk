@@ -6,7 +6,10 @@ from __future__ import annotations
 from uuid import UUID
 
 from collector import payload_policy, policy_doc
-from collector.policies_api import gateway_payload_logging
+from collector.policies_api import (
+    gateway_payload_logging,
+    gateway_project_payload_logging,
+)
 
 TENANT = UUID("0b9e2f6c-5a7d-4c1e-9f00-123456789abc")
 
@@ -58,3 +61,30 @@ def test_sampling_vectors_shared_with_the_gateway():
         assert payload_policy.sampled(TENANT, call, v + 1e-12)
         assert not payload_policy.sampled(TENANT, call, v - 1e-12)
     assert sum(payload_policy.sampled(TENANT, f"c{i}", 0.1) for i in range(10_000)) == 991
+
+
+def test_project_settings_only_for_projects_that_have_one():
+    p1, p2, p3 = (str(UUID(int=i)) for i in (1, 2, 3))
+    assert gateway_project_payload_logging(TENANT, {p1: None}) is None
+    out = gateway_project_payload_logging(
+        TENANT,
+        {
+            p1: None,  # inherits: left out
+            p2: {"mode": "off"},
+            p3: {"mode": "metadata", "sample_rate": 0.5, "routes": ["/v1/*"],
+                 "retention_days": 3},
+            "bad": {"mode": "loud"},  # invalid: off, never wider
+        },
+    )
+    assert out == {
+        p2: {"mode": "off"},
+        p3: {"mode": "metadata", "sample_rate": 0.5, "on_error_only": False,
+             "routes": ["/v1/*"], "sample_key": str(TENANT)},
+        "bad": {"mode": "off"},
+    }
+    bundle = policy_doc.build_bundle(None, {}, {}, None, out)
+    assert bundle["payload_logging_projects"] == out
+    assert "payload_logging" not in bundle
+    assert policy_doc.build_bundle(None, {}, {}, None, None) == policy_doc.build_bundle(
+        None, {}, {}
+    )

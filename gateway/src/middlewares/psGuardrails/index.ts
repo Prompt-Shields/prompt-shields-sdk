@@ -56,6 +56,7 @@ import { Context, Next } from 'hono';
 import { mapRequestText } from '../router/pii';
 import { centralGuardrails, hasCentralGuardrails } from '../policyPull/state';
 import { credentialScope } from '../policyPull/credentialScope';
+import { markRefused } from '../psPayloadLogging/refused';
 import { GUARDRAIL_PSEUDONYMISE_KEY } from '../psPseudonymise/contextKeys';
 import { configOverridesPrompt, surfaceOf } from '../psPseudonymise';
 import { hasTokenInput } from '../psPseudonymise/core';
@@ -287,6 +288,8 @@ export function psGuardrails(
       );
       if (tally.denied) {
         record();
+        // Payload logging records the refusal, never the denied input.
+        markRefused(c, 'guardrails');
         return c.json(deniedBody('input'), GUARDRAIL_DENIED_STATUS as any);
       }
       // json() re-reads the cache on every call: point it at the redacted body.

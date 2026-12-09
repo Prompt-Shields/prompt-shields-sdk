@@ -47,6 +47,7 @@
  * apply as one more rule, `virtual-key`, of scope `virtual_key`, whether or
  * not any policy rules exist (virtualKeyLayer).
  */
+import { markRefused } from '../psPayloadLogging/refused';
 import { Context, Next } from 'hono';
 import { env } from 'hono/adapter';
 import { isMcpProxyPath } from '../../mcp/paths';
@@ -487,6 +488,7 @@ export function psRateLimit(options: PsRateLimitOptions = {}) {
       );
     } catch (err) {
       if (!(err instanceof RateLimitStoreUnavailable)) throw err;
+      markRefused(c, 'rate_limit');
       return c.json(
         {
           error: {
@@ -519,6 +521,7 @@ export function psRateLimit(options: PsRateLimitOptions = {}) {
         limit: p.limit,
       };
       c.set(RATE_LIMIT_HIT_KEY, hit);
+      markRefused(c, 'rate_limit');
       rateLimitHitsTotal.inc({
         scope: hit.scope,
         rule: hit.rule,

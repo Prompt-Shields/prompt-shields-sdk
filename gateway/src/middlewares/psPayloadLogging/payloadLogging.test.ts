@@ -22,8 +22,12 @@ import {
   noteCollectorMode,
   payloadLoggingSetting,
   psPayloadLogging,
+  psPayloadLoggingStream,
   resetPayloadLoggingOverride,
 } from './index';
+import { markRefused } from './refused';
+import { VIRTUAL_KEY_CONTEXT } from '../psVirtualKeys';
+import { psGuardrails } from '../psGuardrails';
 import { PayloadSender, payloadBody } from './sender';
 import { GUARDRAIL_SCRUB_KEY } from '../psGuardrails/scrub';
 
@@ -358,10 +362,18 @@ describe('gateway middleware', () => {
 
   function makeApp(
     handler: (c: any) => Response | Promise<Response>,
-    scrub?: (obj: any) => boolean
+    scrub?: (obj: any) => boolean,
+    vk?: { project_id?: string; team_id?: string; user_id?: string }
   ) {
     const app = new Hono();
     app.use('*', psPayloadLogging());
+    if (vk)
+      // What psVirtualKeys keeps for a call made with a virtual key.
+      app.use('*', async (c: any, next) => {
+        c.set(VIRTUAL_KEY_CONTEXT, { virtualKey: { id: 'vk-1', ...vk } });
+        await next();
+      });
+    app.use('*', psPayloadLoggingStream());
     if (scrub)
       app.use('*', async (c: any, next) => {
         c.set(GUARDRAIL_SCRUB_KEY, scrub);
@@ -646,5 +658,239 @@ describe('gateway middleware', () => {
       choices: [{ message: { content: 'ok' } }],
     });
     await flush();
+  });
+
+  const PROJECT = '7d3f8c1a-2b4e-4f60-9a1b-0c2d3e4f5a6b';
+  const OTHER = '11111111-2222-4333-8444-555555555555';
+  const activateWithProjects = (
+    tenant: Record<string, unknown> | undefined,
+    projects: Record<string, unknown>
+  ) =>
+    setCentralPolicy(
+      parsePolicyBundle({
+        ...bundle(tenant),
+        payload_logging_projects: projects,
+      })
+    );
+
+  test("a project's own setting applies only to a credential-bound project", async () => {
+    // Tenant off, the project logs in full.
+    activateWithProjects(undefined, { [PROJECT]: SETTING({ mode: 'full' }) });
+    const answer = { model: 'gpt-4o', choices: [] };
+    const keyed = makeApp(json(answer), undefined, { project_id: PROJECT });
+    const res = await post(keyed, undefined, { 'x-ps-call-id': 'call-p1' });
+    await res.text();
+    await flush();
+    expect(res.headers.get(LOGGING_HEADER)).toBe('full');
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      call_id: 'call-p1',
+      project_id: PROJECT,
+    });
+
+    // Naming the project in a header widens nothing: the tenant's (off).
+    posted = [];
+    const plain = makeApp(json(answer));
+    const named = await post(plain, undefined, { 'x-ps-project': PROJECT });
+    await named.text();
+    await flush();
+    expect(posted).toHaveLength(0);
+    expect(named.headers.get(LOGGING_HEADER)).toBeNull();
+
+    // A key bound to another project gets the tenant's setting.
+    const other = makeApp(json(answer), undefined, { project_id: OTHER });
+    await (await post(other)).text();
+    await flush();
+    expect(posted).toHaveLength(0);
+  });
+
+  test('a project set to off is not logged while the tenant is; header calls keep the tenant setting', async () => {
+    activateWithProjects(SETTING({ mode: 'metadata' }), {
+      [PROJECT]: { mode: 'off' },
+    });
+    expect(payloadLoggingSetting(PROJECT)).toBeUndefined();
+    expect(payloadLoggingSetting()?.mode).toBe('metadata');
+    const keyed = makeApp(json({ choices: [] }), undefined, {
+      project_id: PROJECT,
+    });
+    await (await post(keyed)).text();
+    const plain = makeApp(json({ choices: [] }));
+    await (await post(plain, undefined, { 'x-ps-project': PROJECT })).text();
+    await flush();
+    expect(posted).toHaveLength(1);
+    expect(posted[0].project_id).toBeUndefined();
+    expect(posted[0].request).toBeNull();
+  });
+
+  test('payload_logging_projects is validated with the bundle', () => {
+    expect(() =>
+      parsePolicyBundle({
+        ...bundle(),
+        payload_logging_projects: { [PROJECT]: { mode: 'loud' } },
+      })
+    ).toThrow(PolicyBundleError);
+    expect(() =>
+      parsePolicyBundle({
+        ...bundle(),
+        payload_logging_projects: { 'not a project': SETTING() },
+      })
+    ).toThrow(PolicyBundleError);
+    expect(() =>
+      parsePolicyBundle({ ...bundle(), payload_logging_projects: [] })
+    ).toThrow(PolicyBundleError);
+    const parsed = parsePolicyBundle({
+      ...bundle(),
+      payload_logging_projects: { [PROJECT]: { mode: 'off' } },
+    });
+    expect(parsed.projectPayloadLogging).toEqual({ [PROJECT]: null });
+  });
+
+  test("collector answers correct the mode of the setting's own scope", async () => {
+    activateWithProjects(SETTING({ mode: 'redacted' }), {
+      [PROJECT]: SETTING({ mode: 'full' }),
+    });
+    noteCollectorMode('off', PROJECT);
+    expect(payloadLoggingSetting(PROJECT)).toBeUndefined();
+    expect(payloadLoggingSetting()?.mode).toBe('redacted');
+    noteCollectorMode('metadata', null);
+    expect(payloadLoggingSetting()?.mode).toBe('metadata');
+    expect(payloadLoggingSetting(PROJECT)).toBeUndefined();
+    // A project the bundle has no setting for is not corrected.
+    noteCollectorMode('full', OTHER);
+    expect(payloadLoggingSetting(OTHER)?.mode).toBe('metadata');
+  });
+
+  /** An app whose `refuse` middleware answers for the call, as budgets do. */
+  function refusingApp(
+    refusal: 'guardrails' | 'budget' | 'rate_limit',
+    status = 429,
+    vk?: { project_id?: string; user_id?: string }
+  ) {
+    const app = new Hono();
+    app.use('*', psPayloadLogging());
+    if (vk)
+      app.use('*', async (c: any, next) => {
+        c.set(VIRTUAL_KEY_CONTEXT, { virtualKey: { id: 'vk-1', ...vk } });
+        await next();
+      });
+    app.use('*', psPayloadLoggingStream());
+    app.use('*', async (c: any) => {
+      markRefused(c, refusal);
+      return c.json({ error: { message: 'refused: a@b.co' } }, status as any);
+    });
+    app.use('*', psTelemetry());
+    app.post('/v1/chat/completions', json({ choices: [] }));
+    return app;
+  }
+
+  test.each(['metadata', 'redacted', 'full'])(
+    'a refused call is logged as metadata only, never its content (%s)',
+    async (mode) => {
+      activate({ mode });
+      const app = refusingApp('rate_limit', 429, { user_id: 'principal:p1' });
+      const res = await post(app, undefined, {
+        'x-ps-call-id': 'call-refused',
+        // The declared size is posted; the body is never read.
+        'content-length': '80',
+      });
+      expect(res.status).toBe(429);
+      expect(res.headers.get('x-ps-call-id')).toBe('call-refused');
+      await res.text();
+      await flush();
+      expect(posted).toHaveLength(1);
+      const [row] = posted;
+      expect(row).toMatchObject({
+        call_id: 'call-refused',
+        route: '/v1/chat/completions',
+        status_code: 429,
+        error: true,
+        user_id: 'principal:p1',
+        request: null,
+        response: null,
+        refused_by: 'rate_limit',
+      });
+      expect(row.request_bytes).toBe(80);
+      // Neither the blocked prompt nor the refusal body leaves the gateway.
+      expect(JSON.stringify(row)).not.toContain('a@b.co');
+      expect(res.headers.get(LOGGING_HEADER)).toBe(
+        mode === 'full' ? 'full' : null
+      );
+    }
+  );
+
+  test("refusals follow the call's setting: off, routes, sampling and the key's project", async () => {
+    const app = refusingApp('budget');
+    await (await post(app)).text();
+    await flush();
+    expect(posted).toHaveLength(0); // off by default
+
+    activate({ routes: ['/v1/embeddings'] });
+    await (await post(app)).text();
+    await flush();
+    expect(posted).toHaveLength(0);
+
+    activate({ sample_rate: 0.5, on_error_only: true });
+    await (await post(app, undefined, { 'x-ps-call-id': 'call-1' })).text();
+    await (await post(app, undefined, { 'x-ps-call-id': 'call-2' })).text();
+    await flush();
+    expect(posted.map((p) => [p.call_id, p.refused_by])).toEqual([
+      ['call-2', 'budget'],
+    ]);
+
+    posted = [];
+    activateWithProjects(undefined, { [PROJECT]: SETTING({ mode: 'full' }) });
+    const keyed = refusingApp('guardrails', 446, { project_id: PROJECT });
+    await (await post(keyed)).text();
+    await (await post(app, undefined, { 'x-ps-project': PROJECT })).text();
+    await flush();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      refused_by: 'guardrails',
+      project_id: PROJECT,
+      request: null,
+      response: null,
+    });
+  });
+
+  test('an input guardrail deny is logged as a refusal without the prompt', async () => {
+    setCentralPolicy(
+      parsePolicyBundle({
+        ...bundle(SETTING({ mode: 'full' })),
+        tenant: {
+          version: 'default@1',
+          sections: {
+            guardrails: {
+              version: 1,
+              rules: [
+                {
+                  id: 'no-pii',
+                  check: 'pii',
+                  action: 'deny',
+                  stages: ['input'],
+                },
+              ],
+            },
+          },
+        },
+      })
+    );
+    const app = new Hono();
+    app.use('*', psPayloadLogging());
+    app.use('*', psPayloadLoggingStream());
+    app.use('*', psGuardrails());
+    app.use('*', psTelemetry());
+    app.post('/v1/chat/completions', json({ choices: [] }));
+    const res = await post(app, undefined, { 'x-ps-call-id': 'call-denied' });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    await res.text();
+    await flush();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      call_id: 'call-denied',
+      refused_by: 'guardrails',
+      request: null,
+      response: null,
+    });
+    expect(JSON.stringify(posted)).not.toContain('a@b.co');
   });
 });

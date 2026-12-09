@@ -32,6 +32,21 @@ keeps only calls with ``error: true`` or a status of 400 or more.
 ``routes`` limits logging to those routes (exact, or a prefix ending in
 ``*``); empty means every route.
 
+A project can have a setting of its own, which replaces the tenant's for
+the project's calls (same fields, no ``retention_days``: retention stays
+the tenant's)::
+
+  GET    /api/v1/admin/projects/{project_id}/payload-logging
+  PUT    /api/v1/admin/projects/{project_id}/payload-logging   {"mode": ...}
+  DELETE /api/v1/admin/projects/{project_id}/payload-logging   (inherit again)
+
+with the same rules (full needs an owner; every change audited as
+``payload_logging.set`` with target ``project``). A call's project is the
+one the gateway took from the caller's virtual key (its binding), never
+from a caller-declared ``X-PS-Project`` header, so a caller cannot pick a
+project whose setting logs more; calls without one get the tenant's
+setting.
+
 Ingest (tenant ingest key, scope ``ingest:write``; one call per request)::
 
   POST /ingest/payloads  {"call_id": "...", "route": "...", "status_code": 200,
@@ -42,6 +57,14 @@ Ingest (tenant ingest key, scope ``ingest:write``; one call per request)::
 give a side's size when its content is left out (null), as the gateway does
 in ``metadata`` mode so that no content leaves it; the stored size is
 otherwise measured from the content.
+
+``project_id`` (optional) is the call's project: its setting applies when
+it has one of its own (an id that is not one of the tenant's projects is
+ignored). ``refused_by`` (optional: ``guardrails``, ``budget`` or
+``rate_limit``) marks a call the gateway refused before it ran; it is
+stored as a ``metadata`` row whatever the mode, and any content sent with
+it is discarded unread (never redacted, encrypted or written), so blocked
+content is never logged.
 
 The tenant's setting is read on every request (no cache), so turning
 logging off stops writes at once. The answer (202) says whether the payload
@@ -91,7 +114,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from db.models import CallPayload, Tenant, uuid7
+from db.models import CallPayload, Project, Tenant, uuid7
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -126,14 +149,17 @@ from collector.payload_policy import (  # noqa: F401 - re-exported
     MIN_RETENTION_DAYS,
     MODES,
     OFF,
+    REFUSALS,
     ROUTE_RE,
     SETTINGS_KEY,
     PayloadLoggingConfig,
     config_from_settings,
     default_retention_days,
+    effective_config,
     legal_hold_since,
     on_legal_hold,
     payload_cutoff,
+    project_config,
     retention_days_for,
     route_logged,
     sampled,
@@ -225,6 +251,8 @@ class IngestResult:
     mode: str = "off"
     reason: str | None = None
     redactions: dict[str, int] = field(default_factory=dict)
+    # The project whose own setting applied (None: the tenant's).
+    project_id: str | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -233,6 +261,7 @@ class IngestResult:
             "mode": self.mode,
             "reason": self.reason,
             "redactions": self.redactions,
+            "project_id": self.project_id,
         }
 
 
@@ -254,6 +283,8 @@ class PayloadIn:
     response: Any
     request_bytes: int | None = None
     response_bytes: int | None = None
+    project_id: UUID | None = None
+    refused_by: str | None = None
 
 
 MAX_DECLARED_BYTES = 2**53 - 1
@@ -276,6 +307,8 @@ def parse_payload(body: Any) -> PayloadIn:
             "response",
             "request_bytes",
             "response_bytes",
+            "project_id",
+            "refused_by",
         }
     )
     if unknown:
@@ -315,6 +348,19 @@ def parse_payload(body: Any) -> PayloadIn:
         ):
             raise _problem(400, "Bad Request", f"{name} must be a non-negative integer")
         declared[name] = value
+    project_id = body.get("project_id")
+    if project_id is not None:
+        try:
+            project_id = UUID(project_id) if isinstance(project_id, str) else None
+        except ValueError:
+            project_id = None
+        if project_id is None:
+            raise _problem(400, "Bad Request", "project_id must be a UUID")
+    refused_by = body.get("refused_by")
+    if refused_by is not None and refused_by not in REFUSALS:
+        raise _problem(
+            400, "Bad Request", f"refused_by must be one of {', '.join(REFUSALS)}"
+        )
     return PayloadIn(
         call_id=call_id,
         route=route,
@@ -325,6 +371,8 @@ def parse_payload(body: Any) -> PayloadIn:
         response=body.get("response"),
         request_bytes=declared["request_bytes"],
         response_bytes=declared["response_bytes"],
+        project_id=project_id,
+        refused_by=refused_by,
     )
 
 
@@ -346,18 +394,28 @@ def skip_reason(
         return "not_error"
     if not sampled(tenant_id, payload.call_id, config.sample_rate):
         return "not_sampled"
-    if config.mode in CONTENT_MODES and not keyring_ready():
+    if _stores_content(config, payload) and not keyring_ready():
         return "encryption_unavailable"
     return None
+
+
+def _stores_content(config: PayloadLoggingConfig, payload: PayloadIn) -> bool:
+    """Whether content is kept: a content mode, and not a refused call."""
+    return config.mode in CONTENT_MODES and payload.refused_by is None
 
 
 async def store_payload(
     db: AsyncSession, tenant_id: UUID, payload: PayloadIn, *, now: datetime | None = None
 ) -> IngestResult:
-    """Apply the tenant's setting (read now) and store the payload if it
-    says so. Commits."""
-    config = config_from_settings(await _tenant_settings(db, tenant_id))
-    result = IngestResult(call_id=payload.call_id, mode=config.mode)
+    """Apply the setting (the call's project's, else the tenant's; read
+    now) and store the payload if it says so. Commits."""
+    effective = await effective_config(db, tenant_id, payload.project_id)
+    config = effective.config
+    result = IngestResult(
+        call_id=payload.call_id,
+        mode=config.mode,
+        project_id=str(effective.project_id) if effective.from_project else None,
+    )
     reason = skip_reason(config, tenant_id, payload)
     if reason is not None:
         result.reason = reason
@@ -369,11 +427,13 @@ async def store_payload(
             )
         return result
 
+    content_kept = _stores_content(config, payload)
     values: dict[str, Any] = {
         "tenant_id": tenant_id,
         "call_id": payload.call_id,
         "received_at": now or datetime.now(UTC),
-        "mode": config.mode,
+        # A refused call is metadata only, whatever the mode.
+        "mode": config.mode if payload.refused_by is None else "metadata",
         "route": payload.route,
         "status_code": payload.status_code,
         "is_error": payload.error,
@@ -384,6 +444,8 @@ async def store_payload(
         "key_id": None,
         "ciphertext": None,
         "user_id_hash": None,
+        "project_id": effective.project_id,
+        "refused_by": payload.refused_by,
     }
     if payload.user_id is not None:
         salt = await user_identity.tenant_salt(db, tenant_id)
@@ -391,7 +453,7 @@ async def store_payload(
     row_id = uuid7()
     token: str | None = None
     store: payload_storage.ObjectStore | None = None
-    if config.mode in CONTENT_MODES:
+    if content_kept:
         content = {"request": payload.request, "response": payload.response}
         if config.mode == "redacted":
             # Before anything is encrypted or written.
@@ -561,21 +623,7 @@ async def get_payload_logging(request: Request, principal: AdminPrincipal = _PRI
 async def put_payload_logging(
     body: PayloadLoggingBody, request: Request, principal: AdminPrincipal = _PRIVACY
 ) -> dict:
-    if body.mode == "full" and not can_manage_owner(principal):
-        raise _problem(
-            403,
-            "Forbidden",
-            "Only a tenant owner may turn on full payload logging (an admin token "
-            "issued for an owner, or one holding every admin scope)",
-        )
-    if body.mode in CONTENT_MODES and not keyring_ready():
-        raise _problem(
-            409,
-            "Conflict",
-            "Payloads are stored encrypted: configure the credential vault KEK "
-            "(PS_CREDENTIAL_KEK_PROVIDER) on the collector before turning on "
-            "redacted or full logging",
-        )
+    _check_mode_allowed(body.mode, principal)
     db = request.state.db
     tenant = await _tenant_for_update(db, principal.tenant_id)
     previous = config_from_settings(tenant.settings or {})
@@ -610,6 +658,176 @@ async def put_payload_logging(
     )
     await db.commit()
     return config.as_dict()
+
+
+class ProjectPayloadLoggingBody(BaseModel):
+    """A project's own setting: the tenant's fields without retention."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["off", "metadata", "redacted", "full"]
+    sample_rate: float = Field(default=1.0, ge=0, le=1)
+    on_error_only: bool = False
+    routes: list[Annotated[str, Field(pattern=r"^[\x21-\x7e]{1,256}$")]] = Field(
+        default_factory=list, max_length=MAX_ROUTES
+    )
+
+
+def project_setting_dict(project_id: UUID, raw: Any, tenant_settings: Any) -> dict:
+    """What a project's calls are logged under: its own setting, or the
+    tenant's (``inherited``)."""
+    own = project_config(raw)
+    config = own if own is not None else config_from_settings(tenant_settings)
+    out = config.as_dict()
+    out.pop("retention_days", None)
+    return {"project_id": str(project_id), "inherited": own is None, **out}
+
+
+async def _project_for_update(db: AsyncSession, tenant_id: UUID, project_id: UUID) -> Project:
+    project = (
+        await db.execute(
+            select(Project)
+            .where(Project.tenant_id == tenant_id, Project.id == project_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if project is None:
+        raise _problem(404, "Not Found", "Project not found")
+    return project
+
+
+def _check_mode_allowed(mode: str, principal: AdminPrincipal) -> None:
+    if mode == "full" and not can_manage_owner(principal):
+        raise _problem(
+            403,
+            "Forbidden",
+            "Only a tenant owner may turn on full payload logging (an admin token "
+            "issued for an owner, or one holding every admin scope)",
+        )
+    if mode in CONTENT_MODES and not keyring_ready():
+        raise _problem(
+            409,
+            "Conflict",
+            "Payloads are stored encrypted: configure the credential vault KEK "
+            "(PS_CREDENTIAL_KEK_PROVIDER) on the collector before turning on "
+            "redacted or full logging",
+        )
+
+
+async def _audit_project_set(
+    db: AsyncSession,
+    request: Request,
+    principal: AdminPrincipal,
+    project_id: UUID,
+    previous: PayloadLoggingConfig | None,
+    config: PayloadLoggingConfig | None,
+) -> None:
+    await audit_trail.record(
+        db,
+        tenant_id=principal.tenant_id,
+        action=SET_ACTION,
+        actor=admin_actor(request, principal),
+        target_type="project",
+        target_id=project_id,
+        status_code=200,
+        details={
+            "mode": config.mode if config else "inherit",
+            "previous_mode": previous.mode if previous else "inherit",
+            **(
+                {
+                    "sample_rate": config.sample_rate,
+                    "on_error_only": config.on_error_only,
+                    "routes": len(config.routes),
+                }
+                if config
+                else {}
+            ),
+        },
+    )
+
+
+@admin_router.get(
+    "/projects/{project_id}/payload-logging",
+    summary="Get a project's payload logging setting",
+)
+async def get_project_payload_logging(
+    project_id: UUID, request: Request, principal: AdminPrincipal = _PRIVACY
+) -> dict:
+    db = request.state.db
+    row = (
+        await db.execute(
+            select(Project.payload_logging).where(
+                Project.tenant_id == principal.tenant_id, Project.id == project_id
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        raise _problem(404, "Not Found", "Project not found")
+    return project_setting_dict(
+        project_id, row.payload_logging, await _tenant_settings(db, principal.tenant_id)
+    )
+
+
+@admin_router.put(
+    "/projects/{project_id}/payload-logging",
+    summary="Set a project's own payload logging setting",
+)
+async def put_project_payload_logging(
+    project_id: UUID,
+    body: ProjectPayloadLoggingBody,
+    request: Request,
+    principal: AdminPrincipal = _PRIVACY,
+) -> dict:
+    _check_mode_allowed(body.mode, principal)
+    db = request.state.db
+    project = await _project_for_update(db, principal.tenant_id, project_id)
+    previous = project_config(project.payload_logging)
+    stored = {
+        "mode": body.mode,
+        "sample_rate": body.sample_rate,
+        "on_error_only": body.on_error_only,
+        "routes": list(body.routes),
+    }
+    project.payload_logging = stored
+    await _audit_project_set(
+        db, request, principal, project_id, previous, project_config(stored)
+    )
+    out = project_setting_dict(project_id, stored, {})
+    await db.commit()
+    return out
+
+
+@admin_router.delete(
+    "/projects/{project_id}/payload-logging",
+    summary="Remove a project's own payload logging setting (inherit the tenant's)",
+)
+async def delete_project_payload_logging(
+    project_id: UUID, request: Request, principal: AdminPrincipal = _PRIVACY
+) -> dict:
+    db = request.state.db
+    project = await _project_for_update(db, principal.tenant_id, project_id)
+    previous = project_config(project.payload_logging)
+    tenant_settings = await _tenant_settings(db, principal.tenant_id)
+    # Inheriting the tenant's full logging turns full logging on for the
+    # project: an owner's decision, as setting it would be.
+    if (
+        previous is not None
+        and previous.mode != "full"
+        and config_from_settings(tenant_settings).mode == "full"
+        and not can_manage_owner(principal)
+    ):
+        raise _problem(
+            403,
+            "Forbidden",
+            "The tenant logs full payloads: only a tenant owner may make this "
+            "project inherit it",
+        )
+    if previous is not None:
+        project.payload_logging = None
+        await _audit_project_set(db, request, principal, project_id, previous, None)
+    await db.commit()
+    return project_setting_dict(project_id, None, tenant_settings)
 
 
 def _legal_hold_dict(tenant_settings: Any) -> dict:
@@ -679,6 +897,8 @@ def call_payload_dict(row: CallPayload, content: dict | None) -> dict:
         "request_bytes": row.request_bytes or 0,
         "response_bytes": row.response_bytes or 0,
         "redactions": dict(row.redactions or {}),
+        "project_id": str(row.project_id) if row.project_id else None,
+        "refused_by": row.refused_by,
         "request": content.get("request") if content else None,
         "response": content.get("response") if content else None,
     }

@@ -51,7 +51,7 @@ import {
 } from './psServedTarget';
 import { RoutePolicy } from './router/types';
 import { centralPolicyVersionFor, centralPriceBook } from './policyPull/state';
-import { capturePayload } from './psPayloadLogging';
+import { boundProjectOf, capturePayload } from './psPayloadLogging';
 import { scrubOutput } from './psGuardrails/scrub';
 import { COST_SOURCE_NEGOTIATED, negotiatedCost } from './policyPull/prices';
 import {
@@ -1074,6 +1074,7 @@ export function psTelemetry() {
         request: requestBody,
         response: stream ? undefined : responseBody,
         stream,
+        project: boundProjectOf(c),
         scrub: (obj) => scrubOutput(c, obj),
       });
       if (payload) waitUntil(payload);

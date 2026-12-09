@@ -136,7 +136,8 @@ async def test_off_by_default_stores_nothing(rls_db, client):  # noqa: F811
     }
     out = await _ingest(c, KEY_A, "c-off")
     assert out == {
-        "call_id": "c-off", "stored": False, "mode": "off", "reason": "off", "redactions": {}
+        "call_id": "c-off", "stored": False, "mode": "off", "reason": "off", "redactions": {},
+        "project_id": None,
     }
     assert await _rows(rls_db["plain"], rls_db["a"]) == []
     # Ingest needs a key; the body is validated without echoing values.
@@ -329,8 +330,10 @@ async def test_partner_read_needs_logs_read_and_every_read_is_audited(rls_db, cl
     assert body["redactions"] == {"phone": 1} and body["error"] is False
     assert set(body) == {
         "call_id", "mode", "received_at", "route", "status_code", "error",
-        "request_bytes", "response_bytes", "redactions", "request", "response",
+        "request_bytes", "response_bytes", "redactions", "project_id", "refused_by",
+        "request", "response",
     }
+    assert body["project_id"] is None and body["refused_by"] is None
     assert "user_id_hash" not in body
     # Not found, and another tenant's call, are 404 and audited too.
     assert (await c.get("/partner/v1/calls/nope", headers=H(PARTNER_KEY_A))).status_code == 404

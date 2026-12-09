@@ -53,6 +53,7 @@
  * REDIS_CONNECTION_STRING is set).
  */
 import { Context, Next } from 'hono';
+import { markRefused } from '../psPayloadLogging/refused';
 import { env } from 'hono/adapter';
 import { isMcpProxyPath } from '../../mcp/paths';
 import { errorBody, oidcIdentityOf } from '../psOidc/identity';
@@ -594,7 +595,8 @@ export function psBudget(options: PsBudgetOptions = {}) {
     // that spend through its pool credentials without being metered here
     // (the pass-through proxy, prompt completions, batches, fine-tuning):
     // otherwise its holder could step around the key's budget there.
-    if (keyBudget && keyBudget.mode !== 'warn' && budgetUnmeteredPath(path))
+    if (keyBudget && keyBudget.mode !== 'warn' && budgetUnmeteredPath(path)) {
+      markRefused(c, 'budget');
       return c.json(
         errorBody(
           "This route is not metered against the virtual key's budget; use a model endpoint (/v1/chat/completions, /v1/messages, /v1/responses, ...)",
@@ -603,6 +605,7 @@ export function psBudget(options: PsBudgetOptions = {}) {
         ),
         403
       );
+    }
     if (isMcpProxyPath(path) || !BILLED_PATHS.has(path)) return next();
     const vars = env<Record<string, string | undefined>>(c);
     const base: BudgetRuntime | null = getBudgetRuntime(vars);
@@ -710,13 +713,15 @@ export function psBudget(options: PsBudgetOptions = {}) {
       res: Response,
       state: 'exceeded' | 'unknown',
       id: string
-    ) =>
-      emitBudgetBlocked(c, res, {
+    ) => {
+      markRefused(c, 'budget');
+      return emitBudgetBlocked(c, res, {
         vendor,
         model: route?.requestedModel ?? body?.model,
         state,
         budgetId: id,
       });
+    };
     const exceeded = (s: Matched, used: number) =>
       blocked(
         budgetExceededResponse(c, s, used, nowMs),

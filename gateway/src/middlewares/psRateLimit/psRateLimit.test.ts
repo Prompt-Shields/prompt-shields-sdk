@@ -5,6 +5,7 @@
  * The Redis store is covered by psRateLimit.redis.test.ts.
  */
 import { Hono } from 'hono';
+import { refusalOf } from '../psPayloadLogging/refused';
 import {
   globToRegExp,
   parseRateLimitSection,
@@ -343,6 +344,23 @@ describe('psRateLimit middleware', () => {
     expect(rateLimitHealth({})).toEqual({
       rate_limits: { source: 'local', rules: 1, store: 'memory' },
     });
+  });
+
+  test('a refused call is marked for payload logging (#352), a served one is not', async () => {
+    setLocalRateLimits(
+      parseRateLimitSection(section([{ id: 'one', scope: 'global', rpm: 1 }]))
+    );
+    const marks: unknown[] = [];
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      await next();
+      marks.push(refusalOf(c));
+    });
+    app.use('*', psRateLimit({ now: () => T0 + 1000 }));
+    app.post('/v1/chat/completions', (c) => c.json({ choices: [] }));
+    expect((await chat(app)).status).toBe(200);
+    expect((await chat(app)).status).toBe(429);
+    expect(marks).toEqual([undefined, 'rate_limit']);
   });
 
   test('match and subjects narrow a rule', async () => {

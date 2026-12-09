@@ -59,6 +59,10 @@ export interface PayloadRecord {
   /** Sizes of the request and response, sent instead of them in `metadata` mode. */
   request_bytes?: number;
   response_bytes?: number;
+  /** The call's credential-bound project, whose own setting may apply. */
+  project_id?: string;
+  /** Set for a call refused before it ran (metadata only, no content). */
+  refused_by?: string;
 }
 
 export interface PayloadSenderOptions {
@@ -69,8 +73,11 @@ export interface PayloadSenderOptions {
   maxBytes?: number;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
-  /** The mode the collector applied, from each 2xx answer. */
-  onMode?: (mode: string) => void;
+  /**
+   * The mode the collector applied, from each 2xx answer, and the project
+   * whose own setting it applied (null: the tenant's).
+   */
+  onMode?: (mode: string, projectId?: string | null) => void;
 }
 
 export interface PayloadSenderStats {
@@ -156,7 +163,7 @@ export class PayloadSender {
 
   static fromEnv(
     env: Record<string, string | undefined>,
-    onMode?: (mode: string) => void
+    onMode?: (mode: string, projectId?: string | null) => void
   ): PayloadSender {
     const base = (env.PS_COLLECTOR_URL || 'http://localhost:8000').replace(
       /\/+$/,
@@ -319,7 +326,11 @@ export class PayloadSender {
         try {
           const answer: any = await resp.json();
           if (answer?.stored === true) this.stored += 1;
-          if (typeof answer?.mode === 'string') this.opts.onMode?.(answer.mode);
+          if (typeof answer?.mode === 'string')
+            this.opts.onMode?.(
+              answer.mode,
+              typeof answer.project_id === 'string' ? answer.project_id : null
+            );
         } catch {
           /* the answer is informational */
         }
