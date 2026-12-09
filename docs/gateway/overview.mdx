@@ -70,14 +70,61 @@ models only, and the response carries `x-ps-models-source: catalog`.
 `PS_MODELS_SOURCE` sets the source: `auto` (default), `catalog` (always; a
 named provider narrows the list) or `provider` (never; no provider is a
 400). With a virtual key that has `allowed_models`, only the models the key
-may call are listed, and retrieving another model is a 404.
+may call are listed, and retrieving another model is a 404. With
+`PS_OIDC_ENABLED`, the caller's policy group works the same way: its
+`models` allowlist (from `PS_OIDC_POLICY` or the central `access` section)
+filters the list and the lookup, on top of any virtual key's, and from the
+catalog its `providers` allowlist also drops other providers' models.
+
+### Claude Code model discovery
+
+Claude Code fills its `/model` picker from the gateway only when
+`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` is set. It is off by default,
+and without it Claude Code never requests `/v1/models` (checked with
+2.1.337 and 2.1.340 against a custom base URL). With it, at each startup Claude Code
+sends `GET /v1/models?limit=1000` with `anthropic-version: 2023-06-01` to
+`ANTHROPIC_BASE_URL`, so the gateway answers in Anthropic's shape. It keeps
+the ids that contain `claude` or `anthropic`, shows each as a "From gateway"
+row in `/model`, and caches the list in `~/.claude/cache/gateway-models.json`
+(under `CLAUDE_CONFIG_DIR` if set). Source:
+[Claude Code gateway compatibility guide, Model discovery](https://code.claude.com/docs/en/llm-gateway-protocol#model-discovery).
+
+```bash
+export ANTHROPIC_BASE_URL=https://gateway.example.com   # no /v1
+export ANTHROPIC_AUTH_TOKEN=<IdP access token or ps-vk-... virtual key>
+export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
+# Optional: name a provider; without one the gateway answers from its catalog.
+export ANTHROPIC_CUSTOM_HEADERS='x-portkey-provider: anthropic'
+# Optional (v2.1.269+): the default timeout is 3 s.
+export CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS=10000
+```
+
+- **Credential:** `ANTHROPIC_AUTH_TOKEN` is sent as `Authorization: Bearer`,
+  `ANTHROPIC_API_KEY` as `x-api-key` (both since v2.1.248). With OIDC on,
+  use `ANTHROPIC_AUTH_TOKEN` for the IdP token and send a virtual key as
+  `X-PS-Virtual-Key` in `ANTHROPIC_CUSTOM_HEADERS`. If the only credential
+  is in `ANTHROPIC_CUSTOM_HEADERS`, Claude Code skips discovery
+  (`[gatewayDiscovery] skipped` in `claude --debug`).
+- **Skipped** when any `CLAUDE_CODE_USE_*` provider variable is set, when
+  `ANTHROPIC_BASE_URL` is unset or points at `api.anthropic.com`, and when a
+  `modelPicker` lineup sets `replaceBuiltInOptions`. Claude Code also drops
+  models the `availableModels` managed setting does not allow.
+- **Failures are silent:** a response slower than the timeout or a redirect
+  (even `http` to `https`) fails discovery, and the picker falls back to the
+  cached or built-in list. Serve `/v1/models` directly at the base URL.
+
+Checked with Claude Code 2.1.340 against this gateway: with
+`ANTHROPIC_CUSTOM_HEADERS='x-portkey-provider: anthropic'` and
+`PS_MODELS_SOURCE=catalog`, `/model` listed the catalog's Claude models
+(Sonnet 4, Opus 4.7, Sonnet 4.6, Haiku 4.5 and so on) as "From gateway"
+rows below the built-in ones.
 
 ## Errors
 
 | Status | When | Body |
 |--------|------|------|
 | 400 | Missing or invalid provider, config, custom host or content type | `{"status": "failure", "message": ...}` |
-| 404 | `GET /v1/models/{id}`: a model not in the catalog (no provider named), or one the virtual key's `allowed_models` does not allow | OpenAI-shaped `error` (`code: "model_not_found"`), or Anthropic's `not_found_error` with `anthropic-version` |
+| 404 | `GET /v1/models/{id}`: a model not in the catalog (no provider named), or one the virtual key's `allowed_models` or the caller's OIDC policy group does not allow | OpenAI-shaped `error` (`code: "model_not_found"`), or Anthropic's `not_found_error` with `anthropic-version` |
 | 400 | Guardrails are configured and a proxied request cannot be inspected (fail closed, before any upstream call) | `error.code: "unsupported_guardrail"` |
 | 403 | The router's data policy allows no model at the call's sensitivity level, or not the model the request or its config names (fail closed, before any upstream call) | `error.code: "policy_violation"` |
 | 408 | `x-portkey-request-timeout` exceeded | OpenAI-shaped `error` |

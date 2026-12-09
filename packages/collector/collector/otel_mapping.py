@@ -11,6 +11,14 @@ MCP ``tools/call`` spans (OTel MCP semantic conventions: ``mcp.method.name``,
 ``error.type``) map to an MCP tool call (``map_mcp_span``), not a usage
 event: names, outcome and duration only. Tool arguments and results
 (``gen_ai.tool.call.arguments`` / ``.result``) are dropped like any content.
+
+Where a call ran (#388; Claude on Vertex AI / Bedrock) is read from the
+span's own attributes, as the SDK's OTLP export sets them: ``cloud.region``,
+``ps.endpoint_scope``, ``ps.model_family``, ``ps.cloud_project`` and
+``cloud.account.id``. Resource attributes are not used for these: a
+resource's ``cloud.region`` is where the app runs, not where the model
+call was served. Values are validated as on /ingest/events; a bad one is
+stored as null and counted as "<attribute>:invalid".
 """
 
 from __future__ import annotations
@@ -21,6 +29,12 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from collector.ingest import (
+    parse_cloud_id,
+    parse_endpoint_scope,
+    parse_model_family,
+    parse_region,
+)
 from collector.mcp_usage import (
     MAX_LABEL_LENGTH,
     OTEL_SOURCE,
@@ -74,6 +88,12 @@ class GenAISpan:
     # gateway and the SDK router; differs from vendor after a fallback.
     # Stored as the event's served_provider; vendor (pricing) is unchanged.
     served_provider: str | None = None
+    # Where the call ran (#388): see the module docstring.
+    model_family: str | None = None
+    cloud_project: str | None = None
+    cloud_account: str | None = None
+    region: str | None = None
+    endpoint_scope: str | None = None
 
     @property
     def model(self) -> str | None:
@@ -195,6 +215,18 @@ def _duration_ms(span: dict) -> int | None:
 GENAI_MARKER_KEYS = ("gen_ai.operation.name", "gen_ai.provider.name", "gen_ai.system")
 
 
+# Span attributes for where the call ran (#388), as
+# packages/sdk/prompt_shields/otlp.py sets them: attribute -> (GenAISpan
+# field, parser shared with /ingest/events).
+_PLATFORM_ATTRIBUTES = {
+    "cloud.region": ("region", parse_region),
+    "ps.endpoint_scope": ("endpoint_scope", parse_endpoint_scope),
+    "ps.model_family": ("model_family", parse_model_family),
+    "ps.cloud_project": ("cloud_project", parse_cloud_id),
+    "cloud.account.id": ("cloud_account", parse_cloud_id),
+}
+
+
 def is_genai_span(attrs: dict[str, Any]) -> bool:
     return any(k in attrs for k in GENAI_MARKER_KEYS)
 
@@ -236,6 +268,7 @@ def map_span(span: dict, resource_attrs: dict[str, Any]) -> GenAISpan | None:
         trace_id=normalize_id(span.get("traceId"), 16),
         usage_source=_usage_source(attrs.get("ps.usage_source")),
         served_provider=_served_provider(attrs.get("ps.served.provider")),
+        **{field: parse(attrs.get(key)) for key, (field, parse) in _PLATFORM_ATTRIBUTES.items()},
     )
 
 
@@ -265,6 +298,7 @@ _STRING_ATTRIBUTES = (
     "gen_ai.operation.name",
     "gen_ai.conversation.id",
     "ps.served.provider",
+    *_PLATFORM_ATTRIBUTES,
 )
 
 
@@ -288,7 +322,8 @@ def invalid_attributes(span: dict) -> dict[str, int]:
     """Values map_span drops as unusable (stored as null), keyed
     "<attribute>:invalid" like /ingest/events reports invalid fields (#87):
     token counts that are not a non-negative INTEGER, strings the database
-    cannot store, and start/end times that give no duration."""
+    cannot store, cloud platform values that do not validate (#388), and
+    start/end times that give no duration."""
     attrs = safe_attributes(span.get("attributes"))
     out: dict[str, int] = {}
     for key in _COUNT_ATTRIBUTES:
@@ -296,6 +331,9 @@ def invalid_attributes(span: dict) -> dict[str, int]:
             out[f"{key}:invalid"] = 1
     for key in _unstorable_strings(span.get("attributes")):
         out[f"{key}:invalid"] = 1
+    for key, (_, parse) in _PLATFORM_ATTRIBUTES.items():
+        if attrs.get(key) is not None and parse(attrs[key]) is None:
+            out[f"{key}:invalid"] = 1
     if (
         span.get("startTimeUnixNano") is not None
         and span.get("endTimeUnixNano") is not None
