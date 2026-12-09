@@ -18,9 +18,10 @@
  *    embedding a refused IPv4 address (IPv4-mapped, IPv4-compatible, SIIT,
  *    NAT64 64:ff9b::/96, 6to4, Teredo) and the local-use NAT64 prefix
  *    64:ff9b:1::/48.
- *  - `local` (caller-controlled URLs: custom provider hosts and guardrail
- *    plugin egress, whose name checks already refuse loopback): the above
- *    plus loopback (127.0.0.0/8, ::1).
+ *  - `local` (URLs whose name checks already refuse loopback: custom
+ *    provider hosts, guardrail plugin egress, the semantic-cache embedder,
+ *    MCP upstreams, OAuth client-credentials token URLs and realtime
+ *    WebSocket upstreams): the above plus loopback (127.0.0.0/8, ::1).
  * Private ranges are never refused here, so private-network deployments are
  * unaffected. Hosts the operator trusts (TRUSTED_CUSTOM_HOSTS, checked by the
  * caller) are not guarded.
@@ -374,6 +375,32 @@ export async function withEgressGuard(
     if (err instanceof EgressRefusedError) throw err;
   }
   return init;
+}
+
+/**
+ * For clients that connect with `net` / `tls` options rather than fetch (the
+ * `ws` WebSocket client): the `lookup` to pass so the connection only reaches
+ * checked addresses, or undefined when none is needed (not Node, or the host
+ * is an allowed IP literal). Throws EgressRefusedError for a refused IP
+ * literal. TLS still verifies the certificate for the host name (the client
+ * sets SNI from the host, not from the looked-up address).
+ */
+export function egressLookupFor(
+  url: string,
+  policy: EgressPolicy
+): ReturnType<typeof checkedLookup> | undefined {
+  if (!isNode()) return undefined;
+  let host: string;
+  try {
+    host = new URL(url).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return undefined; // the client rejects it
+  }
+  if (isIPLiteral(host)) {
+    if (isRefusedAddress(host, policy)) throw new EgressRefusedError(host);
+    return undefined;
+  }
+  return checkedLookup(policy);
 }
 
 /** True when `err` (or its cause chain) is an egress refusal. */
