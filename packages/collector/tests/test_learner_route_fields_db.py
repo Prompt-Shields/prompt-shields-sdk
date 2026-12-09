@@ -318,7 +318,7 @@ async def test_prior_migration_downgrade_and_upgrade(seeded_db):
     from alembic.operations import Operations
 
     m = _load_prior_migration()
-    assert "route_learner_prior" in AIUsageEvent.__table__.columns.keys()
+    assert "route_learner_prior" in AIUsageEvent.__table__.columns
 
     def run(sync_conn, step):
         ctx = MigrationContext.configure(sync_conn)
