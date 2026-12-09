@@ -1,4 +1,6 @@
+import fs from 'fs';
 import http from 'http';
+import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { AddressInfo } from 'net';
@@ -318,5 +320,61 @@ describe('withEgressGuard', () => {
       loopbackLocal: 'refused',
       literal: 'refused',
     });
+  });
+
+  test('the pinned path keeps SNI and verifies the certificate for the host name (real runtime)', () => {
+    // A throwaway self-signed certificate for pinned.example, trusted only
+    // by the child process (NODE_EXTRA_CA_CERTS).
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egress-tls-'));
+    const cert = path.join(dir, 'cert.pem');
+    const key = path.join(dir, 'key.pem');
+    try {
+      const gen = spawnSync(
+        'openssl',
+        [
+          'req',
+          '-x509',
+          '-newkey',
+          'rsa:2048',
+          '-nodes',
+          '-days',
+          '1',
+          '-subj',
+          '/CN=pinned.example',
+          '-addext',
+          'subjectAltName=DNS:pinned.example',
+          '-keyout',
+          key,
+          '-out',
+          cert,
+        ],
+        { encoding: 'utf8' }
+      );
+      expect(gen.status).toBe(0);
+      const run = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', path.join(__dirname, 'egressGuard.tls.fixture.ts')],
+        {
+          cwd: path.join(__dirname, '..', '..'),
+          encoding: 'utf8',
+          timeout: 60000,
+          env: {
+            ...process.env,
+            NODE_EXTRA_CA_CERTS: cert,
+            PS_TLS_FIXTURE_CERT: cert,
+            PS_TLS_FIXTURE_KEY: key,
+          },
+        }
+      );
+      expect(run.stderr).toBe('');
+      expect(JSON.parse(run.stdout.trim().split('\n').pop()!)).toEqual({
+        fetchPinned: 'ok sni=pinned.example',
+        fetchWrongName: 'ERR_TLS_CERT_ALTNAME_INVALID',
+        wsPinned: 'ok sni=pinned.example',
+        wsWrongName: 'ERR_TLS_CERT_ALTNAME_INVALID',
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

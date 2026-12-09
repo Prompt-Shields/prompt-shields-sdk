@@ -17,7 +17,10 @@
  *    the input guardrails run on its arguments and MRTR `inputResponses`;
  * 4. the request goes to the configured URL only, with the server's own
  *    credentials (the client's Authorization header is never forwarded), the
- *    URL re-checked by `isSafeUpstreamURL`, and redirects refused;
+ *    URL re-checked by `isSafeUpstreamURL`, its host resolved and refused
+ *    when it resolves to a loopback, link-local or metadata address (the
+ *    connection pinned to the checked addresses, #377), and redirects
+ *    refused;
  * 5. `tools/list` results are filtered and sanitised; `tools/call` results go
  *    through the output guardrails. SSE responses stream: only the event that
  *    carries the response is held while it is checked.
@@ -33,7 +36,8 @@
  */
 import { Context } from 'hono';
 import { isSafeUpstreamURL } from '../middlewares/requestValidator';
-import { upstreamFetch } from '../utils/fetch';
+import { guardedUpstreamFetch } from '../utils/egressFetch';
+import { isEgressRefused } from '../utils/egressGuard';
 import { upstreamTraceHeaders } from '../middlewares/psTraceContext';
 import { checkMcpClient } from './auth';
 import { getMcpServer, McpServerConfig } from './config';
@@ -239,14 +243,23 @@ async function callUpstream(
     controller.abort();
   }, server.timeoutMs);
   try {
-    // upstreamFetch never follows a redirect (a 3xx becomes a 502).
-    return await upstreamFetch(server.url, {
-      method,
-      headers: upstreamHeaders(c, server, body !== undefined),
-      body,
-      signal: controller.signal,
-    });
-  } catch {
+    // Never follows a redirect (a 3xx becomes a 502). #377: unless the host
+    // is listed in TRUSTED_CUSTOM_HOSTS, it is resolved and refused when it
+    // resolves to a loopback, link-local or metadata address, and on Node
+    // the connection is pinned to the checked addresses.
+    return await guardedUpstreamFetch(
+      server.url,
+      {
+        method,
+        headers: upstreamHeaders(c, server, body !== undefined),
+        body,
+        signal: controller.signal,
+      },
+      'local',
+      c
+    );
+  } catch (err) {
+    if (isEgressRefused(err)) return { error: 'unsafe' };
     return { error: timedOut ? 'timeout' : 'unreachable' };
   } finally {
     // Only the wait for response headers is bounded; a stream may run on.

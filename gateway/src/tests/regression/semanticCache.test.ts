@@ -27,6 +27,9 @@ import app from '../../index';
 import { defaultPolicy } from '../../middlewares/router/policy';
 import { fromRoutePolicyDoc } from '../../middlewares/router/constraints';
 import { __resetSemanticCacheForTests } from '../../middlewares/cache/semantic';
+import { semanticBypassTotal } from '../../middlewares/psMetrics/cache';
+import { setEgressResolverForTests } from '../../utils/egressGuard';
+import { Environment } from '../../utils/env';
 
 const EMBED_URL = 'http://embed.test/v1/embeddings';
 // OpenAI, and Mistral for the nordic policy's mistral-eu tiers: the data
@@ -353,6 +356,58 @@ describe('embeddings', () => {
     expect(
       upstreamCalls.filter((c) => /elsewhere\.test/.test(c.url))
     ).toHaveLength(0);
+  });
+
+  describe('resolve-and-check of the embedder host (#377)', () => {
+    const env = Environment() as Record<string, any>;
+    const originalTrusted = env.TRUSTED_CUSTOM_HOSTS;
+    const resolveTo = (address: string) =>
+      jest.fn(async (_host: string) => [
+        { address, family: address.includes(':') ? 6 : 4 },
+      ]);
+    afterEach(() => {
+      setEgressResolverForTests(null);
+      env.TRUSTED_CUSTOM_HOSTS = originalTrusted;
+    });
+
+    test.each(['169.254.169.254', 'fd00:ec2::254', '127.0.0.1', '::1'])(
+      'a public embedder name resolving to %s is never called',
+      async (address) => {
+        setEgressResolverForTests(resolveTo(address));
+        const count = () =>
+          Number(
+            /reason="embedder_unsafe_url"\} (\d+)/.exec(
+              semanticBypassTotal.render()
+            )?.[1] ?? 0
+          );
+        const before = count();
+        const r = await ask('What is the capital of France?');
+        expect(r).toMatchObject({ status: 'SEMANTIC BYPASS', code: 200 });
+        expect(embedCalls()).toHaveLength(0);
+        expect(chatCalls()).toHaveLength(1);
+        expect(count()).toBe(before + 1);
+      }
+    );
+
+    test('a private address is allowed (self-hosted embedder)', async () => {
+      const resolver = resolveTo('10.0.0.7');
+      setEgressResolverForTests(resolver);
+      await ask('What is the capital of France?');
+      const para = await ask('Which city is France’s capital?');
+      expect(para.status).toBe('SEMANTIC HIT');
+      expect(resolver).toHaveBeenCalledWith('embed.test');
+      expect(embedCalls()).toHaveLength(2);
+    });
+
+    test('a host listed in TRUSTED_CUSTOM_HOSTS is not resolved', async () => {
+      env.TRUSTED_CUSTOM_HOSTS = 'embed.test';
+      const resolver = resolveTo('127.0.0.1');
+      setEgressResolverForTests(resolver);
+      const r = await ask('What is the capital of France?');
+      expect(r.status).toBe('SEMANTIC MISS');
+      expect(resolver).not.toHaveBeenCalledWith('embed.test');
+      expect(embedCalls()).toHaveLength(1);
+    });
   });
 
   describe('under a data policy', () => {
