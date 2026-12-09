@@ -21,7 +21,7 @@ Everything below lives in the repository:
 
 | Path | What |
 |---|---|
-| `deploy/grafana/dashboards/` | Three Grafana dashboards (JSON) |
+| `deploy/grafana/dashboards/` | Four Grafana dashboards (JSON) |
 | `deploy/prometheus/alerts.yaml` | Alert rules; `alerts.test.yaml` holds their `promtool` unit tests, and `budget-crossing.test.yaml` an end-to-end budget test generated from the gateway's own metrics |
 | `deploy/otel-collector/splunk/` | OpenTelemetry Collector config for Splunk HEC, a docker-compose override and a local Splunk app |
 | `charts/prompt-shields` | `grafanaDashboards.enabled` and `prometheusRule.enabled` ship the same dashboards and rules |
@@ -72,8 +72,9 @@ For long-term and per-user, per-project or per-API-surface spend, use the collec
 | `prompt-shields-gateway-traffic.json` | `ps-gateway-traffic` | Request rate, 5xx and 446 ratios, latency percentiles by provider, requests by status / provider / route / business unit, 5xx and 4xx ratio by route, tokens by direction / model / business unit, cost by provider / model / team, stream outcomes, budget used against limit, MCP tool calls by server / tool / outcome, tool-call errors, error ratio and p50/p95 duration by server (an `mcp_server` variable filters the MCP row) |
 | `prompt-shields-guardrails-security.json` | `ps-guardrails-security` | Deny ratio, verdicts by outcome / check / stage, top denying hooks, 446s by business unit, PII entities by category, 429s by source and provider, telemetry drops by sink |
 | `prompt-shields-collector-health.json` | `ps-collector-health` | Scrape targets up, `/readyz` success, ingest by endpoint and outcome, assets created, readiness by instance, request rate, latency percentiles, 5xx by route |
+| `prompt-shields-agent-traces.json` | `ps-agent-traces` | Agent traces from the collector's trace API: trace count, errored traces, p95 duration, tokens, the trace list (filter by status, session, user hash) and a selected trace's span waterfall and spans. Uses the Infinity data source, not Prometheus: see [Agent Traces](/guides/agent-traces#grafana) |
 
-Each dashboard has a `datasource` variable, so it imports into any Grafana with a Prometheus data source: *Dashboards → New → Import*, upload the file, pick the data source.
+Each metrics dashboard has a `datasource` variable, so it imports into any Grafana with a Prometheus data source: *Dashboards → New → Import*, upload the file, pick the data source.
 
 With the Helm chart and the Grafana sidecar (kube-prometheus-stack):
 
