@@ -2,7 +2,9 @@
  * PS fork (#350): reversible pseudonymisation of model calls (opt-in).
  *
  * When enabled (central `pseudonymisation` section, else PS_PSEUDONYMISE;
- * see ./config.ts), each Chat Completions, Anthropic Messages and OpenAI
+ * see ./config.ts; plus the sections of the team and project the call
+ * names, which only add to it: its virtual key's binding, else
+ * X-PS-Team / X-PS-Project), each Chat Completions, Anthropic Messages and OpenAI
  * Responses request has the PII values the detector finds replaced by
  * typed placeholders (`⟦EMAIL_1⟧`, see ./core.ts) before anything below
  * this middleware sees it, and the answer has them put back, streamed or
@@ -45,15 +47,24 @@
  */
 import { Context, Next } from 'hono';
 import { isMcpProxyPath } from '../../mcp/paths';
-import { centralPseudonymisation } from '../policyPull/state';
+import { credentialScope } from '../policyPull/credentialScope';
+import {
+  centralPseudonymisation,
+  centralPseudonymisationFor,
+} from '../policyPull/state';
 import { recordPseudonymisation } from '../psSecurityEvents';
 import type {
   PseudonymisationRefusal,
   PseudonymisationSource,
 } from '../psSecurityEvents/schema';
-import { PseudonymisationSettings, pseudonymisationFromEnv } from './config';
+import {
+  optInSettings,
+  PseudonymisationSettings,
+  pseudonymisationFromEnv,
+} from './config';
 import {
   GUARDRAIL_PSEUDONYMISE_KEY,
+  PSEUDONYMISATION_CACHE_SCOPE_KEY,
   PSEUDONYMISED_KEY,
   PseudonymisedMark,
   UNRESTORED_RESPONSE_KEY,
@@ -179,13 +190,23 @@ export function configOverridesPrompt(header: string | undefined): boolean {
   return false;
 }
 
-/** Settings in force for this request. */
-export type SettingsProvider = () => PseudonymisationSettings | undefined;
+/**
+ * Settings in force for this request. `optIn`: the caller opted in with
+ * X-PS-Pseudonymise, so a base level that is off counts as on (with its
+ * categories and on_unsupported) before the team and project levels are
+ * added, and naming a team never narrows the opt-in.
+ */
+export type SettingsProvider = (
+  c: Context,
+  optIn?: boolean
+) => PseudonymisationSettings | undefined;
 
 /**
  * `provide` overrides where settings come from (tests); by default the
- * central section, else PS_PSEUDONYMISE* from `env`, parsed once here so
- * an invalid local setting fails the start.
+ * central tenant section, else PS_PSEUDONYMISE* from `env` (parsed once
+ * here so an invalid local setting fails the start), plus the central
+ * sections of the team and project the call names (X-PS-Team /
+ * X-PS-Project), added up.
  */
 export function psPseudonymise(
   provide?: SettingsProvider,
@@ -195,10 +216,21 @@ export function psPseudonymise(
 ) {
   const local = pseudonymisationFromEnv(env);
   const settingsOf: SettingsProvider =
-    provide ?? (() => centralPseudonymisation() ?? local);
+    provide ??
+    ((c, optIn) => {
+      // A credential's binding decides the team, else the caller's header
+      // (which can only add protection), as for guardrails.
+      const scope = credentialScope(c);
+      const base = centralPseudonymisation() ?? local;
+      return centralPseudonymisationFor(
+        optIn && !base?.enabled ? optInSettings(base) : base,
+        scope ? scope.team : c.req.header('x-ps-team') || undefined,
+        scope ? scope.project : c.req.header('x-ps-project') || undefined
+      );
+    });
 
   return async (c: Context, next: Next) => {
-    const policy = settingsOf();
+    const policy = settingsOf(c);
     const header = c.req.header(PSEUDONYMISE_REQUEST_HEADER);
     const fromGuardrail = c.get(GUARDRAIL_PSEUDONYMISE_KEY as any) as
       | string[]
@@ -224,15 +256,17 @@ export function psPseudonymise(
     }
     let settings: PseudonymisationSettings;
     let source: PseudonymisationSource = 'policy';
-    if (policy?.enabled) settings = policy;
-    else if (optIn === 'on') {
-      settings = {
-        enabled: true,
-        categories: policy?.categories,
-        onUnsupported: policy?.onUnsupported ?? 'refuse',
-      };
-      source = 'header';
-    } else if (fromGuardrail?.length) {
+    if (optIn === 'on') {
+      // The opt-in added to whatever the policy levels turn on.
+      const withHeader = settingsOf(c, true);
+      settings = withHeader?.enabled
+        ? withHeader
+        : policy?.enabled
+          ? policy
+          : optInSettings(policy);
+      if (!policy?.enabled) source = 'header';
+    } else if (policy?.enabled) settings = policy;
+    else if (fromGuardrail?.length) {
       settings = {
         enabled: true,
         categories: fromGuardrail,
@@ -263,6 +297,14 @@ export function psPseudonymise(
         );
       return passthrough();
     }
+    // The response cache keeps pseudonymised calls apart from plain ones
+    // (and by categories): a (semantic) hit must never hand a plain call's
+    // answer, with its values, to a pseudonymised caller, or placeholders
+    // to a plain call.
+    c.set(
+      PSEUDONYMISATION_CACHE_SCOPE_KEY as any,
+      settings.categories ? [...settings.categories].sort().join(',') : '*'
+    );
     if (strict && configOverridesPrompt(c.req.header('x-portkey-config')))
       return refuse(
         c,

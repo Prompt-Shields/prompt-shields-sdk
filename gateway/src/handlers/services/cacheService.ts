@@ -10,6 +10,7 @@ import {
   setCacheScopeForTarget,
 } from '../../middlewares/cache';
 import { semanticLookup } from '../../middlewares/cache/semantic';
+import { PSEUDONYMISATION_CACHE_SCOPE_KEY } from '../../middlewares/psPseudonymise/contextKeys';
 
 export interface CacheResponseObject {
   cacheResponse: Response | undefined;
@@ -140,6 +141,9 @@ export class CacheService {
       endpoint: context.endpoint,
       requestURL: context.requestURL,
       forwardHeaders: context.forwardHeaders,
+      pseudonymisation: this.honoContext.get(
+        PSEUDONYMISATION_CACHE_SCOPE_KEY as any
+      ),
     });
     setCacheScopeForTarget(this.honoContext, context.index, cacheScope);
 
