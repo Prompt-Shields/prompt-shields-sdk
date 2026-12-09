@@ -46,8 +46,6 @@ interface Strategy {
 export interface Options {
   /** The name of the provider. */
   provider: string;
-  /** The name of the API key for the provider. */
-  virtualKey?: string;
   /** The API key for the provider. */
   apiKey?: string;
   /** The weight of the provider, used for load balancing. */
@@ -211,8 +209,6 @@ export interface Targets {
   strategy?: Strategy;
   /** The name of the provider. */
   provider?: string | undefined;
-  /** The name of the API key for the provider. */
-  virtualKey?: string;
   /** The API key for the provider. */
   apiKey?: string;
   /** The weight of the provider, used for load balancing. */
@@ -539,8 +535,6 @@ interface FullRequestBody {
 export interface ShortConfig {
   /** The name of the provider. */
   provider: string;
-  /** The name of the API key for the provider. */
-  virtualKey?: string;
   /** The API key for the provider. */
   apiKey?: string;
   cache?: CacheSettings;

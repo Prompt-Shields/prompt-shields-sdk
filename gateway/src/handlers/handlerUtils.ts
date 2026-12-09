@@ -58,10 +58,12 @@ import {
 import { recordCredentialFingerprint } from '../utils/credentialFingerprint';
 import {
   recordUpstreamStatus,
+  batchInputToCheck,
   virtualKeyOfContext,
   virtualKeyTargetDenied,
   withPoolCredentials,
 } from '../middlewares/psVirtualKeys';
+import { batchInputDenied } from './virtualKeyBatchInput';
 import { reportPayloadRejected } from '../middlewares/psSecurityEvents';
 import {
   isSafeUpstreamURL,
@@ -409,22 +411,36 @@ export async function tryPost(
   const replayable = !(
     requestBody instanceof ReadableStream || requestBody instanceof FormData
   );
+  // A batch whose input file lines name their models: each line is checked
+  // with the credential the batch would be created with.
+  const batchAllowed = batchInputToCheck(c, providerOption.provider, fn);
   return withPoolCredentials(
     c,
     providerOption.provider,
     replayable,
-    (credential) =>
-      tryPostOnce(
+    async (credential) => {
+      const option = credential
+        ? { ...providerOption, apiKey: credential.api_key }
+        : providerOption;
+      if (batchAllowed) {
+        const denied = await batchInputDenied(
+          c,
+          option,
+          requestBody,
+          batchAllowed
+        );
+        if (denied) return denied;
+      }
+      return tryPostOnce(
         c,
-        credential
-          ? { ...providerOption, apiKey: credential.api_key }
-          : providerOption,
+        option,
         requestBody,
         requestHeaders,
         fn,
         currentIndex,
         method
-      )
+      );
+    }
   );
 }
 
@@ -1576,9 +1592,6 @@ export function constructConfigFromRequestHeaders(
       'output_guardrails',
       'default_input_guardrails',
       'default_output_guardrails',
-      'integrationModelDetails',
-      'integrationDetails',
-      'virtualKeyDetails',
       'cb_config',
     ]) as any;
   }
