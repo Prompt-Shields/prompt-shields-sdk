@@ -8,7 +8,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from collector import otel_ingest
 from collector.app import app
-from collector.otel_mapping import iter_spans, map_span, safe_attributes
+from collector.otel_mapping import (
+    invalid_attributes,
+    iter_spans,
+    map_span,
+    safe_attributes,
+)
 from httpx import ASGITransport, AsyncClient
 
 URL = "/ingest/otel/v1/traces"
@@ -106,6 +111,48 @@ def test_maps_genai_semconv_attributes():
     assert m.is_error is False
     assert m.calling_service == "hr-screener"
     assert m.environment == "prod"
+
+
+CLOUD_ATTRS = {
+    "cloud.region": "europe-west1",
+    "ps.endpoint_scope": "Regional",
+    "ps.model_family": "Anthropic",
+    "ps.cloud_project": "my-project",
+    "cloud.account.id": "123456789012",
+}
+
+
+def test_maps_cloud_platform_attributes():
+    # #388: the SDK's OTLP export of a Claude call on Vertex AI / Bedrock.
+    span, res = next(iter_spans(_payload(_span({**GENAI_ATTRS, **CLOUD_ATTRS}))))
+    m = map_span(span, res)
+    assert (m.region, m.endpoint_scope, m.model_family, m.cloud_project, m.cloud_account) == (
+        "europe-west1", "regional", "anthropic", "my-project", "123456789012"
+    )
+    assert invalid_attributes(span) == {}
+
+
+def test_cloud_platform_attributes_validated_and_span_only():
+    bad = {
+        "cloud.region": "eu west",
+        "ps.endpoint_scope": "local",
+        "ps.model_family": "not a family",
+        "ps.cloud_project": "a b",
+        "cloud.account.id": "x" * 200,
+    }
+    # Resource attributes describe where the app runs, not the call.
+    payload = _payload(
+        _span({**GENAI_ATTRS, **bad}),
+        resource={"service.name": "svc", **CLOUD_ATTRS},
+    )
+    span, res = next(iter_spans(payload))
+    m = map_span(span, res)
+    assert (m.region, m.endpoint_scope, m.model_family, m.cloud_project, m.cloud_account) == (
+        None, None, None, None, None
+    )
+    assert invalid_attributes(span) == {f"{k}:invalid": 1 for k in bad}
+    span, res = next(iter_spans(_payload(_span(GENAI_ATTRS), resource=CLOUD_ATTRS)))
+    assert map_span(span, res).region is None
 
 
 def test_legacy_gen_ai_system_and_token_names():
@@ -279,7 +326,7 @@ async def test_write_spans_stores_metadata_only():
     assert (event.tokens_in, event.tokens_out, event.latency_ms) == (150, 300, 450)
     assert event.prompt_hash is None
     flows.assert_awaited_once_with(
-        db, TENANT, asset, event, calling_service="hr-screener"
+        db, TENANT, asset, event, region=None, calling_service="hr-screener"
     )
     db.commit.assert_awaited_once()
     changes.return_value.record.assert_called_once_with(asset, True)
