@@ -65,9 +65,11 @@ Query (Partner API, scope ``traces:read``)::
 The list returns one summary per trace that has a span starting in
 ``[since, until)`` (default: the last 24 hours) matching the filters, newest
 first, paged by an opaque cursor. ``status=error`` keeps traces with at least
-one errored span, ``status=ok`` the others. The detail returns every stored
-span of the trace in start order (404 when the tenant has none). Every read
-is written to the partner audit log.
+one errored span, ``status=ok`` the others, ``status=all`` every trace; an
+empty filter (``session_id=``) is no filter. The detail returns every stored span of the
+trace in start order (404 when the tenant has none). Every read is written
+to the partner audit log. The "Agent traces" Grafana dashboard
+(deploy/grafana, shipped by the Helm chart) reads both endpoints.
 """
 
 from __future__ import annotations
@@ -600,8 +602,11 @@ _READ = Depends(require_scope(SCOPE))
 _CURSOR = Query(default=None, max_length=200, description="meta.next_cursor of the previous page")
 _SINCE = Query(default=None, description="ISO 8601 span start, inclusive (default: 24 hours ago)")
 _UNTIL = Query(default=None, description="ISO 8601 span start, exclusive (default: now)")
-_SESSION = Query(default=None, min_length=1, max_length=MAX_LABEL_LENGTH)
-_USER = Query(default=None, pattern="^[0-9a-f]{64}$")
+# An empty filter is no filter, and `status=all` is every trace: a Grafana
+# dashboard (or any URL template) sends `session_id=` when its variable is
+# empty, and its status picker cannot have an empty option.
+_SESSION = Query(default=None, max_length=MAX_LABEL_LENGTH)
+_USER = Query(default=None, pattern="^([0-9a-f]{64})?$")
 _STATUS = Query(default=None)
 _LIMIT = Query(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
 
@@ -628,11 +633,14 @@ async def list_traces(
     until: datetime | None = _UNTIL,
     session_id: str | None = _SESSION,
     user_id_hash: str | None = _USER,
-    status: Status | None = _STATUS,
+    status: Status | Literal["all", ""] | None = _STATUS,
     limit: int = _LIMIT,
     principal: PartnerPrincipal = _READ,
 ) -> dict:
     await _enforce_rate_limit(request, response, principal)
+    session_id = session_id or None
+    user_id_hash = user_id_hash or None
+    status = None if status in ("all", "") else status
     try:
         after = decode_cursor(cursor) if cursor else None
     except ValueError:

@@ -8157,7 +8157,9 @@ paths:
         filters, newest first. Spans come from `POST /ingest/otel/v1/traces`
         (the SDK's `opentelemetry` extra, the gateway, any OTel GenAI
         exporter); only traces with at least one GenAI or MCP span are kept.
-        Requires `traces:read`.
+        An empty filter (`session_id=`, `user_id_hash=`, `status=`) is no
+        filter, as a URL template such as the Helm chart's Grafana trace
+        dashboard sends it; `status=all` is every trace. Requires `traces:read`.
       parameters:
         - name: cursor
           in: query
@@ -8182,19 +8184,19 @@ paths:
           schema:
             type: string
             maxLength: 256
-          description: Only traces with a span of this `gen_ai.conversation.id`
+          description: Only traces with a span of this `gen_ai.conversation.id` (empty for all)
         - name: user_id_hash
           in: query
           schema:
             type: string
-            pattern: '^[0-9a-f]{64}$'
-          description: Only traces with a span of this user (the salted hash, as on usage events)
+            pattern: '^([0-9a-f]{64})?$'
+          description: Only traces with a span of this user (the salted hash, as on usage events; empty for all)
         - name: status
           in: query
           schema:
             type: string
-            enum: [ok, error]
-          description: '`error`: traces with an errored span; `ok`: the others'
+            enum: [ok, error, all, '']
+          description: '`error`: traces with an errored span; `ok`: the others; `all` or empty: every trace (the default)'
         - name: limit
           in: query
           schema:

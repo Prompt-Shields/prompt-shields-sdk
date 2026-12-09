@@ -436,8 +436,12 @@ Even then an ingest key never reaches member management (`admin:members`).
   `PS_SECURITY_EVENTS_OTLP: "true"` (sent to `PS_OTEL_ENDPOINT`'s `/v1/logs`
   unless `PS_SECURITY_EVENTS_OTLP_ENDPOINT` is set).
 - `grafanaDashboards.enabled` ships the gateway traffic, guardrails and
-  security, and collector health dashboards as a ConfigMap labelled for the
-  Grafana sidecar (`grafana_dashboard: "1"` by default).
+  security, collector health and agent traces dashboards as a ConfigMap
+  labelled for the Grafana sidecar (`grafana_dashboard: "1"` by default).
+  The agent traces dashboard reads the collector's trace API through the
+  Infinity data source plugin; `grafanaDashboards.tracesDatasource`
+  provisions that data source (a Secret for the datasource sidecar) with a
+  Partner API key holding `traces:read` (see `docs/guides/agent-traces.mdx`).
 - `prometheusRule.enabled` renders the alert rules as a PrometheusRule; add
   the label your Prometheus `ruleSelector` matches to `prometheusRule.labels`.
   `prometheusRule.rules` overrides an alert's threshold, traffic floor,
@@ -566,6 +570,7 @@ can follow the images if those change.
 | `networkPolicy.gateway.ingressFrom` / `.collector.extraIngressFrom` | `[]` | Ingress peers |
 | `networkPolicy.egress.dns` / `.database.cidrs` / `.database.port` / `.allowExternal` / `.extra` | `true` / `[]` / `5432` / `true` / `[]` | Egress |
 | `grafanaDashboards.enabled` / `.labels` / `.annotations` / `.namespace` | `false` / `grafana_dashboard: "1"` / `{}` / release namespace | Dashboards ConfigMap for the Grafana sidecar |
+| `grafanaDashboards.tracesDatasource.enabled` / `.apiKey` / `.url` / `.labels` / `.namespace` | `false` / `""` (required) / collector Service / `grafana_datasource: "1"` / dashboards namespace | Infinity data source Secret for the agent traces dashboard |
 | `prometheusRule.enabled` / `.labels` | `false` / `{}` | Alert rules as a PrometheusRule |
 | `prometheusRule.rules` | `{}` | Per-alert overrides by alert name: `enabled`, `threshold`, `minimum`, `for`, `severity`, `labels` (see values.yaml) |
 | `prometheusRule.runbookBaseUrl` | `""` | Where `runbook_url` annotations point (default: the runbooks on GitHub) |

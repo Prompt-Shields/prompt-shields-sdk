@@ -1660,8 +1660,8 @@ export interface ListTracesParams {
   sessionId?: string;
   /** Only traces with a span of this user (the salted hash). */
   userIdHash?: string;
-  /** `error`: traces with an errored span; `ok`: the others. */
-  status?: 'ok' | 'error';
+  /** `error`: traces with an errored span; `ok`: the others; `all` or `''`: every trace (the default). */
+  status?: 'ok' | 'error' | 'all' | '';
   /** Traces per page, 1 to 200. Server default is 50. */
   limit?: number;
 }
