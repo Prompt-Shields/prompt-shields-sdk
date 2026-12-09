@@ -3,15 +3,48 @@
 Credentials
 -----------
 A tenant's OpenAI / Anthropic admin key for the org usage pull
-(collector.provider_usage) is stored in ``provider_credentials``, sealed
-with the PS_WEBHOOK_SECRET_KEYS keyring (collector.secret_keyring) under
-its own purpose label and bound to the tenant, provider and row id. The key
+(collector.provider_usage) is stored in ``provider_credentials``. The key
 is write-only: nothing returns it. Reads show a masked hint (last four
-characters), the key id it is encrypted under and timestamps. ``PS_PROVIDER_ADMIN_KEYS``
-(env) still works as a fallback for tenants with no stored credential.
+characters), what it is encrypted under and timestamps.
+``PS_PROVIDER_ADMIN_KEYS`` (env) still works as a fallback for tenants with
+no stored credential.
 
-A stored credential under an older keyring key is re-encrypted with the
-active key the next time a pull uses it.
+Encryption (#342): the same envelope scheme as the inference credential
+vault (collector.credential_vault). The key is sealed with AES-256-GCM
+under a fresh data key of its own (``secret_ciphertext`` ``"e1." +
+base64url(nonce || ciphertext)``), with the tenant id, row id and provider
+as associated data; the data key is wrapped by the key-encryption key of
+the vault's KEK provider (``PS_CREDENTIAL_KEK_PROVIDER``: Azure Key Vault,
+AWS KMS, Cloud KMS, Vault Transit, or the local keyring for development)
+and stored in ``wrapped_dek`` with ``kek_ref``. Only the data key goes to
+the KMS. Provider admin keys therefore no longer share a root with webhook
+signing secrets.
+
+Backwards compatibility: rows stored before this were sealed with the
+``PS_WEBHOOK_SECRET_KEYS`` keyring (collector.secret_keyring, ``"v2."``,
+``wrapped_dek`` NULL) and keep opening. While no KEK is configured, new
+keys are still sealed that way (with a warning), so existing deployments
+keep working unchanged. Once a KEK is configured, a usage pull that opens
+a keyring-sealed row reseals it under the KEK, and ``migrate`` moves every
+row at once. ``PS_PROVIDER_CREDENTIALS_ALLOW_KEYRING=false`` then refuses
+the keyring for provider admin keys altogether. A keyring-sealed row under
+an older keyring key (no KEK configured) is re-encrypted with the active
+keyring key the next time a pull uses it, as before.
+
+CLI (operator; per tenant under its RLS context, tenants listed through a
+logged bypass)::
+
+    python -m collector.provider_credentials status  [--tenant ID | --all-tenants]
+    python -m collector.provider_credentials migrate [--tenant ID | --all-tenants] [--dry-run]
+    python -m collector.provider_credentials rewrap  [--tenant ID | --all-tenants] [--dry-run]
+
+``migrate`` reseals keyring-sealed rows under the KEK (needs both the
+keyring, to open, and a KEK). ``rewrap`` (after a KEK rotation or a
+provider change) unwraps each data key with the KEK it names and wraps it
+with the current one; ``secret_ciphertext`` is not touched. Each writes one
+audit row (``provider_credential.migrate`` / ``.rewrap``) with counts and
+KEK provider names only. Every row change is conditional on the row being
+unchanged meanwhile, so a concurrent rotation wins.
 
 Key fingerprint links (corroboration)
 -------------------------------------
@@ -38,30 +71,67 @@ the client identity instead, which never matches a key link.
 
 from __future__ import annotations
 
+import argparse
+import asyncio
+import base64
+import json
+import logging
 import re
+import secrets
+import sys
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from db.models import AIAsset, AIUsageEvent, ProviderCredential, ProviderKeyFingerprint
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from collector import secret_keyring
+from collector import audit_trail, kms, rls, secret_keyring
+from collector.config import settings
 from collector.dedup import compute_confidence
 from collector.webhooks import AssetChanges
+
+logger = logging.getLogger(__name__)
 
 PROVIDERS: tuple[str, ...] = ("openai", "anthropic")
 PLATFORM_SOURCE = "platform_signal"
 
-# Purpose label for HKDF: a webhook token never opens as a credential.
+# Purpose label for HKDF (legacy keyring tokens): a webhook token never
+# opens as a credential.
 _INFO = b"prompt-shields provider admin credentials v1"
+# Associated-data label for envelope-sealed keys and their wrapped data
+# keys: never confused with an inference credential's or a payload key's.
+_CONTEXT_LABEL = b"prompt-shields provider admin credential v1\x00"
+ENVELOPE_PREFIX = "e1."
+KEYRING_PREFIX = "v2."
+
+TARGET_TYPE = "provider_credential"
+BYPASS_REASON = "provider-credentials-cli"
 
 MIN_ADMIN_KEY_LENGTH = 20
 MAX_ADMIN_KEY_LENGTH = 512
 FINGERPRINT_RE = re.compile(r"[0-9a-f]{16}")
 API_KEY_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
-CredentialsNotConfigured = secret_keyring.KeyringNotConfigured
+
+class CredentialsNotConfigured(secret_keyring.KeyringNotConfigured):
+    """Nothing can seal a new key: no KEK is configured and the keyring is
+    unset, malformed or refused (PS_PROVIDER_CREDENTIALS_ALLOW_KEYRING=false).
+    A KeyringNotConfigured, as before the KEK move."""
+
+
+# Everything opening a stored key can raise. Messages name settings, key
+# ids, hosts and status codes at most, never key material.
+UNUSABLE_ERRORS: tuple[type[Exception], ...] = (
+    ValueError,
+    secret_keyring.KeyringNotConfigured,
+    kms.KeyProviderError,
+    kms.KeyProviderNotConfigured,
+)
+_KMS_ERRORS = (kms.KeyProviderError, kms.KeyProviderNotConfigured)
 
 
 def _utcnow() -> datetime:
@@ -96,30 +166,147 @@ def _binding(tenant_id: UUID, provider: str, credential_id: UUID) -> bytes:
     return tenant_id.bytes + credential_id.bytes + provider.encode()
 
 
-def seal_credential(
-    key: str, tenant_id: UUID, provider: str, credential_id: UUID
-) -> str:
-    """Raises CredentialsNotConfigured without a keyring."""
-    return secret_keyring.seal(key, _binding(tenant_id, provider, credential_id), _INFO)
+def _context(tenant_id: UUID, provider: str, credential_id: UUID) -> bytes:
+    return _CONTEXT_LABEL + _binding(tenant_id, provider, credential_id)
 
 
-def open_credential(row: ProviderCredential) -> str:
-    """Raises ValueError (SecretKeyMissing for an unknown key id)."""
-    return secret_keyring.unseal(
-        row.secret_ciphertext, _binding(row.tenant_id, row.provider, row.id), _INFO
+def _row_context(row: ProviderCredential) -> bytes:
+    return _context(row.tenant_id, row.provider, row.id)
+
+
+def is_envelope(row: ProviderCredential) -> bool:
+    return row.wrapped_dek is not None
+
+
+def _keyring_allowed() -> None:
+    if not settings.provider_credentials_allow_keyring:
+        raise CredentialsNotConfigured(
+            "provider admin keys may not use PS_WEBHOOK_SECRET_KEYS "
+            "(PS_PROVIDER_CREDENTIALS_ALLOW_KEYRING=false)"
+        )
+
+
+def seal_legacy(key: str, tenant_id: UUID, provider: str, credential_id: UUID) -> str:
+    """Seal with the PS_WEBHOOK_SECRET_KEYS keyring ("v2."), as before the
+    KEK move. Raises CredentialsNotConfigured without a usable keyring."""
+    _keyring_allowed()
+    try:
+        return secret_keyring.seal(key, _binding(tenant_id, provider, credential_id), _INFO)
+    except CredentialsNotConfigured:
+        raise
+    except secret_keyring.KeyringNotConfigured as exc:
+        raise CredentialsNotConfigured(str(exc)) from None
+
+
+@dataclass(frozen=True)
+class Sealed:
+    secret_ciphertext: str
+    wrapped_dek: str | None = None
+    kek_ref: str | None = None
+
+
+_legacy_warned = False
+
+
+async def seal_credential(
+    key: str,
+    tenant_id: UUID,
+    provider: str,
+    credential_id: UUID,
+    key_provider: kms.KeyProvider | None = None,
+) -> Sealed:
+    """Seal under a fresh data key wrapped by the active KEK, or, while no
+    KEK is configured (and ``key_provider`` is not given), with the
+    keyring. Raises CredentialsNotConfigured, kms.KeyProviderError or
+    kms.KeyProviderNotConfigured."""
+    global _legacy_warned
+    if key_provider is None and not kms.kek_configured():
+        sealed = Sealed(seal_legacy(key, tenant_id, provider, credential_id))
+        if not _legacy_warned:
+            _legacy_warned = True
+            logger.warning(
+                "provider admin keys are sealed with PS_WEBHOOK_SECRET_KEYS because no "
+                "credential vault KEK is configured (PS_CREDENTIAL_KEK_PROVIDER); "
+                "configure one and run `python -m collector.provider_credentials migrate`"
+            )
+        return sealed
+    key_provider = key_provider or kms.active_provider()
+    context = _context(tenant_id, provider, credential_id)
+    dek = secrets.token_bytes(kms.DEK_BYTES)
+    nonce = secrets.token_bytes(12)
+    ct = AESGCM(dek).encrypt(nonce, key.encode(), context)
+    wrapped = await key_provider.wrap(dek, context)
+    return Sealed(
+        secret_ciphertext=ENVELOPE_PREFIX + base64.urlsafe_b64encode(nonce + ct).decode(),
+        wrapped_dek=base64.urlsafe_b64encode(wrapped.wrapped).decode(),
+        kek_ref=wrapped.kek_ref,
     )
 
 
-def serialize_credential(row: ProviderCredential) -> dict:
-    """Public view. Never includes the key or its ciphertext."""
+def _apply(row: ProviderCredential, sealed: Sealed) -> None:
+    row.secret_ciphertext = sealed.secret_ciphertext
+    row.wrapped_dek = sealed.wrapped_dek
+    row.kek_ref = sealed.kek_ref
+
+
+async def _unwrap_dek(row: ProviderCredential) -> bytes:
     try:
-        kid = secret_keyring.token_key_id(row.secret_ciphertext)
+        wrapped = base64.urlsafe_b64decode(row.wrapped_dek.encode())
     except ValueError:
-        kid = None
+        raise kms.KeyProviderError("stored data key is malformed") from None
+    if not row.kek_ref:
+        raise kms.KeyProviderError("stored data key names no KEK")
+    dek = await kms.provider_for_ref(row.kek_ref).unwrap(
+        row.kek_ref, wrapped, _row_context(row)
+    )
+    if len(dek) != kms.DEK_BYTES:
+        raise kms.KeyProviderError("data key has the wrong length")
+    return dek
+
+
+async def open_credential(row: ProviderCredential) -> str:
+    """Decrypt a stored key, envelope or keyring sealed. Raises one of
+    UNUSABLE_ERRORS: ValueError (does not open for this row; SecretKeyMissing
+    for an unknown keyring key id), secret_keyring.KeyringNotConfigured
+    (keyring malformed or refused), kms.KeyProviderError /
+    kms.KeyProviderNotConfigured (unwrap failed)."""
+    if not is_envelope(row):
+        if not row.secret_ciphertext.startswith(KEYRING_PREFIX):
+            raise ValueError("unknown sealed key format")
+        _keyring_allowed()
+        return secret_keyring.unseal(
+            row.secret_ciphertext, _binding(row.tenant_id, row.provider, row.id), _INFO
+        )
+    if not row.secret_ciphertext.startswith(ENVELOPE_PREFIX):
+        raise ValueError("unknown sealed key format")
+    dek = await _unwrap_dek(row)
+    try:
+        raw = base64.urlsafe_b64decode(row.secret_ciphertext[len(ENVELOPE_PREFIX) :].encode())
+        return AESGCM(dek).decrypt(raw[:12], raw[12:], _row_context(row)).decode()
+    except (InvalidTag, ValueError):
+        raise ValueError("provider credential could not be decrypted") from None
+
+
+def _keyring_key_id(row: ProviderCredential) -> str | None:
+    if is_envelope(row):
+        return None
+    try:
+        return secret_keyring.token_key_id(row.secret_ciphertext)
+    except ValueError:
+        return None
+
+
+def serialize_credential(row: ProviderCredential) -> dict:
+    """Public view. Never includes the key, its ciphertext or the wrapped
+    data key."""
     return {
         "provider": row.provider,
         "key_hint": row.key_hint,
-        "key_id": kid,
+        # Keyring-sealed rows: the PS_WEBHOOK_SECRET_KEYS key id. Envelope
+        # rows: null, and kek_provider / kek_ref name the KEK.
+        "key_id": _keyring_key_id(row),
+        "kek_provider": kms.ref_provider(row.kek_ref) if row.kek_ref else None,
+        "kek_ref": row.kek_ref,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "rotated_at": row.rotated_at.isoformat() if row.rotated_at else None,
     }
@@ -156,41 +343,271 @@ async def create_credential(
     db: AsyncSession, tenant_id: UUID, provider: str, admin_key: str
 ) -> ProviderCredential:
     """Store a new credential. Does not commit. The caller checks there is
-    none yet for (tenant, provider)."""
+    none yet for (tenant, provider). Raises ValueError,
+    CredentialsNotConfigured or a kms error."""
     key = validate_admin_key(admin_key)
     cred_id = uuid4()
+    sealed = await seal_credential(key, tenant_id, provider, cred_id)
     row = ProviderCredential(
         id=cred_id,
         tenant_id=tenant_id,
         provider=provider,
-        secret_ciphertext=seal_credential(key, tenant_id, provider, cred_id),
         key_hint=key_hint(key),
         created_at=_utcnow(),
     )
+    _apply(row, sealed)
     db.add(row)
     return row
 
 
-def rotate_credential(row: ProviderCredential, admin_key: str) -> None:
-    """Replace the stored key (sealed under the active keyring key)."""
+async def rotate_credential(row: ProviderCredential, admin_key: str) -> None:
+    """Replace the stored key (sealed under the active KEK, or the active
+    keyring key while no KEK is configured)."""
     key = validate_admin_key(admin_key)
-    row.secret_ciphertext = seal_credential(key, row.tenant_id, row.provider, row.id)
+    _apply(row, await seal_credential(key, row.tenant_id, row.provider, row.id))
     row.key_hint = key_hint(key)
     row.rotated_at = _utcnow()
 
 
-def rekey_if_needed(row: ProviderCredential, key: str) -> bool:
-    """Re-seal under the active keyring key if `row` is under another.
-    Does not commit. Returns True if it changed the row."""
+async def _store_if_unchanged(
+    db: AsyncSession, row: ProviderCredential, sealed: Sealed, **extra
+) -> bool:
+    """Replace the row's sealed form only if it is still what ``row``
+    holds (a concurrent rotation wins). Does not commit."""
+    old_ct, old_wrapped = row.secret_ciphertext, row.wrapped_dek
+    cond = [
+        ProviderCredential.id == row.id,
+        ProviderCredential.tenant_id == row.tenant_id,
+        ProviderCredential.secret_ciphertext == old_ct,
+    ]
+    cond.append(
+        ProviderCredential.wrapped_dek.is_(None)
+        if old_wrapped is None
+        else ProviderCredential.wrapped_dek == old_wrapped
+    )
+    updated = await db.execute(
+        update(ProviderCredential)
+        .where(*cond)
+        .values(
+            secret_ciphertext=sealed.secret_ciphertext,
+            wrapped_dek=sealed.wrapped_dek,
+            kek_ref=sealed.kek_ref,
+            **extra,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if updated.rowcount != 1:
+        return False
+    _apply(row, sealed)
+    for k, v in extra.items():
+        setattr(row, k, v)
+    return True
+
+
+async def rekey_if_needed(db: AsyncSession, row: ProviderCredential, key: str) -> bool:
+    """After a pull opened ``row`` (plaintext ``key``): move a keyring-sealed
+    row under the KEK when one is configured, or re-seal it under the
+    active keyring key when it is under an older one. Envelope rows are
+    left to ``rewrap``. Conditional on the row being unchanged; does not
+    commit; a KMS failure is logged and leaves the row as it was. Returns
+    True if it changed the row."""
+    if is_envelope(row):
+        return False
     try:
-        if secret_keyring.token_key_id(row.secret_ciphertext) == (
+        if kms.kek_configured():
+            sealed = await seal_credential(key, row.tenant_id, row.provider, row.id)
+        elif secret_keyring.token_key_id(row.secret_ciphertext) != (
             secret_keyring.active_keyring_id()
         ):
+            sealed = Sealed(seal_legacy(key, row.tenant_id, row.provider, row.id))
+        else:
             return False
-    except ValueError:
+    except (*_KMS_ERRORS, ValueError, secret_keyring.KeyringNotConfigured) as exc:
+        logger.warning(
+            "provider credential %s/%s: not resealed (%s)",
+            row.tenant_id,
+            row.provider,
+            type(exc).__name__,
+        )
         return False
-    row.secret_ciphertext = seal_credential(key, row.tenant_id, row.provider, row.id)
-    return True
+    return await _store_if_unchanged(db, row, sealed)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Operations: status, migrate, rewrap
+# ──────────────────────────────────────────────────────────────────────
+
+
+async def status(db: AsyncSession, tenant_id: UUID) -> dict:
+    """Counts of the tenant's credentials per KEK, and keyring-sealed."""
+    rows = (
+        await db.execute(
+            select(ProviderCredential.kek_ref, func.count())
+            .where(ProviderCredential.tenant_id == tenant_id)
+            .group_by(ProviderCredential.kek_ref)
+        )
+    ).all()
+    return {
+        "keyring": sum(n for ref, n in rows if ref is None),
+        "kek_refs": {ref: n for ref, n in rows if ref is not None},
+    }
+
+
+async def _record_job(
+    db: AsyncSession,
+    tenant_id: UUID,
+    action: str,
+    actor: audit_trail.Actor,
+    result: dict,
+    details: dict,
+) -> None:
+    await audit_trail.record(
+        db,
+        tenant_id=tenant_id,
+        action=action,
+        outcome=audit_trail.FAILURE if result["failed"] else audit_trail.SUCCESS,
+        actor=actor,
+        target_type=TARGET_TYPE,
+        details=details,
+    )
+
+
+async def migrate_tenant(
+    db: AsyncSession,
+    tenant_id: UUID,
+    *,
+    actor: audit_trail.Actor,
+    dry_run: bool = False,
+    key_provider: kms.KeyProvider | None = None,
+) -> dict:
+    """Reseal the tenant's keyring-sealed credentials under the active KEK:
+    open each with the keyring, seal it under a fresh data key, and store
+    it only if the row is unchanged meanwhile (else skipped). Needs both
+    the keyring and a KEK. Commits, with one ``provider_credential.migrate``
+    audit row unless nothing needed doing or ``dry_run``."""
+    rows = list(
+        (
+            await db.execute(
+                select(ProviderCredential)
+                .where(
+                    ProviderCredential.tenant_id == tenant_id,
+                    ProviderCredential.wrapped_dek.is_(None),
+                )
+                .order_by(ProviderCredential.provider)
+            )
+        ).scalars()
+    )
+    result: dict = {"pending": len(rows), "migrated": 0, "skipped": 0, "failed": 0, "errors": []}
+    if dry_run or not rows:
+        await db.rollback()
+        return result
+    key_provider = key_provider or kms.active_provider()
+    target = None
+    for row in rows:
+        try:
+            key = await open_credential(row)
+            sealed = await seal_credential(
+                key, row.tenant_id, row.provider, row.id, key_provider=key_provider
+            )
+        except UNUSABLE_ERRORS as exc:
+            result["failed"] += 1
+            result["errors"].append({"provider": row.provider, "error": type(exc).__name__})
+            continue
+        target = sealed.kek_ref
+        if await _store_if_unchanged(db, row, sealed):
+            result["migrated"] += 1
+        else:
+            result["skipped"] += 1
+    await _record_job(
+        db,
+        tenant_id,
+        "provider_credential.migrate",
+        actor,
+        result,
+        {
+            "migrated": result["migrated"],
+            "skipped": result["skipped"],
+            "failed": result["failed"],
+            "to_kek_provider": kms.ref_provider(target) if target else key_provider.name,
+        },
+    )
+    await db.commit()
+    return result
+
+
+async def rewrap_tenant(
+    db: AsyncSession,
+    tenant_id: UUID,
+    *,
+    actor: audit_trail.Actor,
+    dry_run: bool = False,
+    key_provider: kms.KeyProvider | None = None,
+) -> dict:
+    """Rewrap every envelope data key of the tenant not under the current
+    KEK (``secret_ciphertext`` untouched), conditional on the row being
+    unchanged. Keyring-sealed rows are ``migrate``'s. Commits, with one
+    ``provider_credential.rewrap`` audit row unless nothing needed doing
+    or ``dry_run``."""
+    key_provider = key_provider or kms.active_provider()
+    target = await key_provider.current_ref()
+    rows = list(
+        (
+            await db.execute(
+                select(ProviderCredential)
+                .where(
+                    ProviderCredential.tenant_id == tenant_id,
+                    ProviderCredential.wrapped_dek.is_not(None),
+                    ProviderCredential.kek_ref != target,
+                )
+                .order_by(ProviderCredential.provider)
+            )
+        ).scalars()
+    )
+    result: dict = {
+        "target_kek_ref": target,
+        "pending": len(rows),
+        "rewrapped": 0,
+        "skipped": 0,
+        "failed": 0,
+        "errors": [],
+    }
+    if dry_run or not rows:
+        await db.rollback()
+        return result
+    from_providers: set[str] = set()
+    for row in rows:
+        old_ref = row.kek_ref
+        try:
+            dek = await _unwrap_dek(row)
+            new = await key_provider.wrap(dek, _row_context(row))
+        except _KMS_ERRORS as exc:
+            result["failed"] += 1
+            result["errors"].append({"provider": row.provider, "error": type(exc).__name__})
+            continue
+        sealed = Sealed(
+            row.secret_ciphertext, base64.urlsafe_b64encode(new.wrapped).decode(), new.kek_ref
+        )
+        if await _store_if_unchanged(db, row, sealed, rewrapped_at=_utcnow()):
+            result["rewrapped"] += 1
+            from_providers.add(kms.ref_provider(old_ref))
+        else:
+            result["skipped"] += 1
+    await _record_job(
+        db,
+        tenant_id,
+        "provider_credential.rewrap",
+        actor,
+        result,
+        {
+            "rewrapped": result["rewrapped"],
+            "skipped": result["skipped"],
+            "failed": result["failed"],
+            "from_kek_providers": sorted(from_providers),
+            "to_kek_provider": kms.ref_provider(target),
+        },
+    )
+    await db.commit()
+    return result
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -383,3 +800,76 @@ async def corroborate_by_fingerprint(db: AsyncSession, tenant_id: UUID) -> int:
             changes.record(p_asset, False)
     await changes.enqueue(db, tenant_id)
     return corroborated
+
+
+# ──────────────────────────────────────────────────────────────────────
+# CLI
+# ──────────────────────────────────────────────────────────────────────
+
+COMMANDS = ("status", "migrate", "rewrap")
+
+
+async def _tenants(session_factory) -> list[UUID]:
+    async with session_factory(info=rls.bypass_info(BYPASS_REASON)) as db:
+        return list(
+            (
+                await db.execute(
+                    select(ProviderCredential.tenant_id)
+                    .distinct()
+                    .order_by(ProviderCredential.tenant_id)
+                )
+            ).scalars()
+        )
+
+
+async def run(
+    session_factory, command: str, tenant: UUID | None, dry_run: bool = False
+) -> dict:
+    tenants = [tenant] if tenant else await _tenants(session_factory)
+    out: dict = {"command": command, "tenants": {}}
+    actor = audit_trail.system_actor("provider-credentials-cli")
+    for tenant_id in tenants:
+        async with session_factory() as db:
+            await rls.set_tenant(db, tenant_id)
+            try:
+                if command == "status":
+                    res = await status(db, tenant_id)
+                elif command == "migrate":
+                    res = await migrate_tenant(db, tenant_id, actor=actor, dry_run=dry_run)
+                else:
+                    res = await rewrap_tenant(db, tenant_id, actor=actor, dry_run=dry_run)
+            except _KMS_ERRORS as exc:
+                await db.rollback()
+                res = {"error": str(exc)}
+            out["tenants"][str(tenant_id)] = res
+    if command != "status":
+        out["failed"] = sum(
+            t.get("failed", 0) + (1 if "error" in t else 0) for t in out["tenants"].values()
+        )
+    return out
+
+
+async def _main(command: str, tenant: UUID | None, dry_run: bool) -> dict:
+    from collector.app import SessionLocal, engine
+
+    try:
+        return await run(SessionLocal, command, tenant, dry_run)
+    finally:
+        await engine.dispose()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Provider admin credentials")
+    parser.add_argument("command", choices=COMMANDS)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--tenant", type=UUID)
+    target.add_argument("--all-tenants", action="store_true")
+    parser.add_argument("--dry-run", action="store_true", help="migrate, rewrap: only count")
+    args = parser.parse_args(argv)
+    out = asyncio.run(_main(args.command, args.tenant, args.dry_run))
+    print(json.dumps(out, indent=2, sort_keys=True))
+    return 1 if out.get("failed") else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

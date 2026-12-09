@@ -1,7 +1,9 @@
 """Encryption at rest with the PS_WEBHOOK_SECRET_KEYS keyring.
 
-Shared by webhook signing secrets (#103, #170) and provider admin
-credentials (#93). One keyring, ``"kid:key,kid:key,..."``: the first entry
+Shared by webhook signing secrets (#103, #170), SSO client secrets and,
+until they are moved under the credential vault KEK (#342,
+collector.provider_credentials), provider admin credentials (#93). One
+keyring, ``"kid:key,kid:key,..."``: the first entry
 encrypts, every entry decrypts what it encrypted.
 
 Tokens are ``"v2.<kid>.<base64(nonce + ciphertext)>"``: AES-256-GCM under a

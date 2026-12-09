@@ -2607,8 +2607,23 @@ components:
         key_id:
           type: string
           nullable: true
-          description: Id of the `PS_WEBHOOK_SECRET_KEYS` keyring key the admin key is encrypted under
+          description: >-
+            Id of the `PS_WEBHOOK_SECRET_KEYS` keyring key the admin key is
+            encrypted under, for a key stored before a credential vault KEK was
+            configured; null once it is sealed under the KEK (see `kek_ref`)
           example: "k2"
+        kek_provider:
+          type: string
+          nullable: true
+          description: >-
+            Credential vault KEK provider wrapping the key's data key (`local`,
+            `azure-keyvault`, `aws-kms`, `gcp-kms`, `vault-transit`); null for a
+            keyring-sealed key
+          example: azure-keyvault
+        kek_ref:
+          type: string
+          nullable: true
+          description: The KEK that wrapped the key's data key; null for a keyring-sealed key
         created_at:
           type: string
           format: date-time
@@ -2617,7 +2632,7 @@ components:
           type: string
           format: date-time
           nullable: true
-      required: [provider, key_hint, key_id, created_at, rotated_at]
+      required: [provider, key_hint, key_id, kek_provider, kek_ref, created_at, rotated_at]
 
     AdminKeyRequest:
       type: object
@@ -5444,7 +5459,12 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     KeyringNotConfigured:
-      description: Credential storage needs `PS_WEBHOOK_SECRET_KEYS` on this collector
+      description: >-
+        Credential storage needs a credential vault KEK
+        (`PS_CREDENTIAL_KEK_PROVIDER`) or, before one is configured,
+        `PS_WEBHOOK_SECRET_KEYS` on this collector; or the KEK provider is
+        unreachable or refused the wrap. The message names settings, status
+        and error codes, never keys.
       content:
         application/json:
           schema:
@@ -5473,6 +5493,37 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/VirtualKey'
+    CredentialKmsRateLimited:
+      description: >-
+        The tenant's limit on credential writes that call the KEK provider
+        (`PS_CREDENTIAL_KMS_RATE_LIMIT_PER_MINUTE`: inference credential
+        create and rotate, provider admin key store and rotate, together) is
+        exhausted; nothing was stored or audited
+      headers:
+        Retry-After:
+          description: Seconds until the limit resets
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InferenceCredentialRateLimited:
+      description: >-
+        The tenant's limit on the inference credential routes
+        (`PS_INFERENCE_CREDENTIAL_RATE_LIMIT_PER_MINUTE`, every route together)
+        or, for create and rotate, its KMS write limit
+        (`PS_CREDENTIAL_KMS_RATE_LIMIT_PER_MINUTE`) is exhausted; nothing was
+        read, changed or audited
+      headers:
+        Retry-After:
+          description: Seconds until the limit resets
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     KeyProviderUnavailable:
       description: >-
         The credential vault's key provider is not configured
@@ -8505,9 +8556,13 @@ paths:
       tags: [Provider Credentials]
       summary: Store a provider admin key (write-only)
       description: |
-        Encrypts the key with the collector's `PS_WEBHOOK_SECRET_KEYS` keyring
-        (AES-256-GCM, bound to the row). The key is never returned; the
+        Encrypts the key (AES-256-GCM, bound to the row) under a data key of its
+        own, wrapped by the credential vault's key-encryption key
+        (`PS_CREDENTIAL_KEK_PROVIDER`); only the 32-byte data key is sent to the
+        KMS. While no KEK is configured, the collector's `PS_WEBHOOK_SECRET_KEYS`
+        keyring is used instead, as before. The key is never returned; the
         response is masked. 409 when a key is already stored: rotate it instead.
+        Counts against the tenant's KMS write limit (429).
       security:
         - OAuth2: [provider-credentials:manage]
         - PartnerApiKey: []
@@ -8522,6 +8577,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           description: A key is already stored for this provider
+        '429':
+          $ref: '#/components/responses/CredentialKmsRateLimited'
         '503':
           $ref: '#/components/responses/KeyringNotConfigured'
     delete:
@@ -8560,6 +8617,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/CredentialKmsRateLimited'
         '503':
           $ref: '#/components/responses/KeyringNotConfigured'
 
@@ -8681,6 +8740,8 @@ paths:
           $ref: '#/components/responses/AdminForbidden'
         '409':
           description: A key is already stored for this provider
+        '429':
+          $ref: '#/components/responses/CredentialKmsRateLimited'
         '503':
           $ref: '#/components/responses/KeyringNotConfigured'
     delete:
@@ -8725,6 +8786,8 @@ paths:
           $ref: '#/components/responses/AdminForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/CredentialKmsRateLimited'
         '503':
           $ref: '#/components/responses/KeyringNotConfigured'
 
@@ -13173,6 +13236,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/InferenceCredentialRateLimited'
     post:
       operationId: createInferenceCredential
       tags: [Inference Credentials]
@@ -13200,6 +13265,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/InferenceCredentialRateLimited'
         '409':
           description: The provider and label are taken, or the tenant holds the maximum (500)
         '422':
@@ -13230,6 +13297,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/InferenceCredentialRateLimited'
         '404':
           $ref: '#/components/responses/NotFound'
     patch:
@@ -13255,6 +13324,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/InferenceCredentialRateLimited'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -13276,6 +13347,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/InferenceCredentialRateLimited'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -13315,6 +13388,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/AdminForbidden'
+        '429':
+          $ref: '#/components/responses/InferenceCredentialRateLimited'
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
