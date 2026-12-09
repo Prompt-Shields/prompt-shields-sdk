@@ -28,6 +28,13 @@
  * list only the models the key may call, and retrieving any other model is
  * a 404 without calling the provider.
  *
+ * OIDC groups (#79): with `PS_OIDC_ENABLED`, the matched policy group's
+ * `models` allowlist (PS_OIDC_POLICY or the central `access` section)
+ * filters the list and the single-model lookup the same way, on top of any
+ * virtual key's `allowed_models`. From the catalog, a group's `providers`
+ * allowlist also drops other providers' models (from a provider, a provider
+ * the group may not call is already a 403 in tryPost).
+ *
  * Prompt Shields addition; not part of upstream Portkey.
  */
 import { Context, Next } from 'hono';
@@ -45,6 +52,8 @@ import {
 } from './proxyGuardrails';
 import { virtualKeyOfContext } from '../middlewares/psVirtualKeys';
 import { modelAllowed } from '../middlewares/psVirtualKeys/pool';
+import { oidcIdentityOf } from '../middlewares/psOidc/identity';
+import { modelAllowed as groupModelAllowed } from '../middlewares/psOidc/policy';
 import { policyProviderId } from '../middlewares/psServedTarget';
 
 export interface OpenAIModel {
@@ -318,13 +327,66 @@ export function createdFromId(id: string): number {
   return Math.floor(ms / 1000);
 }
 
-export interface CatalogQuery {
+/**
+ * What the caller may see. Every list that is set must allow a model;
+ * null or undefined allows everything.
+ */
+export interface ModelAccess {
+  /** Virtual-key `allowed_models` (globs). */
+  allowed?: string[] | null;
+  /** OIDC policy group `models` (exact names or `prefix*`). */
+  groupModels?: string[] | null;
+  /** OIDC policy group `providers` (gateway provider ids). */
+  groupProviders?: string[] | null;
+}
+
+/** True when a model allowlist (key or group) is set. */
+export function restrictsModels(a: ModelAccess): boolean {
+  return (
+    (a.allowed !== null && a.allowed !== undefined) ||
+    (a.groupModels !== null && a.groupModels !== undefined)
+  );
+}
+
+/**
+ * Whether the caller may see model `id`. `catalogProvider` (a catalog
+ * provider id) is checked against the group's provider allowlist when
+ * given; provider responses leave it out, the provider was already checked.
+ */
+export function modelVisible(
+  a: ModelAccess,
+  id: string,
+  catalogProvider?: string
+): boolean {
+  if (!modelAllowed(a.allowed, id)) return false;
+  if (a.groupModels && !groupModelAllowed(a.groupModels, id)) return false;
+  if (
+    catalogProvider !== undefined &&
+    a.groupProviders &&
+    !a.groupProviders.some((p) => catalogProviderId(p) === catalogProvider)
+  )
+    return false;
+  return true;
+}
+
+/** The caller's virtual key and OIDC group allowlists. */
+export function modelAccessOf(c: Context): ModelAccess {
+  const group = oidcIdentityOf(c)?.group;
+  return {
+    allowed: allowedModelsOf(c),
+    groupModels: group?.models ?? null,
+    groupProviders: group?.providers ?? null,
+  };
+}
+
+const asAccess = (a: ModelAccess | string[] | null): ModelAccess =>
+  a === null ? {} : Array.isArray(a) ? { allowed: a } : a;
+
+export interface CatalogQuery extends ModelAccess {
   /** Gateway provider id; narrows the list to that provider's models. */
   provider?: string;
   /** Anthropic shape: chat models only. */
   anthropic: boolean;
-  /** Virtual-key `allowed_models`; null or undefined allows every model. */
-  allowed?: string[] | null;
   now?: Date;
 }
 
@@ -344,7 +406,7 @@ export function catalogModels(
     if (provider && m.provider !== provider) continue;
     if (m.deprecationDate && m.deprecationDate <= today) continue;
     if (q.anthropic && m.mode !== 'chat') continue;
-    if (!modelAllowed(q.allowed, m.id)) continue;
+    if (!modelVisible(q, m.id, m.provider)) continue;
     if (seen.has(m.id)) continue;
     seen.add(m.id);
     out.push({
@@ -400,7 +462,7 @@ function catalogQueryOf(c: Context): CatalogQuery {
   return {
     provider: namedProvider(c.req.raw.headers),
     anthropic: wantsAnthropicShape(c.req.raw.headers),
-    allowed: allowedModelsOf(c),
+    ...modelAccessOf(c),
   };
 }
 
@@ -459,8 +521,10 @@ export async function normaliseModelsResponse(
   res: Response,
   anthropic: boolean,
   page: AnthropicPageParams,
-  allowed: string[] | null = null
+  access: ModelAccess | string[] | null = null
 ): Promise<Response> {
+  const a = asAccess(access);
+  const filtered = restrictsModels(a);
   if (!res.ok) return res;
   let body: unknown;
   try {
@@ -470,17 +534,15 @@ export async function normaliseModelsResponse(
   }
 
   let out: unknown;
-  // A virtual key's allowed_models: drop the models it may not call. The
-  // upstream request was sent without the caller's cursor (see
-  // unifiedModelsHandler), so paging is always done here on the filtered
-  // list.
+  // A virtual key's allowed_models or an OIDC group's models: drop the
+  // models the caller may not call. The upstream request was sent without
+  // the caller's cursor (see unifiedModelsHandler), so paging is always done
+  // here on the filtered list.
   const keep = (models: NormalisedModel[]) =>
-    allowed === null
-      ? models
-      : models.filter((m) => modelAllowed(allowed, m.id));
+    filtered ? models.filter((m) => modelVisible(a, m.id)) : models;
   if (anthropic) {
     // Provider already paginated in Anthropic's shape (e.g. Anthropic itself).
-    if (allowed === null && isAnthropicModelList(body)) return res;
+    if (!filtered && isAnthropicModelList(body)) return res;
     const models = extractModels(body);
     if (!models) return res;
     out = toAnthropicModelList(keep(models), page);
@@ -578,7 +640,8 @@ async function proxyModelsRequest(c: Context): Promise<Response> {
 
 /**
  * Larger than any provider's model list. Sent upstream in place of the
- * caller's `limit` when a virtual key's allowed_models filters the list, so
+ * caller's `limit` when a model allowlist (virtual key or OIDC group)
+ * filters the list, so
  * the gateway pages over the whole filtered list (only when the caller sent
  * `limit`, i.e. the provider already accepted that parameter).
  */
@@ -608,14 +671,14 @@ export async function unifiedModelsHandler(c: Context): Promise<Response> {
   if (modelsSource(env(c) as Record<string, unknown>) === 'catalog')
     return catalogListResponse(c);
   const page = pageParamsOf(c);
-  const allowed = allowedModelsOf(c);
-  if (allowed !== null) requestFullUpstreamList(c);
+  const access = modelAccessOf(c);
+  if (restrictsModels(access)) requestFullUpstreamList(c);
   const res = await proxyModelsRequest(c);
   return normaliseModelsResponse(
     res,
     wantsAnthropicShape(c.req.raw.headers),
     page,
-    allowed
+    access
   );
 }
 
@@ -625,11 +688,9 @@ export async function unifiedModelHandler(c: Context): Promise<Response> {
   if (modelsSource(env(c) as Record<string, unknown>) === 'catalog')
     return catalogModelResponse(c, id);
   const anthropic = wantsAnthropicShape(c.req.raw.headers);
-  // A model the virtual key may not call does not exist for its holder;
-  // the provider is not asked.
-  const allowed = allowedModelsOf(c);
-  if (allowed !== null && !modelAllowed(allowed, id))
-    return modelNotFound(id, anthropic);
+  // A model the virtual key or OIDC group may not call does not exist for
+  // its holder; the provider is not asked.
+  if (!modelVisible(modelAccessOf(c), id)) return modelNotFound(id, anthropic);
   const res = await proxyModelsRequest(c);
   return normaliseModelResponse(res, anthropic);
 }

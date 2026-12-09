@@ -8,6 +8,7 @@ import { hooks } from '../middlewares/hooks';
 import { VIRTUAL_KEY_CONTEXT } from '../middlewares/psVirtualKeys';
 import {
   CatalogModel,
+  CatalogQuery,
   MODEL_CATALOG,
   MODEL_CATALOG_VERSION,
   catalogModels,
@@ -15,7 +16,9 @@ import {
   catalogProviderId,
   createdFromId,
   modelsSource,
+  modelVisible,
   namedProvider,
+  restrictsModels,
   normaliseModelsResponse,
   unifiedModelHandler,
   unifiedModelsHandler,
@@ -143,6 +146,35 @@ describe('catalogModels', () => {
     expect(
       catalogModels({ anthropic: false, allowed: null, now: NOW }, catalog)
     ).toHaveLength(6);
+  });
+
+  test('OIDC group models and providers filter too, on top of the key', () => {
+    const list = (q: Partial<CatalogQuery>) =>
+      ids(catalogModels({ anthropic: false, now: NOW, ...q }, catalog));
+    expect(list({ groupModels: ['gpt-4o', 'claude-*'] })).toEqual([
+      'gpt-4o',
+      'claude-sonnet-4-20250514',
+    ]);
+    // Gateway provider ids, mapped to catalog ids (mistral-ai -> mistral).
+    expect(list({ groupProviders: ['mistral-ai', 'vertex-ai'] })).toEqual([
+      'mistral-large-latest',
+      'gemini-2.5-pro',
+    ]);
+    // Key and group: both must allow a model.
+    expect(
+      list({ allowed: ['gpt-*'], groupModels: ['gpt-oss-*', 'gpt-4o'] })
+    ).toEqual(['gpt-4o', 'gpt-oss-120b']);
+    // A shared id stays listed when the group may call any provider of it.
+    expect(list({ groupProviders: ['scaleway'] })).toEqual(['gpt-oss-120b']);
+  });
+
+  test('modelVisible: provider responses are checked on the model alone', () => {
+    const a = { groupModels: ['o3'], groupProviders: ['anthropic'] };
+    expect(modelVisible(a, 'o3')).toBe(true);
+    expect(modelVisible(a, 'o3', 'openai')).toBe(false);
+    expect(modelVisible(a, 'gpt-4o')).toBe(false);
+    expect(restrictsModels({ groupProviders: ['openai'] })).toBe(false);
+    expect(restrictsModels({ groupModels: [] })).toBe(true);
   });
 });
 
