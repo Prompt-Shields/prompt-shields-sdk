@@ -101,6 +101,9 @@ export class ChunkRestorer {
             delta.partial_json,
             chunk
           );
+        // PS fork (#73): a citation arrives whole, after its text.
+        else if (isObj(delta.citation))
+          this.owner.restoreCitation(delta.citation);
       }
       return [chunk];
     }

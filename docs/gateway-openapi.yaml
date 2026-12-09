@@ -1690,12 +1690,22 @@ paths:
         answers. The gateway asks the provider for its whole list (the
         cursor is applied after filtering).
 
-        Claude Code discovers models this way: point `ANTHROPIC_BASE_URL`
-        at the gateway (without `/v1`) and pass the provider with
-        `ANTHROPIC_CUSTOM_HEADERS`, for example `x-portkey-provider: anthropic`
-        or `x-portkey-config: <config id or JSON>`, or set
-        `ANTHROPIC_API_KEY` to a virtual key whose pool holds one provider.
-        Without either, it gets the catalog.
+        **OIDC groups.** With `PS_OIDC_ENABLED`, the matched policy group's
+        `models` allowlist filters the list the same way (on top of any
+        virtual key's), and from the catalog its `providers` allowlist
+        drops other providers' models.
+
+        **Claude Code.** Claude Code asks for this list only with
+        `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`: at startup it sends
+        `GET /v1/models?limit=1000` with `anthropic-version` to
+        `ANTHROPIC_BASE_URL` (the gateway, without `/v1`), credential in
+        `ANTHROPIC_AUTH_TOKEN` (`Authorization`) or `ANTHROPIC_API_KEY`
+        (`x-api-key`), plus any `ANTHROPIC_CUSTOM_HEADERS`, and adds the ids
+        containing `claude` or `anthropic` to `/model` as "From gateway"
+        rows. It skips discovery when the only credential is in
+        `ANTHROPIC_CUSTOM_HEADERS`. Pass a provider with
+        `ANTHROPIC_CUSTOM_HEADERS` (for example
+        `x-portkey-provider: anthropic`) or get the catalog without one.
       parameters:
         - $ref: '#/components/parameters/AnthropicVersion'
         - name: limit
@@ -1763,8 +1773,8 @@ paths:
 
         Without a provider (or with `PS_MODELS_SOURCE=catalog`) the model
         is looked up in the catalog; an unknown id is a 404. A model a
-        virtual key's `allowed_models` does not allow is a 404 too, and the
-        provider is not called.
+        virtual key's `allowed_models` or the caller's OIDC policy group
+        does not allow is a 404 too, and the provider is not called.
       parameters:
         - $ref: '#/components/parameters/AnthropicVersion'
       security:
@@ -2932,7 +2942,7 @@ components:
     ModelNotFound:
       description: |
         Unknown model (catalog source), or a model the virtual key's
-        `allowed_models` does not allow. Anthropic's error shape for
+        `allowed_models` or the caller's OIDC policy group does not allow. Anthropic's error shape for
         callers that send `anthropic-version`, OpenAI's otherwise.
       content:
         application/json:
