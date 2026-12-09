@@ -1700,3 +1700,243 @@ def test_cli_parses_dry_run_and_verify(monkeypatch, capsys):
     ]
     with pytest.raises(SystemExit):
         sn.main(["--tenant", str(TENANT), "--verify", "--no-verify"])
+
+
+# ──────────────────────────────────────────────────────────────────────
+# AI models (opt-in) and per-tenant subclasses
+# ──────────────────────────────────────────────────────────────────────
+
+MODEL_CLASS = "cmdb_ci_ai_model_deployment"
+
+
+def test_models_are_off_by_default():
+    conn = _connection()
+    assert conn.model_class is None and conn.known_subclasses == {}
+    payload = sn.build_payload([_asset(A1)], conn)
+    assert [i["className"] for i in payload["items"]] == [
+        "cmdb_ci_function_ai",
+        "cmdb_ci_service",
+    ]
+
+
+def test_model_ref_matches_aibom_and_is_bounded():
+    from collector import aibom
+
+    assert sn.model_ref("openai", "gpt-4o") == aibom._model_ref("openai", "gpt-4o")
+    long = sn.model_ref("openai", "m" * 200)
+    assert len(long) <= 100 and long.startswith("promptshields:model:")
+    assert long == sn.model_ref("openai", "m" * 200)
+    assert long != sn.model_ref("openai", "m" * 199)
+
+
+def test_payload_maps_models_once_with_relations():
+    conn = _connection(model_class=MODEL_CLASS)
+    payload = sn.build_payload(
+        [
+            _asset(A1),
+            _asset(A2, model="gpt-4o"),  # same model: one CI
+            _asset(A3, vendor="anthropic", model="  "),  # no model
+        ],
+        conn,
+    )
+    items = payload["items"]
+    assert [i["className"] for i in items] == [
+        "cmdb_ci_function_ai",  # 0 A1
+        "cmdb_ci_service",  # 1 openai
+        MODEL_CLASS,  # 2 openai/gpt-4o
+        "cmdb_ci_function_ai",  # 3 A2
+        "cmdb_ci_function_ai",  # 4 A3
+        "cmdb_ci_service",  # 5 anthropic
+    ]
+    model = items[2]
+    assert model["values"] == {
+        "name": "openai gpt-4o",
+        "short_description": "AI model gpt-4o of openai, in use, "
+        "reported by Prompt Shields.",
+        "correlation_id": "promptshields:model:openai/gpt-4o",
+    }
+    assert model["sys_object_source_info"] == {
+        "source_name": "PromptShields",
+        "source_native_key": "promptshields:model:openai/gpt-4o",
+    }
+    dep = "Depends on::Used by"
+    assert payload["relations"] == [
+        {"type": dep, "parent": 0, "child": 1},
+        {"type": dep, "parent": 0, "child": 2},
+        {"type": dep, "parent": 2, "child": 1},  # model -> vendor, once
+        {"type": dep, "parent": 3, "child": 1},
+        {"type": dep, "parent": 3, "child": 2},
+        {"type": dep, "parent": 4, "child": 5},
+    ]
+
+
+def test_models_without_vendor_cis():
+    conn = _connection(model_class=MODEL_CLASS, provider_class=None)
+    payload = sn.build_payload([_asset(A1)], conn)
+    assert [i["className"] for i in payload["items"]] == [
+        "cmdb_ci_function_ai",
+        MODEL_CLASS,
+    ]
+    assert payload["relations"] == [
+        {"type": "Depends on::Used by", "parent": 0, "child": 1}
+    ]
+
+
+def test_model_cost_counts_toward_the_item_cap(monkeypatch):
+    monkeypatch.setattr(sn, "MAX_ITEMS_PER_REQUEST", 6)
+    conn = _connection(model_class=MODEL_CLASS)
+    assets = [_asset(f"{A1[:-1]}{i}", model=f"m{i}") for i in range(4)]
+    batches = sn.build_payloads(assets, conn)
+    # Each asset costs 3 (asset, vendor, model): two per request.
+    assert [b.assets for b in batches] == [2, 2]
+    assert all(len(b.items) <= 6 for b in batches)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"model_class": "cmdb ci"},
+        {"known_subclasses": {"cmdb_ci_function_ai": ["../x"]}},
+        {"known_subclasses": {"bad name": ["u_ai"]}},
+    ],
+)
+def test_invalid_model_and_subclass_config(value):
+    with pytest.raises(ValueError):
+        _connection(**value)
+
+
+async def test_sync_pushes_models_idempotently_and_verifies():
+    db = FakeSession()
+    fakes = Fakes(assets=[_asset(A1), _asset(A2), _asset(A3, model=None)])
+    settings = _settings(model_class=MODEL_CLASS)
+    out = await sn.sync_servicenow(db, TENANT, verify=True, **fakes.kwargs(settings))
+    assert out["status"] == "ok", out
+    assert out["models"] == 1
+    # 3 assets, 1 vendor, 1 model; 3 asset->vendor, 2 asset->model,
+    # 1 model->vendor.
+    assert out["ci_items"] == 5 and out["relations"] == 6
+    assert out["verification"]["found"] == 11
+    assert out["verification"]["missing_count"] == 0
+    assert out["operations"] == {"INSERT": 5}
+    again = await sn.sync_servicenow(
+        db, TENANT, full=True, **fakes.kwargs(settings)
+    )
+    assert again["operations"] == {"NO_CHANGE": 5}
+    status_counts = db.tenant.settings["connectors"]["servicenow"]["last_counts"]
+    assert status_counts["models"] == 1
+
+
+async def test_dry_run_counts_model_cis():
+    fakes = Fakes(assets=[_asset(A1), _asset(A2, model="gpt-4.1")])
+    out = await sn.sync_servicenow(
+        FakeSession(),
+        TENANT,
+        dry_run=True,
+        **fakes.kwargs(_settings(model_class=MODEL_CLASS)),
+    )
+    assert out["models"] == 2
+    assert out["item_classes"] == {
+        MODEL_CLASS: 2,
+        "cmdb_ci_function_ai": 2,
+        "cmdb_ci_service": 1,
+    }
+    assert out["relation_types"] == {"Depends on::Used by": 6}
+    assert fakes.sn_requests == []
+
+
+async def test_missing_model_ci_fails_verification_and_keeps_cursor():
+    db = FakeSession()
+    fakes = Fakes()
+    fakes.hidden_cis = {"promptshields:model:openai/gpt-4o"}
+    out = await sn.sync_servicenow(
+        db, TENANT, verify=True, **fakes.kwargs(_settings(model_class=MODEL_CLASS))
+    )
+    assert out["status"] == "error"
+    v = out["verification"]
+    # The model CI, and both relations that reach it.
+    assert v["missing_count"] == 3
+    assert v["missing"][0] == "promptshields:model:openai/gpt-4o"
+    assert "cursor" not in db.tenant.settings["connectors"]["servicenow"]
+
+
+async def test_tenant_subclasses_extend_the_known_list():
+    db = FakeSession()
+    fakes = Fakes()
+    fakes.reclassify = {"cmdb_ci_function_ai": "u_ai_function_ext"}
+    out = await sn.sync_servicenow(db, TENANT, verify=True, **fakes.kwargs())
+    assert out["status"] == "error"
+    assert out["verification"]["missing"][0].endswith("(class u_ai_function_ext)")
+
+    settings = _settings(
+        known_subclasses={"cmdb_ci_function_ai": ["u_ai_function_ext"]}
+    )
+    out = await sn.sync_servicenow(
+        db, TENANT, full=True, verify=True, **fakes.kwargs(settings)
+    )
+    assert out["status"] == "ok", out
+    assert out["verification"]["reclassified"] == [
+        f"promptshields:asset:{A1} (cmdb_ci_function_ai -> u_ai_function_ext)"
+    ]
+    # The built-in list is untouched.
+    assert "u_ai_function_ext" not in sn.KNOWN_SUBCLASSES.get(
+        "cmdb_ci_function_ai", ()
+    )
+
+
+async def test_recorded_responses_round_trip_with_models():
+    db = FakeSession()
+    fakes = Fakes()
+    sent: list[dict] = []
+
+    def servicenow(r: httpx.Request) -> httpx.Response:
+        if r.url.path == sn.TOKEN_PATH:
+            return httpx.Response(
+                200, json={"access_token": BEARER, "expires_in": 1800}
+            )
+        if r.url.path == sn.IRE_PATH:
+            sent.append(json.loads(r.content))
+            return httpx.Response(201, json=_fixture("identifyreconcile_models.json"))
+        table = r.url.path.rsplit("/", 1)[-1]
+        if table == "cmdb_ci":
+            query = r.url.params["sysparm_query"].removeprefix("sys_idIN")
+            assert len(query.split(",")) == 3
+        return httpx.Response(200, json=_fixture(f"table_{table}_models.json"))
+
+    kw = fakes.kwargs(_settings(model_class=MODEL_CLASS))
+    kw["servicenow_transport"] = httpx.MockTransport(servicenow)
+    out = await sn.sync_servicenow(db, TENANT, verify=True, **kw)
+    assert out["status"] == "ok", out
+    assert out["operations"] == {"INSERT": 1, "NO_CHANGE": 2}
+    assert out["verification"]["found"] == 6
+    assert [i["className"] for i in sent[0]["items"]] == [
+        "cmdb_ci_function_ai",
+        "cmdb_ci_service",
+        MODEL_CLASS,
+    ]
+
+
+async def test_status_shows_model_class(monkeypatch):
+    monkeypatch.setenv(
+        "PS_SERVICENOW",
+        json.dumps(
+            {
+                str(TENANT): _conn(
+                    model_class=MODEL_CLASS,
+                    known_subclasses={"cmdb_ci_function_ai": ["u_ai"]},
+                )
+            }
+        ),
+    )
+
+    class Req:
+        class state:
+            db = FakeSession()
+
+    async def no_rls(db, tenant):
+        return None
+
+    monkeypatch.setattr(sn.rls, "set_tenant", no_rls)
+    out = await sn.status_endpoint(TENANT, Req())
+    assert out["model_class"] == MODEL_CLASS
+    assert out["known_subclasses"] == {"cmdb_ci_function_ai": ["u_ai"]}
+    assert CLIENT_SECRET not in json.dumps(out) and PARTNER_KEY not in json.dumps(out)
