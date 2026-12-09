@@ -74,43 +74,44 @@ def _row(
         tenant_id=tenant_id,
         provider=provider,
         secret_ciphertext=token
-        or pc.seal_credential(ADMIN_KEY, tenant_id, provider, cred_id),
+        or pc.seal_legacy(ADMIN_KEY, tenant_id, provider, cred_id),
         key_hint=pc.key_hint(ADMIN_KEY),
     )
 
 
-def test_round_trip_names_key_id_and_hides_the_key():
+async def test_round_trip_names_key_id_and_hides_the_key():
     row = _row()
     assert row.secret_ciphertext.startswith("v2.k1.")
     assert ADMIN_KEY not in row.secret_ciphertext
-    assert pc.open_credential(row) == ADMIN_KEY
+    assert await pc.open_credential(row) == ADMIN_KEY
     out = pc.serialize_credential(row)
     assert out["key_hint"] == "****0001" and out["key_id"] == "k1"
+    assert out["kek_provider"] is None and out["kek_ref"] is None
     assert ADMIN_KEY not in repr(out) and row.secret_ciphertext not in repr(out)
 
 
-def test_token_is_bound_to_row_and_purpose():
+async def test_token_is_bound_to_row_and_purpose():
     row = _row()
     with pytest.raises(ValueError):
-        pc.open_credential(_row(row.secret_ciphertext))  # copied to another row
+        await pc.open_credential(_row(row.secret_ciphertext))  # copied to another row
     # Same keyring, same binding, webhook purpose: does not open.
     hook = webhooks.encrypt_secret(ADMIN_KEY, row.id)
     with pytest.raises(ValueError):
-        pc.open_credential(_row(hook, row.id))
+        await pc.open_credential(_row(hook, row.id))
     with pytest.raises(ValueError):
         webhooks.decrypt_secret(row.secret_ciphertext, row.id)
 
 
-def test_token_is_bound_to_tenant_and_provider():
+async def test_token_is_bound_to_tenant_and_provider():
     row = _row()
     # Same row id and ciphertext, moved to another tenant: does not open.
     moved = _row(row.secret_ciphertext, row.id, tenant_id=uuid.uuid4())
     with pytest.raises(ValueError):
-        pc.open_credential(moved)
+        await pc.open_credential(moved)
     relabelled = _row(row.secret_ciphertext, row.id, provider="anthropic")
     with pytest.raises(ValueError):
-        pc.open_credential(relabelled)
-    assert pc.open_credential(_row(row.secret_ciphertext, row.id)) == ADMIN_KEY
+        await pc.open_credential(relabelled)
+    assert await pc.open_credential(_row(row.secret_ciphertext, row.id)) == ADMIN_KEY
 
 
 def test_webhook_v2_tokens_from_before_the_keyring_refactor_still_open():
@@ -144,26 +145,35 @@ def test_webhook_v2_tokens_from_before_the_keyring_refactor_still_open():
     assert old_aead().decrypt(raw[:12], raw[12:], aad) == b"whsec_new-secret"
 
 
-def test_keyring_rotation_old_tokens_open_and_rekey(monkeypatch):
-    row = _row()
-    monkeypatch.setattr(settings, "webhook_secret_keys", f"k2:{K2},k1:{K1}")
-    assert pc.open_credential(row) == ADMIN_KEY
-    assert pc.rekey_if_needed(row, ADMIN_KEY)
-    assert row.secret_ciphertext.startswith("v2.k2.")
-    assert not pc.rekey_if_needed(row, ADMIN_KEY)
+async def test_keyring_rotation_old_tokens_open_and_rekey(seeded_db, monkeypatch):
+    factory = async_sessionmaker(seeded_db, class_=AsyncSession, expire_on_commit=False)
+    async with factory() as s:
+        tid = (await s.execute(select(Tenant.id))).scalar_one()
+        row = _row(tenant_id=tid)
+        s.add(row)
+        await s.commit()
+        monkeypatch.setattr(settings, "webhook_secret_keys", f"k2:{K2},k1:{K1}")
+        assert await pc.open_credential(row) == ADMIN_KEY
+        assert await pc.rekey_if_needed(s, row, ADMIN_KEY)
+        assert row.secret_ciphertext.startswith("v2.k2.")
+        assert not await pc.rekey_if_needed(s, row, ADMIN_KEY)
+        await s.commit()
+    async with factory() as s:
+        row = (await s.execute(select(ProviderCredential))).scalar_one()
+        assert row.secret_ciphertext.startswith("v2.k2.") and row.wrapped_dek is None
     monkeypatch.setattr(settings, "webhook_secret_keys", f"k2:{K2}")
-    assert pc.open_credential(row) == ADMIN_KEY
+    assert await pc.open_credential(row) == ADMIN_KEY
     monkeypatch.setattr(settings, "webhook_secret_keys", f"k3:{K1}")
     with pytest.raises(secret_keyring.SecretKeyMissing, match="k2"):
-        pc.open_credential(row)
+        await pc.open_credential(row)
 
 
-def test_no_keyring_is_not_configured(monkeypatch):
+async def test_no_keyring_is_not_configured(monkeypatch):
     monkeypatch.setattr(settings, "webhook_secret_keys", "")
     # The legacy single webhook key is not used for provider credentials.
     monkeypatch.setattr(settings, "webhook_secret_key", K1)
     with pytest.raises(pc.CredentialsNotConfigured):
-        pc.seal_credential(ADMIN_KEY, uuid.uuid4(), "openai", uuid.uuid4())
+        await pc.seal_credential(ADMIN_KEY, uuid.uuid4(), "openai", uuid.uuid4())
 
 
 @pytest.mark.parametrize(
@@ -236,6 +246,8 @@ async def test_tenant_credential_lifecycle_never_returns_the_key(seeded_db):
             "provider",
             "key_hint",
             "key_id",
+            "kek_provider",
+            "kek_ref",
             "created_at",
             "rotated_at",
         }
@@ -261,7 +273,7 @@ async def test_tenant_credential_lifecycle_never_returns_the_key(seeded_db):
         async with env.factory() as s:
             (row,) = (await s.execute(select(ProviderCredential))).scalars().all()
             assert ADMIN_KEY_2 not in row.secret_ciphertext
-            assert pc.open_credential(row) == ADMIN_KEY_2
+            assert await pc.open_credential(row) == ADMIN_KEY_2
 
         # Invalid key: 400, and the response does not echo it.
         r = await c.post(

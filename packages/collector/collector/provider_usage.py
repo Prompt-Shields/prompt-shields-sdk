@@ -98,8 +98,10 @@ async def resolve_admin_keys(
 
     Returns (keys, source per provider: "stored" | "env", errors per
     provider). A stored key that cannot be decrypted is an error for that
-    provider, not a silent fall back to env. A stored key under an older
-    keyring key is re-encrypted with the active one (not committed here).
+    provider, not a silent fall back to env. A keyring-sealed key is
+    resealed under the credential vault KEK once one is configured, or
+    re-encrypted with the active keyring key when under an older one (not
+    committed here).
     """
     keys = dict(admin_keys_for_tenant(tenant_id, settings))
     sources = {p: "env" for p in keys}
@@ -110,13 +112,14 @@ async def resolve_admin_keys(
         keys.pop(row.provider, None)
         sources.pop(row.provider, None)
         try:
-            plain = provider_credentials.open_credential(row)
-            provider_credentials.rekey_if_needed(row, plain)
-        except (ValueError, provider_credentials.CredentialsNotConfigured) as exc:
-            # Messages name key ids at most, never key material.
+            plain = await provider_credentials.open_credential(row)
+        except provider_credentials.UNUSABLE_ERRORS as exc:
+            # Messages name key ids, settings and KMS hosts or status codes
+            # at most, never key material.
             errors[row.provider] = f"stored credential unusable: {exc}"
             await _audit_use(db, tenant_id, row.provider, audit_trail.FAILURE)
             continue
+        await provider_credentials.rekey_if_needed(db, row, plain)
         keys[row.provider] = SecretStr(plain)
         sources[row.provider] = "stored"
         await _audit_use(db, tenant_id, row.provider, audit_trail.SUCCESS)

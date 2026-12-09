@@ -16,9 +16,17 @@ admin roles hold the scope.
 
 The key is write-only: no response, log line or audit row carries it, and
 a 400 or 422 never echoes it (422 bodies drop the submitted values).
+
+Rate limits, per tenant (429 with ``Retry-After`` and ``X-RateLimit-*``
+headers, checked after authentication and before anything is read,
+changed or audited): every route counts against
+``PS_INFERENCE_CREDENTIAL_RATE_LIMIT_PER_MINUTE`` (120); create and rotate,
+which call the KEK provider, also against
+``PS_CREDENTIAL_KMS_RATE_LIMIT_PER_MINUTE`` (30, shared with provider admin
+key writes). 0 or less turns a limit off.
 Responses show ``key_hint``, ``key_fingerprint``, the KEK the data key is
-wrapped under and timestamps. Every call writes a ``partner_audit_log``
-row (path and status, never the body); every change, and every refused
+wrapped under and timestamps. Every call past the rate limits writes a
+``partner_audit_log`` row (path and status, never the body); every change, and every refused
 change, writes an ``audit_events`` row (inference_credential.create |
 update | rotate | delete) in the same transaction as the change.
 """
@@ -36,10 +44,41 @@ from collector import audit_trail, kms
 from collector import credential_vault as cv
 from collector.admin_auth import AdminPrincipal, require_admin
 from collector.audit import record_read
-from collector.provider_credentials_api import _SAFE_LOC, _RedactedValidationRoute
+from collector.config import settings
+from collector.ingest import _enforce_rate_limit
+from collector.partner_rate_limit import (
+    RateLimiter,
+    get_credential_kms_rate_limiter,
+    get_inference_credential_rate_limiter,
+)
+from collector.provider_credentials_api import (
+    _SAFE_LOC,
+    _RedactedValidationRoute,
+    enforce_kms_limit,
+)
 
 SCOPE = "admin:inference-credentials"
 _ADMIN = Depends(require_admin(SCOPE))
+_LIMITER = Depends(get_inference_credential_rate_limiter)
+_KMS_LIMITER = Depends(get_credential_kms_rate_limiter)
+
+
+async def _limit(
+    limiter: RateLimiter,
+    principal: AdminPrincipal,
+    response: Response,
+    kms_limiter: RateLimiter | None = None,
+) -> None:
+    """The tenant's vault route limit, then (create, rotate) its KMS write
+    limit. 429 with Retry-After past either."""
+    await _enforce_rate_limit(
+        limiter,
+        principal.tenant_id,
+        response,
+        settings.inference_credential_rate_limit_per_minute,
+    )
+    if kms_limiter is not None:
+        await enforce_kms_limit(kms_limiter, principal.tenant_id, response)
 
 
 class _VaultRoute(_RedactedValidationRoute):
@@ -282,7 +321,9 @@ async def list_inference_credentials(
     response: Response,
     provider: str | None = Query(default=None, max_length=64),
     principal: AdminPrincipal = _ADMIN,
+    limiter: RateLimiter = _LIMITER,
 ):
+    await _limit(limiter, principal, response)
     if provider is not None:
         try:
             provider = cv.validate_provider(provider)
@@ -297,7 +338,10 @@ async def create_inference_credential(
     request: Request,
     response: Response,
     principal: AdminPrincipal = _ADMIN,
+    limiter: RateLimiter = _LIMITER,
+    kms_limiter: RateLimiter = _KMS_LIMITER,
 ):
+    await _limit(limiter, principal, response, kms_limiter)
     return await _run(request, response, principal, _create, body)
 
 
@@ -307,7 +351,9 @@ async def get_inference_credential(
     request: Request,
     response: Response,
     principal: AdminPrincipal = _ADMIN,
+    limiter: RateLimiter = _LIMITER,
 ):
+    await _limit(limiter, principal, response)
     return await _run(request, response, principal, _get, credential_id)
 
 
@@ -318,7 +364,9 @@ async def update_inference_credential(
     request: Request,
     response: Response,
     principal: AdminPrincipal = _ADMIN,
+    limiter: RateLimiter = _LIMITER,
 ):
+    await _limit(limiter, principal, response)
     return await _run(request, response, principal, _update, credential_id, body)
 
 
@@ -329,7 +377,10 @@ async def rotate_inference_credential(
     request: Request,
     response: Response,
     principal: AdminPrincipal = _ADMIN,
+    limiter: RateLimiter = _LIMITER,
+    kms_limiter: RateLimiter = _KMS_LIMITER,
 ):
+    await _limit(limiter, principal, response, kms_limiter)
     return await _run(request, response, principal, _rotate, credential_id, body)
 
 
@@ -339,5 +390,7 @@ async def delete_inference_credential(
     request: Request,
     response: Response,
     principal: AdminPrincipal = _ADMIN,
+    limiter: RateLimiter = _LIMITER,
 ):
+    await _limit(limiter, principal, response)
     await _run(request, response, principal, _delete, credential_id)

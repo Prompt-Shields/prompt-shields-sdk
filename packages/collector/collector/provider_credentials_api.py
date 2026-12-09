@@ -18,8 +18,14 @@ Tenant admin (tenant API key, or an admin token with scope
   DELETE /provider-key-fingerprints/{provider}/{api_key_id}
 
 The admin key is write-only: no response, log line or audit row carries
-it. Responses show ``key_hint`` (last four characters), ``key_id`` (the
-keyring key it is encrypted under) and timestamps. Invalid keys are
+it. Responses show ``key_hint`` (last four characters), what it is
+encrypted under (``kek_provider`` / ``kek_ref``: the credential vault KEK
+wrapping its data key; or ``key_id``: the PS_WEBHOOK_SECRET_KEYS key of a
+row stored before a KEK was configured) and timestamps. Storing and
+rotating call the KEK provider, so they count against the tenant's
+``PS_CREDENTIAL_KMS_RATE_LIMIT_PER_MINUTE`` (shared with the inference
+credential vault; 429 with ``Retry-After`` past it, before anything is
+stored or audited). Invalid keys are
 refused with a message that does not echo them. Every call writes a
 ``partner_audit_log`` row (path and status, never the body). Every change,
 and every refused change, also writes an ``audit_events`` row
@@ -37,11 +43,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict
 
-from collector import audit_trail
+from collector import audit_trail, kms
 from collector import provider_credentials as pc
 from collector.admin_auth import AdminPrincipal, require_admin
 from collector.audit import record_read
+from collector.config import settings
+from collector.ingest import _enforce_rate_limit as _enforce_tenant_limit
 from collector.partner_auth import PartnerPrincipal, require_scope
+from collector.partner_rate_limit import RateLimiter, get_credential_kms_rate_limiter
 from collector.partner_registry import _audit, _enforce_rate_limit
 from collector.provider_usage import ProviderUsageSettings, admin_keys_for_tenant
 from collector.sanitize import BoundedJsonRoute
@@ -150,7 +159,30 @@ def _not_configured() -> HTTPException:
     return _problem(
         503,
         "Service Unavailable",
-        "Credential storage needs PS_WEBHOOK_SECRET_KEYS on this collector",
+        "Credential storage needs a credential vault KEK (PS_CREDENTIAL_KEK_PROVIDER) "
+        "or PS_WEBHOOK_SECRET_KEYS on this collector",
+    )
+
+
+def _kms_problem(exc: Exception) -> HTTPException:
+    # kms messages name settings, hosts and status codes, never key material.
+    if isinstance(exc, kms.KeyProviderNotConfigured):
+        return _problem(
+            503, "Service Unavailable", f"Credential vault key provider not configured: {exc}"
+        )
+    return _problem(503, "Service Unavailable", f"Credential vault key provider failed: {exc}")
+
+
+_KMS_ERRORS = (kms.KeyProviderNotConfigured, kms.KeyProviderError)
+_KMS_LIMITER = Depends(get_credential_kms_rate_limiter)
+
+
+async def enforce_kms_limit(limiter: RateLimiter, tenant_id: UUID, response: Response) -> None:
+    """Per-tenant limit on credential writes that call the KEK provider
+    (PS_CREDENTIAL_KMS_RATE_LIMIT_PER_MINUTE): 429 with Retry-After past
+    it. Shared by these routes and the inference credential vault's."""
+    await _enforce_tenant_limit(
+        limiter, tenant_id, response, settings.credential_kms_rate_limit_per_minute
     )
 
 
@@ -193,6 +225,8 @@ async def _create_credential(
         row = await pc.create_credential(db, tenant_id, provider, body.admin_key)
     except pc.CredentialsNotConfigured as exc:
         raise _not_configured() from exc
+    except _KMS_ERRORS as exc:
+        raise _kms_problem(exc) from exc
     except ValueError as exc:
         raise _problem(400, "Bad Request", str(exc)) from exc
     return 201, pc.serialize_credential(row)
@@ -205,9 +239,11 @@ async def _rotate_credential(
     if row is None:
         raise _not_found()
     try:
-        pc.rotate_credential(row, body.admin_key)
+        await pc.rotate_credential(row, body.admin_key)
     except pc.CredentialsNotConfigured as exc:
         raise _not_configured() from exc
+    except _KMS_ERRORS as exc:
+        raise _kms_problem(exc) from exc
     except ValueError as exc:
         raise _problem(400, "Bad Request", str(exc)) from exc
     return 200, pc.serialize_credential(row)
@@ -392,7 +428,9 @@ async def tenant_create_credential(
     request: Request,
     response: Response,
     principal: AdminPrincipal = _ADMIN,
+    kms_limiter: RateLimiter = _KMS_LIMITER,
 ):
+    await enforce_kms_limit(kms_limiter, principal.tenant_id, response)
     return await _as_tenant(
         request, response, principal, _create_credential, provider, body
     )
@@ -407,7 +445,9 @@ async def tenant_rotate_credential(
     request: Request,
     response: Response,
     principal: AdminPrincipal = _ADMIN,
+    kms_limiter: RateLimiter = _KMS_LIMITER,
 ):
+    await enforce_kms_limit(kms_limiter, principal.tenant_id, response)
     return await _as_tenant(
         request, response, principal, _rotate_credential, provider, body
     )
@@ -499,7 +539,9 @@ async def partner_create_credential(
     request: Request,
     response: Response,
     principal: PartnerPrincipal = _SCOPE,
+    kms_limiter: RateLimiter = _KMS_LIMITER,
 ):
+    await enforce_kms_limit(kms_limiter, principal.tenant_id, response)
     return await _as_partner(
         request, response, principal, _create_credential, provider, body
     )
@@ -514,7 +556,9 @@ async def partner_rotate_credential(
     request: Request,
     response: Response,
     principal: PartnerPrincipal = _SCOPE,
+    kms_limiter: RateLimiter = _KMS_LIMITER,
 ):
+    await enforce_kms_limit(kms_limiter, principal.tenant_id, response)
     return await _as_partner(
         request, response, principal, _rotate_credential, provider, body
     )
