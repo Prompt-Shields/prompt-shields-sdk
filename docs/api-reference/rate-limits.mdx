@@ -54,6 +54,13 @@ Erasure by end user (`POST /api/v1/admin/users/erase` and
 `PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE`, default 30 requests/minute (`0` turns
 it off). A `429` is returned before anything is erased or audited.
 
+The inference credential vault routes (`/api/v1/admin/inference-credentials`)
+share one per-tenant limit, `PS_INFERENCE_CREDENTIAL_RATE_LIMIT_PER_MINUTE`
+(default 120). Credential writes that call the KMS (inference credential create
+and rotate, provider admin key store and rotate on the admin and Partner APIs)
+also share `PS_CREDENTIAL_KMS_RATE_LIMIT_PER_MINUTE` (default 30) per tenant.
+`0` turns either off; a `429` is returned before anything is stored or audited.
+
 `POST /ingest/otel/v1/traces` (OTLP GenAI spans) has its own per-tenant limit,
 counted separately: `PS_OTEL_TRACES_RATE_LIMIT_PER_MINUTE`, default 600
 requests/minute (`0` turns it off). OTLP exporters retry a `429` after
