@@ -1,0 +1,65 @@
+{
+  "_meta": {
+    "recorded": false,
+    "note": "Reconstructed from the platforms' documented wire format, not yet captured from a live call: re-record with scripts/record_claude_platforms.py (needs cloud credentials).",
+    "client": "AnthropicVertex"
+  },
+  "client": {
+    "platform": "vertex",
+    "region": "europe-west1",
+    "project_id": "ps-test-project"
+  },
+  "call": {
+    "model": "claude-sonnet-4-5@20250929",
+    "stream": false
+  },
+  "request": {
+    "method": "POST",
+    "host": "europe-west1-aiplatform.googleapis.com",
+    "path": "/v1/projects/ps-test-project/locations/europe-west1/publishers/anthropic/models/claude-sonnet-4-5@20250929:rawPredict"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=UTF-8"
+    },
+    "body": {
+      "id": "msg_vrtx_01Lq5v9rB8xYt2Wc3d4E5f6G",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-sonnet-4-5-20250929",
+      "content": [
+        {
+          "type": "text",
+          "text": "Here is the summary you asked for."
+        }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+        "input_tokens": 2400,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 0
+        },
+        "output_tokens": 600,
+        "service_tier": "standard"
+      }
+    }
+  },
+  "expect": {
+    "vendor": "google-vertex-ai",
+    "model_family": "anthropic",
+    "served_model": "claude-sonnet-4-5-20250929",
+    "tokens_in": 2400,
+    "tokens_out": 600,
+    "region": "europe-west1",
+    "served_jurisdiction": "EEA",
+    "endpoint_scope": "regional",
+    "cloud_project": "ps-test-project",
+    "cost": 0.01782,
+    "cost_derivation": "(2400 x $3 + 600 x $15) / 1M x 1.1 regional premium"
+  }
+}
