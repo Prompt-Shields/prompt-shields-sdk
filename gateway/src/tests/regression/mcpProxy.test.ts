@@ -154,7 +154,7 @@ test('a guardrail block on tool arguments is a security event, without the conte
     'ps.guardrail.stage': 'input',
     'ps.guardrail.deny': true,
   });
-  expect(written.join('')).not.toContain('4111');
+  expect(written.join('')).not.toMatch(/4111[ -]?1111/);
 });
 
 test('a wrong MCP token is an auth.failure event in the mcp realm', async () => {

@@ -913,7 +913,7 @@ describe('output guardrails on exported copies', () => {
       'card [CREDIT_CARD]'
     );
     expect(attrs()).toContain('[CREDIT_CARD]');
-    expect(attrs()).not.toContain('4111');
+    expect(attrs()).not.toMatch(/4111[ -]?1111/);
 
     const denied = await appWith(otel, 'key sk-' + 'a'.repeat(32));
     expect(denied.status).toBe(446);

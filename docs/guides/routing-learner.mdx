@@ -206,12 +206,19 @@ Failover starts from the chosen model and stays inside the data policy.
   whose `min_group` is `frontier` (or the top group), and while learning is
   frozen.
 
+* **Prior**: for a use case the snapshot has no data for, an optional
+  [cold-start prior](#cold-start-prior) may move the call to a cheaper
+  safe-set model predicted to be as good as the policy's pick.
+
 `resp.ps.route.learner` records the choice: model, `exploit` / `explore` /
-`policy`, the propensity, the rate, the policy's pick and the snapshot
-version. The route reason ends in `+learner-exploit` or `+learner-explore`.
+`prior` / `policy`, the propensity, the rate, the policy's pick, the snapshot
+version and, when the prior decided the call, `prior_version`. The route
+reason ends in `+learner-exploit`, `+learner-explore` or `+learner-prior`.
 The telemetry event carries `route_learner_mode`, `route_propensity`,
 `route_learner_version` (null when no snapshot is active, for example after
-a rollback to the plain policy) and `route_learner_frozen`. The collector
+a rollback to the plain policy), `route_learner_frozen` and, when the prior
+decided the call, `route_learner_prior` (the prior's `lp1-...` version). The
+collector
 stores them on the usage event; an invalid value is stored as null and
 counted as `<field>:invalid` in `/telemetry/loss`, and the rest of the
 batch is kept. The Partner API usage summary
@@ -301,12 +308,87 @@ running. A person calls `learner.unfreeze()` after reviewing
 
 `learner.retrain(tuples, route_policy)` trains on new tuples, warm-started
 from the active snapshot. It then loads the result through the same checks.
-Schedule it yourself. A periodic retrain that runs on its own, and a
-RouteLLM-style cold-start prior, are not built yet.
+Schedule it yourself (for example `ps-learn --prior` from cron, then
+`learner.load_snapshot`).
+
+### Cold-start prior
+
+The bandit learns per (use case, sensitivity), so a new use case, or one
+with too few scored calls, has nothing to go on: its group is
+`insufficient_data` and auto mode keeps the policy's pick. The cold-start
+prior fills that gap. It is off unless you train one and give it to the
+learner.
+
+**What it is.** A RouteLLM-style matrix-factorisation router trained over
+all of your tuples, pooled across use cases: predicted quality
+`q(m, x) = b_m + v_mᵀ·(W·x)`, where `x` is the same local context vector the
+bandit uses (no prompt text, no embedding), `W` is shared by every model and
+`v_m`, `b_m` are each model's embedding and bias. Rows are weighted as the
+bandit weights them (explicit scores count more than implicit outcome
+signals). A model needs 30 scored rows (`min_model_rows`) to be in it.
+
+**Calibration.** 20% of the rows are held out (by a hash of the row, so the
+split is reproducible). The prior is `usable` only when it has at least 30
+held-out rows and two or more models, and its held-out error is no more than
+5% worse than predicting each model's mean quality. The learner refuses an
+unusable prior. The prior is versioned like a snapshot: `prior_version` is
+`lp1-` plus a hash of its content, so the same tuples always give the same
+version and an edited file is refused.
+
+**Periodic retrain.** `ps-learn-prior` retrains from your tuple files and
+writes `<out-dir>/<prior_version>.json`. A usable prior also becomes
+`<out-dir>/latest.json`; an unusable one is kept for inspection but not
+promoted (exit code 3). With `--min-interval-hours`, a run inside the
+interval does nothing, and a run whose data has not changed is a no-op too,
+so it is safe to schedule often:
+
+```bash
+# crontab: retrain the prior nightly from the day's exported tuples
+17 2 * * *  ps-learn-prior --tuples /data/tuples/*.jsonl \
+              --feedback /data/feedback.jsonl \
+              --out-dir /data/priors --min-interval-hours 20
+```
+
+The running learner picks up a new `latest.json` with
+`learner.refresh_prior(path)` (a no-op when the version is unchanged), for
+example from a timer thread; or train in process with
+`learner.retrain_prior(tuples)`.
+
+```python
+from prompt_shields.learner_prior import load_prior
+
+learner = AutoLearner({...}, snapshot=snapshot,
+                      prior=load_prior("/data/priors/latest.json"))
+```
+
+**Where it applies.** Only to a *cold* group: one the active snapshot has no
+recommendation for and no group with data for (absent, or
+`insufficient_data`), or every group while no snapshot is active. A group
+the snapshot has evidence for (even `keep_current` or `not_confident`) is
+never decided by the prior. In a cold group the prior takes the cheapest
+safe-set model whose predicted quality is within `quality_tolerance`
+(default 0.02) of the policy's pick, else keeps the policy's pick: it only
+ever moves a call to a cheaper model at predicted parity, never outside the
+safe set. Prices are the route policy's tier prices, blended by the training
+data's input/output token mix (else the model's observed cost per 1k
+tokens). Exploration and the rules that set it to 0 apply as usual.
+
+**Guard rails.** Loading a prior is refused while learning is frozen. A new
+prior whose model scored-row count grew more than 5× since the current one,
+or whose model mean quality moved more than 0.2, freezes learning (the
+poisoning heuristics). The rollback guard watches prior-routed calls per
+group the same way as exploit calls; with too few control calls the parity
+reference is the prior's own prediction for the policy's pick. On a breach
+the prior is switched off for that group (`prior_rollback` event,
+`learner.prior_off`) until a new prior version is loaded. Drift is not
+measured against the prior, since its pooled training traffic is expected to
+differ from any one use case.
 
 ## Limits
 
 * Offline only: retrain and re-upload to pick up new traffic.
+* Priors are files you keep next to the learner; the collector stores the
+  `route_learner_prior` version on each call but not the prior itself.
 * The current route is the model most of a group's logged traffic used.
   A model with too few scored rows is listed in `unevaluated_candidates`;
   shadow evals are the way to give it data.
