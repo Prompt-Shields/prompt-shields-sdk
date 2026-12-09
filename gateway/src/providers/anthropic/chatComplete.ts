@@ -553,7 +553,35 @@ export interface AnthropicChatCompleteResponse {
     cache_creation_input_tokens?: number;
     cache_read_input_tokens?: number;
     cache_creation?: AnthropicCacheCreation;
-  };
+  } & AnthropicBillingUsage;
+}
+
+/**
+ * PS fork (#71): usage fields that change what a call costs beyond its
+ * token counts: server tool requests (web search is billed per request),
+ * the service tier and fast mode (`speed`).
+ */
+export interface AnthropicBillingUsage {
+  server_tool_use?: { web_search_requests?: number };
+  service_tier?: string;
+  speed?: string;
+}
+
+/**
+ * PS fork (#71): the billing fields of an Anthropic `usage`, copied onto the
+ * Chat Completions usage so gateway telemetry prices the call as the SDK
+ * does (web search fees, fast mode). Absent fields are left out.
+ */
+export function anthropicBillingUsage(
+  u: AnthropicBillingUsage | undefined
+): AnthropicBillingUsage {
+  const out: AnthropicBillingUsage = {};
+  const searches = u?.server_tool_use?.web_search_requests;
+  if (typeof searches === 'number' && searches > 0)
+    out.server_tool_use = { web_search_requests: searches };
+  if (typeof u?.service_tier === 'string') out.service_tier = u.service_tier;
+  if (typeof u?.speed === 'string') out.speed = u.speed;
+  return out;
 }
 
 export interface AnthropicChatCompleteStreamResponse {
@@ -578,7 +606,7 @@ export interface AnthropicChatCompleteStreamResponse {
     cache_creation_input_tokens?: number;
     cache_read_input_tokens?: number;
     cache_creation?: AnthropicCacheCreation;
-  };
+  } & AnthropicBillingUsage;
   message?: {
     model?: string;
     usage?: {
@@ -587,7 +615,7 @@ export interface AnthropicChatCompleteStreamResponse {
       cache_creation_input_tokens?: number;
       cache_read_input_tokens?: number;
       cache_creation?: AnthropicCacheCreation;
-    };
+    } & AnthropicBillingUsage;
   };
   error?: AnthropicErrorObject;
 }
@@ -688,6 +716,8 @@ export const getAnthropicChatCompleteResponseTransform = (provider: string) => {
               ? { cache_creation }
               : {}),
           }),
+          // PS fork (#71): web search requests, service tier, fast mode
+          ...anthropicBillingUsage(response.usage),
         },
       };
     }
@@ -769,6 +799,8 @@ export const getAnthropicStreamChunkTransform = (
         cache_creation_input_tokens:
           parsedChunk.message?.usage?.cache_creation_input_tokens,
         cache_creation: parsedChunk.message?.usage?.cache_creation,
+        service_tier: parsedChunk.message?.usage?.service_tier,
+        speed: parsedChunk.message?.usage?.speed,
       };
       return (
         `data: ${JSON.stringify({
@@ -841,6 +873,13 @@ export const getAnthropicStreamChunkTransform = (
               ...(cache_creation_input_tokens && cache_creation
                 ? { cache_creation }
                 : {}),
+            }),
+            // PS fork (#71): web search requests (cumulative, from this
+            // event), service tier and fast mode (from message_start)
+            ...anthropicBillingUsage({
+              service_tier: streamState.usage?.service_tier,
+              speed: streamState.usage?.speed,
+              ...parsedChunk.usage,
             }),
           },
         })}` + '\n\n'

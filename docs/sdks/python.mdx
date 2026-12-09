@@ -642,8 +642,10 @@ detect_pii_categories_extended("Leverans till Lars Andersson, Storgatan 12, 114 
 
 The default is rule-based: pure Python, no dependencies, about 0.1 ms per
 prompt. Names are a common given name followed by a capitalised surname, a
-title ("Frau Weber") or a cue ("my name is", "jag heter"). Addresses are a
-street with a house number, or a UK postcode. `names=`, `addresses=` and
+title ("Frau Weber", "mevrouw Visser", "pana Nowaka"), a cue ("my name is",
+"jag heter", "Name:") or an e-mail sign-off ("Kind regards,", "Med vänlig
+hälsning"). Addresses are a street with a house number, a street and number
+followed by a postcode and town, a PO box, or a UK postcode. `names=`, `addresses=` and
 `vocabulary=` turn each part off. `ner="spacy"` also adds the `PER` entities
 of a spaCy model. That needs `pip install 'prompt-shields[ner]'` and a model
 (`python -m spacy download xx_ent_wiki_sm`). It finds more names, but it also

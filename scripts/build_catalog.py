@@ -71,7 +71,37 @@ PROVIDER_FIELDS = (
 )
 PROVIDER_KINDS = ("direct", "cloud", "sovereign", "aggregator")
 
-# LiteLLM price fields the catalog carries, per token in the entry's currency.
+# Long-context band thresholds, thousands of prompt tokens (LiteLLM
+# `*_above_<N>k_tokens` suffixes), as catalog.LONG_CONTEXT_THRESHOLDS_K. A
+# model has at most one band.
+LONG_CONTEXT_THRESHOLDS_K = (128, 200, 256, 272)
+# Service tiers with per-model rates (the `service_tier` a provider reports;
+# Anthropic fast mode is reported as "fast") and their field suffixes, as
+# catalog.SERVICE_TIER_SUFFIXES.
+SERVICE_TIER_SUFFIXES = (("batch", "batches"), ("flex", "flex"), ("priority", "priority"), ("fast", "fast"))
+
+
+def _band_chain(threshold_k: int) -> tuple[str, ...]:
+    band = f"_above_{threshold_k}k_tokens"
+    return (
+        f"input_cost_per_token{band}",
+        f"output_cost_per_token{band}",
+        f"cache_read_input_token_cost{band}",
+        f"cache_creation_input_token_cost{band}",
+        f"cache_creation_input_token_cost_above_1hr{band}",
+    )
+
+
+def _tier_chain(suffix: str) -> tuple[str, ...]:
+    return (
+        f"input_cost_per_token{suffix}",
+        f"output_cost_per_token{suffix}",
+        f"cache_read_input_token_cost{suffix}",
+    )
+
+
+# LiteLLM price fields the catalog carries, per token in the entry's currency
+# (the `*_fast` fields are the catalog's own, after LiteLLM's tier naming).
 PRICE_FIELDS = (
     "input_cost_per_token",
     "output_cost_per_token",
@@ -79,20 +109,14 @@ PRICE_FIELDS = (
     "cache_creation_input_token_cost",
     "cache_creation_input_token_cost_above_1hr",
     "output_cost_per_reasoning_token",
-    "input_cost_per_token_above_200k_tokens",
-    "output_cost_per_token_above_200k_tokens",
-    "cache_read_input_token_cost_above_200k_tokens",
-    "cache_creation_input_token_cost_above_200k_tokens",
-    "cache_creation_input_token_cost_above_1hr_above_200k_tokens",
-    "input_cost_per_token_batches",
-    "output_cost_per_token_batches",
-    "cache_read_input_token_cost_batches",
-    "input_cost_per_token_flex",
-    "output_cost_per_token_flex",
-    "cache_read_input_token_cost_flex",
-    "input_cost_per_token_priority",
-    "output_cost_per_token_priority",
-    "cache_read_input_token_cost_priority",
+    *(field for k in LONG_CONTEXT_THRESHOLDS_K for field in _band_chain(k)),
+    *(
+        field
+        for k in LONG_CONTEXT_THRESHOLDS_K
+        for _, suffix in SERVICE_TIER_SUFFIXES
+        for field in _tier_chain(f"_above_{k}k_tokens_{suffix}")
+    ),
+    *(field for _, suffix in SERVICE_TIER_SUFFIXES for field in _tier_chain(f"_{suffix}")),
     "input_cost_per_audio_token",
     "output_cost_per_audio_token",
 )
@@ -143,29 +167,27 @@ PRICE_CHAINS = (
         "cache_creation_input_token_cost",
         "cache_creation_input_token_cost_above_1hr",
     ),
-    (
-        "input_cost_per_token_above_200k_tokens",
-        "output_cost_per_token_above_200k_tokens",
-        "cache_read_input_token_cost_above_200k_tokens",
-        "cache_creation_input_token_cost_above_200k_tokens",
-        "cache_creation_input_token_cost_above_1hr_above_200k_tokens",
-    ),
+    *(_band_chain(k) for k in LONG_CONTEXT_THRESHOLDS_K),
+    *(_tier_chain(f"_{suffix}") for _, suffix in SERVICE_TIER_SUFFIXES),
     *(
-        (
-            f"input_cost_per_token{suffix}",
-            f"output_cost_per_token{suffix}",
-            f"cache_read_input_token_cost{suffix}",
-        )
-        for suffix in ("_batches", "_flex", "_priority")
+        _tier_chain(f"_above_{k}k_tokens_{suffix}")
+        for k in LONG_CONTEXT_THRESHOLDS_K
+        for _, suffix in SERVICE_TIER_SUFFIXES
     ),
 )
 # Service tiers (the `service_tier` a provider reports) with per-model rates:
 # (input, output[, cache read]), as catalog.SERVICE_TIER_RATES.
-SERVICE_TIER_CHAINS = {
-    "batch": PRICE_CHAINS[2],
-    "flex": PRICE_CHAINS[3],
-    "priority": PRICE_CHAINS[4],
-}
+SERVICE_TIER_CHAINS = {tier: _tier_chain(f"_{suffix}") for tier, suffix in SERVICE_TIER_SUFFIXES}
+
+
+def long_context_threshold_k(entry: dict) -> int | None:
+    """The entry's long-context band threshold in thousands of tokens."""
+    for k in LONG_CONTEXT_THRESHOLDS_K:
+        if f"input_cost_per_token_above_{k}k_tokens" in entry:
+            return k
+    return None
+
+
 COUNTRY = re.compile(r"^[A-Z]{2}$")
 JURISDICTIONS = ("EEA", "US", "NO", "CH", "UK", "CA", "AU", "SG", "CN")
 VERSION = re.compile(r"^\d{4}-\d{2}-\d{2}(\.\d+)?$")
@@ -296,6 +318,18 @@ def validate(source: dict) -> None:
             for i in range(2, len(chain)):
                 if present[i] and not present[i - 1]:
                     errors.append(f"{where}: {chain[i]} needs {chain[i - 1]}")
+        bands = [k for k in LONG_CONTEXT_THRESHOLDS_K if any(f in entry for f in _band_chain(k))]
+        if len(bands) > 1:
+            errors.append(f"{where}: at most one long-context band, found {bands}")
+        for k in LONG_CONTEXT_THRESHOLDS_K:
+            band_tiers = [
+                f
+                for _, suffix in SERVICE_TIER_SUFFIXES
+                for f in _tier_chain(f"_above_{k}k_tokens_{suffix}")
+                if f in entry
+            ]
+            if band_tiers and f"input_cost_per_token_above_{k}k_tokens" not in entry:
+                errors.append(f"{where}: {band_tiers[0]} needs input_cost_per_token_above_{k}k_tokens")
         if any(f in entry for f in PRICE_FIELDS) and "input_cost_per_token" not in entry:
             errors.append(f"{where}: priced fields need input_cost_per_token")
         errors += _check_sovereignty(where, entry, partial=True)
@@ -378,9 +412,6 @@ def build_gateway_policy(source: dict) -> dict:
     }
 
 
-LONG_CONTEXT_THRESHOLD = 200_000
-
-
 def _rate_list(entry: dict, fields: tuple[str, ...]) -> list[float] | None:
     # As catalog._rate_tuple: the leading run of present fields, at least 2.
     rates = []
@@ -394,11 +425,12 @@ def _rate_list(entry: dict, fields: tuple[str, ...]) -> list[float] | None:
 def build_gateway_pricing(source: dict) -> dict:
     """USD token rates per 1k tokens and unit rates per unit, keyed
     "<provider>/<model id>", as the SDK's catalog.py builds them
-    (pricing_table, long_context_pricing, audio_pricing,
-    service_tier_pricing, unit_pricing, image_pricing,
+    (pricing_table, long_context_pricing, long_context_tier_pricing,
+    audio_pricing, service_tier_pricing, unit_pricing, image_pricing,
     regional_endpoint_premium). Non-USD and unpriced
     entries are left out."""
     tokens, long_context, audio, tiers, units, images, regional = {}, {}, {}, {}, {}, {}, {}
+    long_context_tiers = {}
     for key, entry in source["models"].items():
         if entry.get("currency", "USD") != "USD":
             continue
@@ -414,9 +446,17 @@ def build_gateway_pricing(source: dict) -> dict:
             tokens[key] = rates
         if REGIONAL_PREMIUM_FIELD in entry:
             regional[key] = entry[REGIONAL_PREMIUM_FIELD]
-        band = _rate_list(entry, PRICE_CHAINS[1])
+        threshold_k = long_context_threshold_k(entry)
+        band = _rate_list(entry, _band_chain(threshold_k)) if threshold_k else None
         if band is not None:
-            long_context[key] = {"threshold": LONG_CONTEXT_THRESHOLD, "rates": band}
+            long_context[key] = {"threshold": threshold_k * 1000, "rates": band}
+            band_tiers = {}
+            for tier, suffix in SERVICE_TIER_SUFFIXES:
+                tier_rates = _rate_list(entry, _tier_chain(f"_above_{threshold_k}k_tokens_{suffix}"))
+                if tier_rates is not None:
+                    band_tiers[tier] = tier_rates
+            if band_tiers:
+                long_context_tiers[key] = band_tiers
         if "input_cost_per_audio_token" in entry and "output_cost_per_audio_token" in entry:
             audio[key] = [
                 per_1k(entry["input_cost_per_audio_token"]),
@@ -434,6 +474,7 @@ def build_gateway_pricing(source: dict) -> dict:
         "catalogVersion": source["catalog_version"],
         "tokenPricing": tokens,
         "longContextPricing": long_context,
+        "longContextTierPricing": long_context_tiers,
         "audioPricing": audio,
         "serviceTierPricing": tiers,
         "unitPricing": units,
