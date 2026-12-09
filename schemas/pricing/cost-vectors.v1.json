@@ -595,6 +595,121 @@
       },
       "expected_cost": null,
       "derivation": "A Claude id with no price is unmetered (null), never zero"
+    },
+    {
+      "id": "openai-gpt-5.4-at-272k",
+      "dimension": "long_context",
+      "vendor": "openai",
+      "model": "gpt-5.4",
+      "usage": {
+        "tokens_in": 272000,
+        "tokens_out": 1000
+      },
+      "expected_cost": 0.695,
+      "derivation": "Prompt <= 272k: 272000 x $2.50 + 1000 x $15.00 = $0.68 + $0.015"
+    },
+    {
+      "id": "openai-gpt-5.4-over-272k-with-cache-read",
+      "dimension": "long_context",
+      "vendor": "openai",
+      "model": "gpt-5.4",
+      "usage": {
+        "tokens_in": 300000,
+        "tokens_out": 2000,
+        "tokens_cached": 100000
+      },
+      "expected_cost": 1.095,
+      "derivation": "Prompt > 272k (cache reads count toward it): 200000 x $5.00 + 100000 reads x $0.50 + 2000 x $22.50 = $1.00 + $0.05 + $0.045"
+    },
+    {
+      "id": "openai-gpt-5.4-batch-over-272k",
+      "dimension": "long_context",
+      "vendor": "openai",
+      "model": "gpt-5.4",
+      "usage": {
+        "tokens_in": 300000,
+        "tokens_out": 2000,
+        "service_tier": "batch"
+      },
+      "expected_cost": 0.7725,
+      "derivation": "Batch list price above 272k, $2.50 in / $11.25 out: 300000 x $2.50 + 2000 x $11.25 = $0.75 + $0.0225"
+    },
+    {
+      "id": "openai-gpt-5.4-priority-over-272k-unpriced",
+      "dimension": "long_context",
+      "vendor": "openai",
+      "model": "gpt-5.4",
+      "usage": {
+        "tokens_in": 300000,
+        "tokens_out": 2000,
+        "service_tier": "priority"
+      },
+      "expected_cost": null,
+      "derivation": "No priority price is listed above 272k and priority is not a flat multiple of standard, so the call is unmetered"
+    },
+    {
+      "id": "azure-openai-gpt-5.4-over-272k",
+      "dimension": "long_context",
+      "vendor": "azure-openai",
+      "model": "gpt-5.4",
+      "usage": {
+        "tokens_in": 300000,
+        "tokens_out": 2000
+      },
+      "expected_cost": 1.545,
+      "derivation": "Azure OpenAI at OpenAI list prices, long-context band included: 300000 x $5.00 + 2000 x $22.50 = $1.50 + $0.045"
+    },
+    {
+      "id": "azure-openai-gpt-5.4-batch-over-272k",
+      "dimension": "long_context",
+      "vendor": "azure-openai",
+      "model": "gpt-5.4",
+      "usage": {
+        "tokens_in": 300000,
+        "tokens_out": 2000,
+        "service_tier": "batch"
+      },
+      "expected_cost": 0.7725,
+      "derivation": "Azure batch is 50% of the long-context band's rates: (300000 x $5.00 + 2000 x $22.50) x 0.5"
+    },
+    {
+      "id": "bedrock-claude-sonnet-4-over-200k-with-cache-write",
+      "dimension": "long_context",
+      "vendor": "bedrock",
+      "model": "anthropic.claude-sonnet-4-20250514-v1:0",
+      "usage": {
+        "tokens_in": 250000,
+        "tokens_out": 1000,
+        "tokens_cache_write": 50000
+      },
+      "expected_cost": 1.5975,
+      "derivation": "Bedrock's own long-context rates above 200k: 200000 x $6.00 + 50000 writes x $7.50 + 1000 x $22.50 = $1.20 + $0.375 + $0.0225"
+    },
+    {
+      "id": "google-vertex-ai-claude-regional-over-200k",
+      "dimension": "long_context",
+      "vendor": "google-vertex-ai",
+      "model": "claude-sonnet-4-5",
+      "usage": {
+        "tokens_in": 300000,
+        "tokens_out": 1000,
+        "endpoint_scope": "regional"
+      },
+      "expected_cost": 2.00475,
+      "derivation": "Vertex AI at Anthropic's long-context rates, plus the regional premium: (300000 x $6.00 + 1000 x $22.50) x 1.1 = ($1.80 + $0.0225) x 1.1"
+    },
+    {
+      "id": "anthropic-opus-4-7-fast-unpriced",
+      "dimension": "service_tier",
+      "vendor": "anthropic",
+      "model": "claude-opus-4-7",
+      "usage": {
+        "tokens_in": 1000,
+        "tokens_out": 1000,
+        "service_tier": "fast"
+      },
+      "expected_cost": null,
+      "derivation": "Fast mode (usage.speed 'fast', recorded as service tier 'fast') is priced per model; with no fast rate in the catalog the call is unmetered rather than priced at standard rates"
     }
   ]
 }

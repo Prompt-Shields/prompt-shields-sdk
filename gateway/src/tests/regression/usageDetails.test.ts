@@ -410,11 +410,11 @@ describe('Anthropic', () => {
     usage: u,
   });
   /** message_start carries the prompt usage, message_delta the output. */
-  const stream = (deltaUsage: object) =>
+  const stream = (deltaUsage: object, startUsage: object = {}) =>
     sse(
       sseEvent('message_start', {
         message: {
-          ...message({ ...usage, output_tokens: 1 }),
+          ...message({ ...usage, ...startUsage, output_tokens: 1 }),
           content: [],
           stop_reason: null,
         },
@@ -450,16 +450,111 @@ describe('Anthropic', () => {
     expect(body.usage).toMatchObject({
       prompt_tokens: TOKENS_IN,
       cache_creation: { ephemeral_1h_input_tokens: 400 },
+      service_tier: 'standard',
     });
     const ev = await telemetryEvent();
     expect(ev).toMatchObject({ tokens_in: TOKENS_IN, tokens_out: 20 });
+    // The served tier is kept through the Chat Completions transform (#71).
     expect(details(ev)).toEqual({
       tokens_cached: 1000,
       tokens_cache_write: 600,
       tokens_cache_write_1h: 400,
+      service_tier: 'standard',
       cost: 0.0039,
       cost_source: 'pricing_table',
     });
+  });
+
+  test('chat: web search requests and fast mode reach the price (#71)', async () => {
+    const billed = {
+      ...usage,
+      server_tool_use: { web_search_requests: 3 },
+    };
+    upstream(/api\.anthropic\.com\/v1\/messages$/, () => json(message(billed)));
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatBody({ model: MODEL }),
+      headers
+    );
+    const body: any = await res.json();
+    expect(body.usage.server_tool_use).toEqual({ web_search_requests: 3 });
+    const ev = await telemetryEvent();
+    // As the SDK: 0.0039 in tokens + 3 searches x $10 / 1,000.
+    expect(details(ev)).toMatchObject({
+      service_tier: 'standard',
+      cost: 0.0339,
+      cost_source: 'pricing_table',
+    });
+    expect(ev.web_search_requests).toBe(3);
+
+    resetHarness();
+    upstream(/api\.anthropic\.com\/v1\/messages$/, () =>
+      json(message({ ...usage, speed: 'fast' }))
+    );
+    await post(
+      app,
+      '/v1/chat/completions',
+      chatBody({ model: MODEL }),
+      headers
+    );
+    const fast = await telemetryEvent();
+    // Fast mode has no catalog price for the model: unmetered, never the
+    // standard-rate number.
+    expect(fast.service_tier).toBe('fast');
+    expect(fast.cost).toBeUndefined();
+  });
+
+  test('streaming chat: fast mode from message_start, searches from message_delta (#71)', async () => {
+    upstream(/api\.anthropic\.com\/v1\/messages$/, () =>
+      stream({ output_tokens: 20, server_tool_use: { web_search_requests: 2 } })
+    );
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatBody({ model: MODEL, stream: true }),
+      headers
+    );
+    await res.text();
+    const ev = await telemetryEvent();
+    expect(ev.web_search_requests).toBe(2);
+    expect(details(ev)).toMatchObject({ cost: 0.0239 });
+
+    resetHarness();
+    upstream(/api\.anthropic\.com\/v1\/messages$/, () =>
+      stream({ output_tokens: 20, service_tier: 'standard' }, { speed: 'fast' })
+    );
+    const fastRes = await post(
+      app,
+      '/v1/chat/completions',
+      chatBody({ model: MODEL, stream: true }),
+      headers
+    );
+    await fastRes.text();
+    const fast = await telemetryEvent();
+    expect(fast.service_tier).toBe('fast');
+    expect(fast.cost).toBeUndefined();
+  });
+
+  test('streaming Messages (native): fast mode on message_start only (#71)', async () => {
+    upstream(/api\.anthropic\.com\/v1\/messages$/, () =>
+      stream({ output_tokens: 20, service_tier: 'standard' }, { speed: 'fast' })
+    );
+    const res = await post(
+      app,
+      '/v1/messages',
+      {
+        model: MODEL,
+        max_tokens: 16,
+        stream: true,
+        messages: [{ role: 'user', content: 'Say hi' }],
+      },
+      headers
+    );
+    await res.text();
+    const ev = await telemetryEvent();
+    expect(ev.service_tier).toBe('fast');
+    expect(ev.cost).toBeUndefined();
   });
 
   test('streaming chat: message_start usage kept to the final chunk', async () => {
@@ -483,6 +578,7 @@ describe('Anthropic', () => {
       tokens_cached: 1000,
       tokens_cache_write: 600,
       tokens_cache_write_1h: 400,
+      service_tier: 'standard',
       cost: 0.0039,
       cost_source: 'pricing_table',
     });

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://promptshields.com/schemas/pricing/usage-vectors.schema.json",
+  "title": "Golden usage vectors",
+  "description": "A raw provider response (non-streamed) and the normalised usage and USD cost every implementation (SDK provider adapters, gateway telemetry) must derive from it at the default list prices. expected_usage uses the SDK event field names (see cost-vectors.schema.json) and lists every usage field the response yields; fields it leaves out must be absent or null. expected_cost null means unmetered. A runner compares cost within 1e-9 USD.",
+  "type": "object",
+  "required": ["vectors"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "description": { "type": "string" },
+    "vectors": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/vector" }
+    }
+  },
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0 },
+    "vector": {
+      "type": "object",
+      "required": ["id", "api", "vendor", "model", "body", "expected_usage", "expected_cost", "derivation"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+        "api": { "enum": ["chat_completions", "responses", "anthropic_messages"] },
+        "vendor": { "type": "string" },
+        "model": { "type": "string", "description": "The requested model; the body's model is the served one." },
+        "body": { "type": "object", "required": ["model", "usage"] },
+        "expected_usage": {
+          "type": "object",
+          "required": ["tokens_in", "tokens_out"],
+          "additionalProperties": false,
+          "properties": {
+            "tokens_in": { "$ref": "#/$defs/count" },
+            "tokens_out": { "$ref": "#/$defs/count" },
+            "tokens_cached": { "$ref": "#/$defs/count" },
+            "tokens_cache_write": { "$ref": "#/$defs/count" },
+            "tokens_cache_write_1h": { "$ref": "#/$defs/count" },
+            "tokens_reasoning": { "$ref": "#/$defs/count" },
+            "tokens_audio_in": { "$ref": "#/$defs/count" },
+            "tokens_audio_out": { "$ref": "#/$defs/count" },
+            "web_search_requests": { "$ref": "#/$defs/count" },
+            "service_tier": { "type": "string" },
+            "provider_cost": { "type": "number", "minimum": 0 }
+          }
+        },
+        "expected_cost": { "type": ["number", "null"], "minimum": 0 },
+        "expected_cost_source": { "enum": ["pricing_table", "provider_reported"] },
+        "derivation": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

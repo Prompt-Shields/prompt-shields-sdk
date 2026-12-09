@@ -21,7 +21,7 @@ such a step by hand and say so in the methodology record.
 
 | Step | Issue | State on `main` |
 |---|---|---|
-| Per-call cost: cache read/write (5m and 1h), reasoning, service tier (batch/flex), long-context bands, audio, web-search fees, provider-reported cost, non-token units (seconds, characters, pages, search units, images) | #9, #71 (PRs #138, #157) | Built, in `packages/sdk/prompt_shields/pricing.py` and, for gateway events, its port `gateway/src/middlewares/psPricing.ts`. Both run `schemas/pricing/cost-vectors.v1.json`. |
+| Per-call cost: cache read/write (5m and 1h), reasoning, service tier (batch/flex/priority/fast), long-context bands (any threshold, with per-tier band rates), audio, web-search fees, provider-reported cost, non-token units (seconds, characters, pages, search units, images) | #9, #71 (PRs #138, #157) | Built, in `packages/sdk/prompt_shields/pricing.py` and, for gateway events, its port `gateway/src/middlewares/psPricing.ts`. Both run `schemas/pricing/cost-vectors.v1.json`. |
 | Price at `served_model`, not `requested_model` | #6 (PR #229) | Built. The SDK and its integrations price at the served model, falling back to the requested one when the served id has no price (`pricing.resolve_pricing_model`). See [§4.2](#42-served-model-vs-requested-model). |
 | Versioned model catalog with sovereignty fields | #7, #8 | **Pending.** Prices today are the 2026-Q1 snapshot in `pricing.py`, with no catalog version id. |
 | Nordic national-ID detectors | #10 | Built (`national_ids.py`, `national_id` PII category). |
@@ -139,7 +139,9 @@ must then be given as a percentage of the baseline, not as an absolute amount.
 Cost is in USD and comes from `prompt_shields.pricing.usage_cost` /
 `estimate_cost` (SDK events) or its port `psPricing.usageCost` (gateway events,
 priced at the served model like the SDK). Every case below has a worked example in
-`schemas/pricing/cost-vectors.v1.json`.
+`schemas/pricing/cost-vectors.v1.json`, and `schemas/pricing/usage-vectors.v1.json`
+checks that both read the same usage from the same raw provider response (Chat
+Completions, Responses API, Anthropic Messages; streamed and not on the gateway).
 
 | Dimension | Treatment |
 |---|---|
@@ -147,8 +149,8 @@ priced at the served model like the SDK). Every case below has a worked example 
 | Output | `tokens_out` at the output rate. Reasoning / thinking tokens are already inside `tokens_out` and are charged at the output rate. They are reported separately (`tokens_reasoning`) for information only. |
 | Cache read | `tokens_cached` at the model's cached rate, or the vendor multiplier on the input rate (OpenAI 0.5, Anthropic 0.1, Google 0.25; o3 / o4-mini and Gemini 2.5 have their own rates). |
 | Cache write | `tokens_cache_write` at the 5-minute write rate (Anthropic 1.25× input). `tokens_cache_write_1h`, which is a subset, is charged at the 1-hour rate (Anthropic 2× input). |
-| Service tier | When the catalog lists the model's own rates for the tier (`*_batches`, `*_flex`, `*_priority`: OpenAI batch, flex and priority input, output and cached input), those rates replace the standard ones; rates the tier does not list (cache read or write, audio) are the standard ones scaled by tier input / standard input. Otherwise `batch` and `flex` multiply every token rate, cache rates included (OpenAI batch/flex, Anthropic batch, Gemini batch: 0.5). Per-model tier rates apply at standard context only (above a long-context threshold the multiplier applies), to the default table only, and not to a vendor priced through another's list (Azure OpenAI priority is unpriced). Standard tiers are 1.0. Any other tier (e.g. OpenAI `priority` on a model without catalogued priority rates, `scale`) has no known price and gives a null cost. |
-| Long context | When `tokens_in` is above a model's band threshold (Gemini 2.5 Pro and Claude Sonnet 4: 200k), the **whole** request is priced at the band rates. This applies to the default table only, not to a custom `pricing_table`. |
+| Service tier | When the catalog lists the model's own rates for the tier (`*_batches`, `*_flex`, `*_priority`, `*_fast`: OpenAI batch, flex and priority input, output and cached input), those rates replace the standard ones; rates the tier does not list (cache read or write, audio) are the standard ones scaled by tier input / standard input. Otherwise `batch` and `flex` multiply every token rate, cache rates included (OpenAI batch/flex, Anthropic batch, Gemini batch: 0.5). Above a long-context threshold the band's own tier rates apply (`*_above_<N>k_tokens_<tier>`, e.g. GPT-5.4 batch and flex), else the multiplier on the band rates. Per-model tier rates apply to the default table only, and not to a vendor priced through another's list (Azure OpenAI priority is unpriced). Standard tiers are 1.0. Anthropic fast mode (`usage.speed: "fast"`) is recorded as tier `fast`. Any other tier (e.g. OpenAI `priority` on a model without catalogued priority rates, `scale`, `fast` on a model without catalogued fast rates) has no known price and gives a null cost. |
+| Long context | When `tokens_in` is above a model's band threshold (Gemini 2.5 Pro, Claude Sonnet 4 / 4.5 and Bedrock's Claude Sonnet 4: 200k; GPT-5.4: 272k), the **whole** request is priced at the band rates, through vendor fallbacks too (Azure OpenAI at OpenAI's band, Claude on Vertex AI at Anthropic's, with the regional premium on top). This applies to the default table only, not to a custom `pricing_table`. |
 | Audio | `tokens_audio_in` / `tokens_audio_out` (subsets of input and output) at the model's audio rates. Audio tokens on a model with no audio rate give a null cost. |
 | Tool fees | Per-request fees (Anthropic web search, $0.01 each). Not discounted by service tier. |
 | Provider-reported cost | If the provider reports the cost (e.g. OpenRouter `usage.cost`), that number is used as it is, even for models not in the table. |
