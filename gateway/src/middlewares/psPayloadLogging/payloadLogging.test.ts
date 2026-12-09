@@ -646,20 +646,6 @@ describe('gateway middleware', () => {
     }
   });
 
-  test('a failing collector never affects the response', async () => {
-    activate();
-    global.fetch = jest.fn(async () => {
-      throw new Error('down');
-    }) as any;
-    const app = makeApp(json({ choices: [{ message: { content: 'ok' } }] }));
-    const res = await post(app);
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
-      choices: [{ message: { content: 'ok' } }],
-    });
-    await flush();
-  });
-
   const PROJECT = '7d3f8c1a-2b4e-4f60-9a1b-0c2d3e4f5a6b';
   const OTHER = '11111111-2222-4333-8444-555555555555';
   const activateWithProjects = (
@@ -892,5 +878,20 @@ describe('gateway middleware', () => {
       response: null,
     });
     expect(JSON.stringify(posted)).not.toContain('a@b.co');
+  });
+
+  // Last: its capture fails late and must not leak into another test.
+  test('a failing collector never affects the response', async () => {
+    activate();
+    global.fetch = jest.fn(async () => {
+      throw new Error('down');
+    }) as any;
+    const app = makeApp(json({ choices: [{ message: { content: 'ok' } }] }));
+    const res = await post(app);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      choices: [{ message: { content: 'ok' } }],
+    });
+    await flush();
   });
 });
