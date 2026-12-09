@@ -1,4 +1,4 @@
-"""usage_source on usage events (#389): "provider" or "estimated", from the
+"""usage_source on usage events (#389): "provider", "estimated" or "counted", from the
 gateway and SDK events, from older SDKs' tokens_estimated, and from the
 ps.usage_source attribute on OTLP spans. Anything else is stored as null and
 counted as usage_source:invalid."""
@@ -45,9 +45,11 @@ async def test_usage_source_is_stored(seeded_db):
         _event(tokens_in=3, tokens_estimated=True),  # older SDKs
         _event(tokens_in=4),
         _event(tokens_in=5, usage_source="guessed"),
+        _event(tokens_in=6, usage_source="counted"),
     ])
     assert resp.status_code == 200, resp.text
-    assert await _sources(seeded_db) == ["provider", "estimated", "estimated", None, None]
+    assert await _sources(seeded_db) == [
+        "provider", "estimated", "estimated", None, None, "counted"]
     (stats,) = loss["clients"]
     assert stats["ignored_fields"].get("usage_source:invalid") == 1
 
@@ -55,6 +57,7 @@ async def test_usage_source_is_stored(seeded_db):
 @pytest.mark.parametrize("value,expected", [
     ("provider", "provider"),
     ("ESTIMATED", "estimated"),
+    ("counted", "counted"),
     ("estimate", None),
     (True, None),
     (None, None),
@@ -85,6 +88,7 @@ def _span(attrs):
 @pytest.mark.parametrize("value,expected", [
     ("estimated", "estimated"),
     ("provider", "provider"),
+    ("counted", "counted"),
     ("other", None),
 ])
 def test_otel_span_usage_source(value, expected):

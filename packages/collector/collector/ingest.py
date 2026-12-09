@@ -129,9 +129,10 @@ class IngestEvent(BaseModel):
     attempts: list[dict] | None = None
     stream_truncated: bool | None = None
     stream_cancelled: bool | None = None
-    # Where the token counts came from (#389): "provider", or "estimated"
+    # Where the token counts came from (#389): "provider", "estimated"
     # when the SDK or gateway estimated any of them (a stream without
-    # usage). Older SDKs send only tokens_estimated: true, read as
+    # usage), or "counted" when the input count came from the provider's
+    # token-counting endpoint and the rest from the provider. Older SDKs send only tokens_estimated: true, read as
     # "estimated". Lenient like the route fields.
     usage_source: str | None = None
     # Cost attribution (#347; collector/cost_attribution.py): the tenant's
@@ -557,7 +558,12 @@ BUDGET_STATES = frozenset({"ok", "warn", "unknown", "exceeded"})
 # usage_source (#389).
 USAGE_SOURCE_PROVIDER = "provider"
 USAGE_SOURCE_ESTIMATED = "estimated"
-USAGE_SOURCES = frozenset({USAGE_SOURCE_PROVIDER, USAGE_SOURCE_ESTIMATED})
+# The input count came from the provider's token-counting endpoint (opt-in
+# in the SDK and gateway), every other count from the provider.
+USAGE_SOURCE_COUNTED = "counted"
+USAGE_SOURCES = frozenset(
+    {USAGE_SOURCE_PROVIDER, USAGE_SOURCE_ESTIMATED, USAGE_SOURCE_COUNTED}
+)
 BUDGET_ACTIONS = frozenset({"none", "downgraded", "blocked"})
 # budget.v1 ids are tokens: ^[a-z0-9][a-z0-9._-]*$
 BUDGET_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
