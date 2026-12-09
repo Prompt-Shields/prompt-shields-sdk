@@ -82,7 +82,8 @@ class GenAISpan:
     # The span's W3C trace id (lowercase hex), stored as the usage event's
     # trace_id so the event links to its trace (#385).
     trace_id: str | None = None
-    # ps.usage_source (#389): "provider" or "estimated" (Prompt Shields spans).
+    # ps.usage_source (#389): "provider", "estimated" or "counted" (Prompt
+    # Shields spans).
     usage_source: str | None = None
     # ps.served.provider (#390): the provider that answered, set by the
     # gateway and the SDK router; differs from vendor after a fallback.
@@ -273,7 +274,7 @@ def map_span(span: dict, resource_attrs: dict[str, Any]) -> GenAISpan | None:
 
 
 def _usage_source(value: Any) -> str | None:
-    return value if value in ("provider", "estimated") else None
+    return value if value in ("provider", "estimated", "counted") else None
 
 
 def _served_provider(value: Any) -> str | None:
