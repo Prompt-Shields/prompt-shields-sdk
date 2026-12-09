@@ -1422,3 +1422,27 @@ def provider_for_ref(kek_ref: str) -> KeyProvider:
     if name not in PROVIDERS:
         raise KeyProviderError("unknown kek_ref provider")
     return provider_named(name)
+
+
+def kek_configured() -> bool:
+    """Whether the active KEK provider can wrap a new data key, checked
+    from its settings without calling it. Callers that keep a legacy
+    keyring fallback (payload data keys, provider admin keys) use it to
+    choose between the two."""
+    try:
+        provider = active_provider()
+    except KeyProviderNotConfigured:
+        return False
+    if isinstance(provider, LocalKeyProvider):
+        try:
+            return bool(provider._ring())
+        except secret_keyring.KeyringNotConfigured:
+            return False
+    if isinstance(provider, VaultTransitProvider):
+        return provider.key is not None and provider.addr is not None
+    if isinstance(
+        provider, (AzureKeyVaultProvider, AwsKmsProvider, GcpKmsProvider)
+    ):
+        return provider.key is not None
+    configured = getattr(provider, "configured", None)
+    return bool(configured()) if callable(configured) else True
