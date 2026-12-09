@@ -39,6 +39,8 @@ import {
   flushSecurityEvents,
 } from '../../middlewares/psSecurityEvents';
 import { parseMcpServers, setMcpServers } from '../../mcp/config';
+import { setCentralPolicy } from '../../middlewares/policyPull/state';
+import { parsePolicy } from '../../middlewares/psOidc/config';
 
 const ISSUER = 'https://idp.test/tenant-1';
 const AUDIENCE = 'api://prompt-shields-gateway';
@@ -1178,5 +1180,123 @@ describe('MCP proxy', () => {
     expect((await mcpCall(bearer(await token()))).status).toBe(401);
     expect((await mcpCall(bearer(MCP_TOKEN))).status).toBe(200);
     expect(mcpCalls()).toHaveLength(1);
+  });
+});
+
+describe('model lists follow the group allowlists (#79)', () => {
+  const MODELS_URL = /api\.openai\.com\/v1\/models(\?.*)?$/;
+  // The discovery request Claude Code sends with
+  // CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1 (captured from a real
+  // client): GET /v1/models?limit=1000, anthropic-version, the IdP token.
+  const discovery = (headers: Record<string, string>, path = '/v1/models') =>
+    app.request(
+      path.includes('?') || path !== '/v1/models' ? path : `${path}?limit=1000`,
+      { headers: { 'anthropic-version': '2023-06-01', ...headers } }
+    );
+  const ids = (body: any) => body.data.map((m: any) => m.id);
+
+  beforeEach(() => {
+    upstream(MODELS_URL, () =>
+      json({
+        object: 'list',
+        data: ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1', 'gpt-4.1-mini', 'o3'].map(
+          (id) => ({ id, object: 'model', created: 1, owned_by: 'openai' })
+        ),
+      })
+    );
+  });
+
+  test('catalog: only the group models of the group providers, nothing proxied', async () => {
+    const res = await discovery(bearer(await token()));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('x-ps-models-source')).toBe('catalog');
+    expect(ids(await res.json())).toEqual([
+      'gpt-4o-mini',
+      'gpt-4.1',
+      'gpt-4.1-mini',
+    ]);
+    expect(providerCalls()).toEqual([]);
+  });
+
+  test('catalog: retrieving a model outside the allowlist is a 404', async () => {
+    const jwt = await token();
+    const ok = await discovery(bearer(jwt), '/v1/models/gpt-4.1-mini');
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as any).id).toBe('gpt-4.1-mini');
+    const denied = await discovery(bearer(jwt), '/v1/models/gpt-4o');
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).toEqual({
+      type: 'error',
+      error: { type: 'not_found_error', message: 'model: gpt-4o' },
+    });
+    // Another provider's model: the group may not call that provider.
+    const other = await discovery(
+      bearer(jwt),
+      '/v1/models/claude-sonnet-4-20250514'
+    );
+    expect(other.status).toBe(404);
+  });
+
+  test('provider: the list is filtered and the IdP token is not sent', async () => {
+    const jwt = await token();
+    const res = await discovery({
+      ...bearer(jwt),
+      'x-portkey-provider': 'openai',
+    });
+    expect(res.status).toBe(200);
+    expect(ids(await res.json())).toEqual([
+      'gpt-4o-mini',
+      'gpt-4.1',
+      'gpt-4.1-mini',
+    ]);
+    const calls = upstreamCalls.filter((c) => MODELS_URL.test(c.url));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].headers.authorization).toBe(`Bearer ${GATEWAY_OPENAI_KEY}`);
+    expectNeverSent(jwt);
+  });
+
+  test('provider: a disallowed model is a 404 without calling the provider', async () => {
+    const res = await app.request('/v1/models/gpt-4o', {
+      headers: { ...bearer(await token()), 'x-portkey-provider': 'openai' },
+    });
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as any).error.code).toBe('model_not_found');
+    expect(providerCalls()).toEqual([]);
+  });
+
+  test('a group without allowlists sees the whole list', async () => {
+    const jwt = await token({ claims: { groups: ['staff'] } });
+    const res = await app.request('/v1/models', {
+      headers: { ...bearer(jwt), 'x-portkey-provider': 'openai' },
+    });
+    expect(ids(await res.json())).toEqual([
+      'gpt-4o',
+      'gpt-4o-mini',
+      'gpt-4.1',
+      'gpt-4.1-mini',
+      'o3',
+    ]);
+    const catalog: any = await (await discovery(bearer(jwt))).json();
+    expect(ids(catalog)).toContain('claude-sonnet-4-20250514');
+  });
+
+  test('the central access section applies to the list too', async () => {
+    setCentralPolicy({
+      ignored: [],
+      teams: 0,
+      projects: 0,
+      access: parsePolicy({
+        default: 'deny',
+        groups: [{ name: 'central', match: ['quants'], models: ['o3'] }],
+      }),
+    });
+    try {
+      const res = await app.request('/v1/models', {
+        headers: { ...bearer(await token()), 'x-portkey-provider': 'openai' },
+      });
+      expect(ids(await res.json())).toEqual(['o3']);
+    } finally {
+      setCentralPolicy(undefined);
+    }
   });
 });
