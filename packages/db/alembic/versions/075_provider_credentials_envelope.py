@@ -19,11 +19,11 @@ table already has its policy.
 Downgrade refuses while envelope-sealed rows exist (they would no longer
 open); delete or re-store those credentials first.
 
-Numbered 075 by assignment; chained from 067 (main's head).
+Numbered 075 by assignment; chained from 074 (main's head).
 Re-chain onto main's real head at merge.
 
 Revision ID: 075
-Revises: 067
+Revises: 074
 Create Date: 2026-12-09
 """
 
@@ -33,7 +33,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "075"
-down_revision: str | None = "067"
+down_revision: str | None = "074"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
