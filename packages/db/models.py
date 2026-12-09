@@ -281,6 +281,10 @@ class AIUsageEvent(Base):
     model_family = Column(Text)
     cloud_project = Column(Text)
     cloud_account = Column(Text)
+    # The cloud region the call ran in and its endpoint scope ("global" or
+    # "regional", the regional-endpoint premium's pricing input) (#388).
+    region = Column(Text)
+    endpoint_scope = Column(Text)
     # Values the gateway replaced with placeholders before the provider saw
     # the request (#350, pseudonymisation); a count, never the values.
     pseudonymised_entities = Column(Integer)
