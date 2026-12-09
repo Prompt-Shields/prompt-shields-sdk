@@ -1,0 +1,937 @@
+{
+  "uid": "ps-agent-traces",
+  "title": "Prompt Shields / Agent traces",
+  "description": "Agent traces stored by the collector, read through the Partner API (GET /partner/v1/traces, scope traces:read) with the Infinity data source. See docs/guides/agent-traces.mdx#grafana.",
+  "tags": [
+    "prompt-shields",
+    "collector",
+    "traces"
+  ],
+  "editable": true,
+  "graphTooltip": 0,
+  "schemaVersion": 39,
+  "version": 1,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "",
+  "timezone": "",
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "prompt-shields"
+      ],
+      "asDropdown": true,
+      "title": "Prompt Shields",
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Collector (Infinity)",
+        "type": "datasource",
+        "query": "yesoreyeram-infinity-datasource",
+        "current": {},
+        "hide": 0,
+        "refresh": 1,
+        "options": [],
+        "description": "An Infinity data source whose base URL is the collector and whose bearer token is a Partner API key with traces:read."
+      },
+      {
+        "name": "status",
+        "label": "Status",
+        "type": "custom",
+        "query": "All : all,Errored : error,OK : ok",
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "all"
+        },
+        "hide": 0,
+        "options": [],
+        "description": "Errored: traces with at least one errored span."
+      },
+      {
+        "name": "session_id",
+        "label": "Session",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "selected": false,
+          "text": "",
+          "value": ""
+        },
+        "hide": 0,
+        "options": [],
+        "description": "gen_ai.conversation.id"
+      },
+      {
+        "name": "user_id_hash",
+        "label": "User (hash)",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "selected": false,
+          "text": "",
+          "value": ""
+        },
+        "hide": 0,
+        "options": [],
+        "description": "The salted user hash, as on usage events (64 hex characters)."
+      },
+      {
+        "name": "trace_id",
+        "label": "Trace ID",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "selected": false,
+          "text": "",
+          "value": ""
+        },
+        "hide": 0,
+        "options": [],
+        "description": "32 hex characters; set by clicking a trace in the table."
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Traces",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "${datasource}"
+      },
+      "description": "Traces with a span starting in the time range that match the filters (the newest 200).",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "${datasource}"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/partner/v1/traces?since=${__from:date:iso}&until=${__to:date:iso}&status=${status}&session_id=${session_id:percentencode}&user_id_hash=${user_id_hash:percentencode}&limit=200",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "root_selector": "data",
+          "columns": [
+            {
+              "selector": "trace_id",
+              "text": "trace_id",
+              "type": "string"
+            }
+          ],
+          "filters": []
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "count"
+          ],
+          "fields": "/^trace_id$/",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Errored traces",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "${datasource}"
+      },
+      "description": "Of those, traces with at least one errored span.",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "${datasource}"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/partner/v1/traces?since=${__from:date:iso}&until=${__to:date:iso}&status=${status}&session_id=${session_id:percentencode}&user_id_hash=${user_id_hash:percentencode}&limit=200",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "root_selector": "data",
+          "columns": [
+            {
+              "selector": "error_count",
+              "text": "error_count",
+              "type": "number"
+            }
+          ],
+          "filters": []
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "any",
+            "filters": [
+              {
+                "fieldName": "error_count",
+                "config": {
+                  "id": "greater",
+                  "options": {
+                    "value": 0
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "count"
+          ],
+          "fields": "/^error_count$/",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "p95 trace duration",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "${datasource}"
+      },
+      "description": "95th percentile of the listed traces' durations (first span start to last span end).",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "${datasource}"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/partner/v1/traces?since=${__from:date:iso}&until=${__to:date:iso}&status=${status}&session_id=${session_id:percentencode}&user_id_hash=${user_id_hash:percentencode}&limit=200",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "root_selector": "data",
+          "columns": [
+            {
+              "selector": "duration_ms",
+              "text": "duration_ms",
+              "type": "number"
+            }
+          ],
+          "filters": []
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "p95"
+          ],
+          "fields": "/^duration_ms$/",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Tokens (in / out)",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "${datasource}"
+      },
+      "description": "Input and output tokens of the listed traces' spans.",
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "${datasource}"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/partner/v1/traces?since=${__from:date:iso}&until=${__to:date:iso}&status=${status}&session_id=${session_id:percentencode}&user_id_hash=${user_id_hash:percentencode}&limit=200",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "root_selector": "data",
+          "columns": [
+            {
+              "selector": "tokens_in",
+              "text": "Input",
+              "type": "number"
+            },
+            {
+              "selector": "tokens_out",
+              "text": "Output",
+              "type": "number"
+            }
+          ],
+          "filters": []
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "sum"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Traces",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "${datasource}"
+      },
+      "description": "One row per trace, newest first (GET /partner/v1/traces). Click a trace id to open its waterfall below.",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "${datasource}"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/partner/v1/traces?since=${__from:date:iso}&until=${__to:date:iso}&status=${status}&session_id=${session_id:percentencode}&user_id_hash=${user_id_hash:percentencode}&limit=200",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "root_selector": "data",
+          "columns": [
+            {
+              "selector": "start_time",
+              "text": "Start",
+              "type": "timestamp"
+            },
+            {
+              "selector": "trace_id",
+              "text": "Trace ID",
+              "type": "string"
+            },
+            {
+              "selector": "root_name",
+              "text": "Root span",
+              "type": "string"
+            },
+            {
+              "selector": "root_service_name",
+              "text": "Service",
+              "type": "string"
+            },
+            {
+              "selector": "duration_ms",
+              "text": "Duration",
+              "type": "number"
+            },
+            {
+              "selector": "span_count",
+              "text": "Spans",
+              "type": "number"
+            },
+            {
+              "selector": "error_count",
+              "text": "Errors",
+              "type": "number"
+            },
+            {
+              "selector": "status",
+              "text": "Status",
+              "type": "string"
+            },
+            {
+              "selector": "tokens_in",
+              "text": "Input tokens",
+              "type": "number"
+            },
+            {
+              "selector": "tokens_out",
+              "text": "Output tokens",
+              "type": "number"
+            },
+            {
+              "selector": "session_id",
+              "text": "Session",
+              "type": "string"
+            },
+            {
+              "selector": "user_id_hash",
+              "text": "User (hash)",
+              "type": "string"
+            }
+          ],
+          "filters": []
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {},
+            "renameByName": {},
+            "indexByName": {
+              "Start": 0,
+              "Trace ID": 1,
+              "Root span": 2,
+              "Service": 3,
+              "Duration": 4,
+              "Spans": 5,
+              "Errors": 6,
+              "Status": 7,
+              "Input tokens": 8,
+              "Output tokens": 9,
+              "Session": 10,
+              "User (hash)": 11
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "fields": ""
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trace ID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open trace",
+                    "url": "/d/ps-agent-traces/prompt-shields-agent-traces?${__url_time_range}&${datasource:queryparam}&${status:queryparam}&${session_id:queryparam}&${user_id_hash:queryparam}&var-trace_id=${__data.fields[\"Trace ID\"]}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 290
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Duration"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "error": {
+                        "color": "red",
+                        "index": 0
+                      },
+                      "ok": {
+                        "color": "green",
+                        "index": 1
+                      },
+                      "unset": {
+                        "color": "text",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "type": "traces",
+      "title": "Trace ${trace_id}",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "${datasource}"
+      },
+      "description": "The span tree of the selected trace (GET /partner/v1/traces/{trace_id}). Pick a trace in the table above or paste a trace id into the Trace ID box.",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "${datasource}"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/partner/v1/traces/${trace_id:percentencode}",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "root_selector": "$map(spans, function($s) { {\"trace_id\": $$.trace_id, \"span_id\": $s.span_id, \"parent_span_id\": $s.parent_span_id, \"name\": $s.name, \"service_name\": $s.service_name ? $s.service_name : \"unknown\", \"start_ms\": $toMillis($s.start_time), \"duration\": $s.duration_ms ? $s.duration_ms : 0, \"kind\": $s.kind, \"status_code\": $s.status = \"error\" ? 2 : ($s.status = \"ok\" ? 1 : 0), \"error_type\": $s.error_type} })",
+          "columns": [
+            {
+              "selector": "trace_id",
+              "text": "traceID",
+              "type": "string"
+            },
+            {
+              "selector": "span_id",
+              "text": "spanID",
+              "type": "string"
+            },
+            {
+              "selector": "parent_span_id",
+              "text": "parentSpanID",
+              "type": "string"
+            },
+            {
+              "selector": "name",
+              "text": "operationName",
+              "type": "string"
+            },
+            {
+              "selector": "service_name",
+              "text": "serviceName",
+              "type": "string"
+            },
+            {
+              "selector": "start_ms",
+              "text": "startTime",
+              "type": "number"
+            },
+            {
+              "selector": "duration",
+              "text": "duration",
+              "type": "number"
+            },
+            {
+              "selector": "kind",
+              "text": "kind",
+              "type": "string"
+            },
+            {
+              "selector": "status_code",
+              "text": "statusCode",
+              "type": "number"
+            },
+            {
+              "selector": "error_type",
+              "text": "statusMessage",
+              "type": "string"
+            }
+          ],
+          "filters": []
+        }
+      ],
+      "options": {}
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Spans of ${trace_id}",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "${datasource}"
+      },
+      "description": "Every stored span of the selected trace with its GenAI metadata. No prompt, completion or tool text is stored.",
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "${datasource}"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/partner/v1/traces/${trace_id:percentencode}",
+          "url_options": {
+            "method": "GET",
+            "data": ""
+          },
+          "root_selector": "spans",
+          "columns": [
+            {
+              "selector": "start_time",
+              "text": "Start",
+              "type": "timestamp"
+            },
+            {
+              "selector": "name",
+              "text": "Span",
+              "type": "string"
+            },
+            {
+              "selector": "operation",
+              "text": "Operation",
+              "type": "string"
+            },
+            {
+              "selector": "duration_ms",
+              "text": "Duration",
+              "type": "number"
+            },
+            {
+              "selector": "status",
+              "text": "Status",
+              "type": "string"
+            },
+            {
+              "selector": "error_type",
+              "text": "Error type",
+              "type": "string"
+            },
+            {
+              "selector": "kind",
+              "text": "Kind",
+              "type": "string"
+            },
+            {
+              "selector": "service_name",
+              "text": "Service",
+              "type": "string"
+            },
+            {
+              "selector": "provider",
+              "text": "Provider",
+              "type": "string"
+            },
+            {
+              "selector": "request_model",
+              "text": "Request model",
+              "type": "string"
+            },
+            {
+              "selector": "response_model",
+              "text": "Response model",
+              "type": "string"
+            },
+            {
+              "selector": "served_provider",
+              "text": "Served provider",
+              "type": "string"
+            },
+            {
+              "selector": "served_model",
+              "text": "Served model",
+              "type": "string"
+            },
+            {
+              "selector": "tool_name",
+              "text": "Tool",
+              "type": "string"
+            },
+            {
+              "selector": "tokens_in",
+              "text": "Input tokens",
+              "type": "number"
+            },
+            {
+              "selector": "tokens_out",
+              "text": "Output tokens",
+              "type": "number"
+            },
+            {
+              "selector": "span_id",
+              "text": "Span ID",
+              "type": "string"
+            },
+            {
+              "selector": "parent_span_id",
+              "text": "Parent span ID",
+              "type": "string"
+            }
+          ],
+          "filters": []
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {},
+            "renameByName": {},
+            "indexByName": {
+              "Start": 0,
+              "Span": 1,
+              "Operation": 2,
+              "Duration": 3,
+              "Status": 4,
+              "Error type": 5,
+              "Kind": 6,
+              "Service": 7,
+              "Provider": 8,
+              "Request model": 9,
+              "Response model": 10,
+              "Served provider": 11,
+              "Served model": 12,
+              "Tool": 13,
+              "Input tokens": 14,
+              "Output tokens": 15,
+              "Span ID": 16,
+              "Parent span ID": 17
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Duration"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "error": {
+                        "color": "red",
+                        "index": 0
+                      },
+                      "ok": {
+                        "color": "green",
+                        "index": 1
+                      },
+                      "unset": {
+                        "color": "text",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
