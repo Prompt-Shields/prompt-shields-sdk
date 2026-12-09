@@ -636,8 +636,10 @@ components:
           type: integer
           description: >
             Events the SDK routing learner decided in auto mode (they carry
-            `route_learner_mode`: `exploit`, `explore` or `policy`, where
-            `policy` means it kept the route policy's pick). 0 when the
+            `route_learner_mode`: `exploit`, `explore`, `prior` or `policy`,
+            where `prior` means its cold-start prior moved the call to a
+            cheaper model and `policy` means it kept the route policy's
+            pick). 0 when the
             learner decided none.
           example: 4200
         learner_routed_share:

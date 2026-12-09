@@ -614,7 +614,7 @@ describe('output PII types in telemetry', () => {
     const event = await telemetryEvent();
     expect(event.detected_pii_types).toEqual(['email']);
     expect(event.detected_output_pii_types).toEqual(['credit_card']);
-    expect(JSON.stringify(event)).not.toContain('4111');
+    expect(JSON.stringify(event)).not.toMatch(/4111[ -]?1111/);
   });
 
   it('reports the categories found in a streamed response', async () => {

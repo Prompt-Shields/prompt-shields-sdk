@@ -51,7 +51,10 @@ on ``model="auto"`` calls without an explicit group or quality hint, with a
 model from ``route_policy.policy_safe_tiers`` (data policy, eligible models,
 min group) within the budget clamp. If the learner raises, the call goes
 on with the policy's pick (the error type is logged and counted in
-``AutoLearner.fallbacks``). Without it nothing changes.
+``AutoLearner.fallbacks``). Without it nothing changes. A learner with a
+cold-start prior (``prompt_shields.learner_prior``) may also move calls of a
+use case its snapshot has no data for to a cheaper safe-set model
+(``+learner-prior``, event field ``route_learner_prior``).
 
 Spend budgets (``budgets=``, a budget.v1 document, #29) are checked before
 each call in local mode: an exhausted ``block`` budget raises
@@ -1516,6 +1519,8 @@ class _RouterCore:
                 event["route_learner_frozen"] = plan.learner.frozen
                 if plan.learner.learner_version is not None:
                     event["route_learner_version"] = plan.learner.learner_version
+                if plan.learner.prior_version is not None:
+                    event["route_learner_prior"] = plan.learner.prior_version
             # Pseudonymised: the client scanned the placeholders. Report the
             # categories of the original prompt (labels only, never values).
             if plan.pseudo is not None and scan_pii:
