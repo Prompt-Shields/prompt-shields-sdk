@@ -208,3 +208,68 @@ async def test_bad_amount_is_an_error_without_the_key():
             SecretStr(ANTHROPIC_KEY), START, END,
             transport=httpx.MockTransport(handler), sleep=_no_sleep)
     assert ANTHROPIC_KEY not in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda b: b["data"][0].pop("starting_at"),  # KeyError
+        lambda b: b["data"][0].update(results=None) or b.update(data=7),  # TypeError
+        lambda b: b["data"][0].update(starting_at="not a date"),  # ValueError
+        lambda b: b["data"][0].update(results=[["x"]]),  # AttributeError
+    ],
+)
+async def test_malformed_cost_report_is_an_error_not_a_raise(mutate):
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = fixture("anthropic_cost_report.json")
+        mutate(body)
+        return httpx.Response(200, json=body)
+
+    result = await pc.pull_costs(
+        FakeSession(), TENANT, "anthropic", SecretStr(ANTHROPIC_KEY), START, END,
+        transport=httpx.MockTransport(handler), sleep=_no_sleep)
+    assert result["status"] == "error"
+    assert result["error"].startswith("anthropic: ")
+    assert ANTHROPIC_KEY not in repr(result)
+
+
+async def test_bad_json_and_huge_amounts_are_errors():
+    def bad_json(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"{not json")
+
+    result = await pc.pull_costs(
+        FakeSession(), TENANT, "openai", SecretStr(OPENAI_KEY), START, END,
+        transport=httpx.MockTransport(bad_json), sleep=_no_sleep)
+    assert result == {"status": "error", "error": "openai: malformed cost report"}
+
+    def huge(request: httpx.Request) -> httpx.Response:
+        body = fixture("anthropic_cost_report.json")
+        body["data"][0]["results"][0]["amount"] = "1e20"
+        return httpx.Response(200, json=body)
+
+    db = FakeSession()
+    result = await pc.pull_costs(
+        db, TENANT, "anthropic", SecretStr(ANTHROPIC_KEY), START, END,
+        transport=httpx.MockTransport(huge), sleep=_no_sleep)
+    assert result["status"] == "error" and "out-of-range" in result["error"]
+    assert db.of(ProviderCost) == []
+
+
+async def test_failed_cost_write_is_rolled_back():
+    from sqlalchemy.exc import DBAPIError
+
+    class FailingFlush(FakeSession):
+        rolled_back = False
+
+        async def flush(self):
+            raise DBAPIError("INSERT", {}, Exception("numeric field overflow"))
+
+        async def rollback(self):
+            self.rolled_back = True
+
+    db = FailingFlush()
+    result = await pc.pull_costs(
+        db, TENANT, "anthropic", SecretStr(ANTHROPIC_KEY), START, END,
+        transport=httpx.MockTransport(anthropic_costs_handler([])), sleep=_no_sleep)
+    assert result == {"status": "error", "error": "anthropic: cost report could not be stored"}
+    assert db.rolled_back

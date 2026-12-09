@@ -42,6 +42,7 @@ from uuid import UUID
 import httpx
 from db.models import ProviderCost
 from pydantic import SecretStr
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from collector.provider_usage import (
@@ -59,6 +60,7 @@ from collector.provider_usage import (
 COST_TYPE_TOKENS = "tokens"
 _NAMESPACE = uuid.UUID("0c6c3f8e-5b1d-5f4a-8e2b-7d9a1c3e5f60")
 _CENT = Decimal(100)
+_MAX_AMOUNT = Decimal("1e14")
 # The token-type part of an OpenAI line item: "input", "output",
 # "cached input", "audio input", "input (batch)", ...
 _OPENAI_TOKEN_SUFFIX = re.compile(
@@ -89,6 +91,9 @@ def _decimal(value: object) -> Decimal:
         raise ProviderUsageError("cost report has a non-numeric amount") from None
     if not out.is_finite():
         raise ProviderUsageError("cost report has a non-numeric amount")
+    if abs(out) >= _MAX_AMOUNT:
+        # Numeric(20, 6) holds less than 1e14.
+        raise ProviderUsageError("cost report has an out-of-range amount")
     return out
 
 
@@ -273,10 +278,18 @@ async def pull_costs(
 ) -> dict:
     """Fetch and store one provider's cost report for the window (does not
     commit). A failure is returned, never raised, so it never stops the
-    usage pull."""
+    usage pull: a malformed response is reported without its content, and a
+    failed write is rolled back (the caller committed the usage already)."""
     try:
         records = await COST_FETCHERS[provider](key, start, end, transport=transport, sleep=sleep)
     except ProviderUsageError as exc:
         return {"status": "error", "error": str(exc).replace("usage API", "cost API")}
-    counts = await store_costs(db, tenant_id, records)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return {"status": "error", "error": f"{provider}: malformed cost report"}
+    try:
+        counts = await store_costs(db, tenant_id, records)
+        await db.flush()
+    except SQLAlchemyError:
+        await db.rollback()
+        return {"status": "error", "error": f"{provider}: cost report could not be stored"}
     return {"status": "ok", "records": len(records), **counts}
