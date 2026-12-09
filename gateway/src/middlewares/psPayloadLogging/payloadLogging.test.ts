@@ -21,6 +21,7 @@ import {
   LOGGING_HEADER,
   noteCollectorMode,
   payloadLoggingSetting,
+  payloadSender,
   psPayloadLogging,
   psPayloadLoggingStream,
   resetPayloadLoggingOverride,
@@ -35,6 +36,14 @@ const TENANT = '0b9e2f6c-5a7d-4c1e-9f00-123456789abc';
 const enc = new TextEncoder();
 const flush = async (n = 5) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
+};
+/** Until the shared sender has posted what was captured (bounded, 2 s). */
+const settle = async () => {
+  await flush(20);
+  const end = Date.now() + 2000;
+  while (payloadSender.stats().pending > 0 && Date.now() < end)
+    await new Promise((r) => setTimeout(r, 5));
+  await flush(5);
 };
 
 const bundle = (payload_logging?: unknown) => ({
@@ -335,7 +344,9 @@ describe('gateway middleware', () => {
   let posted: any[];
   let answerMode: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    // Nothing a previous test captured may land in this one.
+    await settle();
     posted = [];
     answerMode = '';
     resetPayloadLoggingOverride();
@@ -666,7 +677,7 @@ describe('gateway middleware', () => {
     const keyed = makeApp(json(answer), undefined, { project_id: PROJECT });
     const res = await post(keyed, undefined, { 'x-ps-call-id': 'call-p1' });
     await res.text();
-    await flush();
+    await settle();
     expect(res.headers.get(LOGGING_HEADER)).toBe('full');
     expect(posted).toHaveLength(1);
     expect(posted[0]).toMatchObject({
@@ -679,14 +690,14 @@ describe('gateway middleware', () => {
     const plain = makeApp(json(answer));
     const named = await post(plain, undefined, { 'x-ps-project': PROJECT });
     await named.text();
-    await flush();
+    await settle();
     expect(posted).toHaveLength(0);
     expect(named.headers.get(LOGGING_HEADER)).toBeNull();
 
     // A key bound to another project gets the tenant's setting.
     const other = makeApp(json(answer), undefined, { project_id: OTHER });
     await (await post(other)).text();
-    await flush();
+    await settle();
     expect(posted).toHaveLength(0);
   });
 
@@ -702,7 +713,7 @@ describe('gateway middleware', () => {
     await (await post(keyed)).text();
     const plain = makeApp(json({ choices: [] }));
     await (await post(plain, undefined, { 'x-ps-project': PROJECT })).text();
-    await flush();
+    await settle();
     expect(posted).toHaveLength(1);
     expect(posted[0].project_id).toBeUndefined();
     expect(posted[0].request).toBeNull();
@@ -782,7 +793,7 @@ describe('gateway middleware', () => {
       expect(res.status).toBe(429);
       expect(res.headers.get('x-ps-call-id')).toBe('call-refused');
       await res.text();
-      await flush();
+      await settle();
       expect(posted).toHaveLength(1);
       const [row] = posted;
       expect(row).toMatchObject({
@@ -807,18 +818,18 @@ describe('gateway middleware', () => {
   test("refusals follow the call's setting: off, routes, sampling and the key's project", async () => {
     const app = refusingApp('budget');
     await (await post(app)).text();
-    await flush();
+    await settle();
     expect(posted).toHaveLength(0); // off by default
 
     activate({ routes: ['/v1/embeddings'] });
     await (await post(app)).text();
-    await flush();
+    await settle();
     expect(posted).toHaveLength(0);
 
     activate({ sample_rate: 0.5, on_error_only: true });
     await (await post(app, undefined, { 'x-ps-call-id': 'call-1' })).text();
     await (await post(app, undefined, { 'x-ps-call-id': 'call-2' })).text();
-    await flush();
+    await settle();
     expect(posted.map((p) => [p.call_id, p.refused_by])).toEqual([
       ['call-2', 'budget'],
     ]);
@@ -828,7 +839,7 @@ describe('gateway middleware', () => {
     const keyed = refusingApp('guardrails', 446, { project_id: PROJECT });
     await (await post(keyed)).text();
     await (await post(app, undefined, { 'x-ps-project': PROJECT })).text();
-    await flush();
+    await settle();
     expect(posted).toHaveLength(1);
     expect(posted[0]).toMatchObject({
       refused_by: 'guardrails',
@@ -869,7 +880,7 @@ describe('gateway middleware', () => {
     const res = await post(app, undefined, { 'x-ps-call-id': 'call-denied' });
     expect(res.status).toBeGreaterThanOrEqual(400);
     await res.text();
-    await flush();
+    await settle();
     expect(posted).toHaveLength(1);
     expect(posted[0]).toMatchObject({
       call_id: 'call-denied',
