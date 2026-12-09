@@ -234,6 +234,7 @@ jobs:
       - run: npm run check:version
       - run: npm run typecheck
       # Includes test/openapi.test.ts, which checks src/types.ts and the
-      # client against docs/openapi.yaml.
+      # client against docs/openapi.yaml, and test/quickstart.test.ts, which
+      # runs the docs/sdks/typescript.mdx Quick Start verbatim.
       - run: npx jest --ci
       - run: npm run build
