@@ -291,27 +291,31 @@ async def test_cloud_platform_fields_are_stored_and_grouped(env):
     gateway's pseudonymised_entities count is stored. Bad values are
     dropped, never the event."""
     vertex = {"vendor": "google-vertex-ai", "model": "claude-sonnet-4-5@20250929",
-              "source": "sdk", "model_family": "Anthropic", "cloud_project": "my-project"}
+              "source": "sdk", "model_family": "Anthropic", "cloud_project": "my-project",
+              "region": "europe-west1", "endpoint_scope": "Regional"}
     bedrock = {"vendor": "aws-bedrock", "model": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-               "source": "sdk", "model_family": "anthropic", "cloud_account": "123456789012"}
+               "source": "sdk", "model_family": "anthropic", "cloud_account": "123456789012",
+               "region": "us-east-1", "endpoint_scope": "global"}
     await _ingest([
         _ev(**vertex, cost=0.5, tokens_in=10),
         _ev(**vertex, cost=0.25, tokens_in=10),
         _ev(**bedrock, cost=0.125, tokens_in=10),
         _ev(cost=0.0625, pseudonymised_entities=3),
         _ev(cost=0.03125, model_family="not a family", cloud_project="a b",
-            cloud_account="x" * 200, pseudonymised_entities=-1),
+            cloud_account="x" * 200, pseudonymised_entities=-1,
+            region="eu west", endpoint_scope="local"),
     ])
     rows = await _events(env)
     assert [
-        (r.model_family, r.cloud_project, r.cloud_account, r.pseudonymised_entities)
+        (r.model_family, r.cloud_project, r.cloud_account, r.pseudonymised_entities,
+         r.region, r.endpoint_scope)
         for r in rows
     ] == [
-        (None, None, None, None),
-        (None, None, None, 3),
-        ("anthropic", None, "123456789012", None),
-        ("anthropic", "my-project", None, None),
-        ("anthropic", "my-project", None, None),
+        (None, None, None, None, None, None),
+        (None, None, None, 3, None, None),
+        ("anthropic", None, "123456789012", None, "us-east-1", "global"),
+        ("anthropic", "my-project", None, None, "europe-west1", "regional"),
+        ("anthropic", "my-project", None, None, "europe-west1", "regional"),
     ]
     await _refresh(env)
     async with _client() as c:

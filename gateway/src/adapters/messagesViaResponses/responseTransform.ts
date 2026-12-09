@@ -6,8 +6,11 @@
  * reasoningSignature.ts; a reasoning item with no summary but encrypted
  * content becomes `redacted_thinking`), `message` text and refusals to
  * `text` blocks, `function_call` to `tool_use`, and a `web_search_call` to
- * a `server_tool_use` + `web_search_tool_result` pair. Usage keeps cached
- * tokens apart from `input_tokens`, as the Messages API reports them.
+ * a `server_tool_use` + `web_search_tool_result` pair. `url_citation`
+ * annotations on output text become `web_search_result_location`
+ * citations, the text split into blocks at the cited spans as Anthropic
+ * returns them (citedTextBlocks). Usage keeps cached tokens apart from
+ * `input_tokens`, as the Messages API reports them.
  */
 
 import { randomUUID } from 'crypto';
@@ -132,6 +135,81 @@ export function webSearchBlocks(item: any): Record<string, any>[] {
   ];
 }
 
+/**
+ * A Responses `url_citation` annotation as an Anthropic
+ * `web_search_result_location` citation of `citedText`, or null for other
+ * annotation types (`file_citation` and `container_file_citation` cite
+ * provider-side files, which have no Messages equivalent). The Responses
+ * API gives no encrypted index, so it is empty, as `encrypted_content` is
+ * on the search results.
+ */
+export function webSearchCitation(
+  annotation: any,
+  citedText: string
+): Record<string, any> | null {
+  if (annotation?.type !== 'url_citation' || typeof annotation.url !== 'string')
+    return null;
+  return {
+    type: 'web_search_result_location',
+    url: annotation.url,
+    title: typeof annotation.title === 'string' ? annotation.title : null,
+    cited_text: citedText,
+    encrypted_index: '',
+  };
+}
+
+/**
+ * Output text with `url_citation` annotations as Anthropic text blocks:
+ * split at every annotation boundary, each cited span its own block with
+ * its citations (one per URL), the rest plain blocks. Text without usable
+ * annotations is one plain block.
+ */
+export function citedTextBlocks(
+  text: string,
+  annotations: unknown
+): Record<string, any>[] {
+  const spans = (Array.isArray(annotations) ? annotations : []).filter(
+    (a: any) =>
+      a?.type === 'url_citation' &&
+      typeof a.url === 'string' &&
+      Number.isInteger(a.start_index) &&
+      Number.isInteger(a.end_index) &&
+      a.start_index >= 0 &&
+      a.end_index <= text.length &&
+      a.start_index < a.end_index
+  );
+  if (!spans.length) return [{ type: 'text', text }];
+  const cuts = new Set<number>([0, text.length]);
+  for (const a of spans) {
+    cuts.add(a.start_index);
+    cuts.add(a.end_index);
+  }
+  const points = [...cuts].sort((x, y) => x - y);
+  const blocks: Record<string, any>[] = [];
+  for (let i = 0; i + 1 < points.length; i++) {
+    const [from, to] = [points[i], points[i + 1]];
+    const segment = text.slice(from, to);
+    const citations: Record<string, any>[] = [];
+    for (const a of spans) {
+      if (a.start_index > from || a.end_index < to) continue;
+      if (citations.some((c) => c.url === a.url)) continue;
+      const c = webSearchCitation(a, segment);
+      if (c) citations.push(c);
+    }
+    const last = blocks[blocks.length - 1];
+    if (!citations.length && last && !last.citations) {
+      last.text += segment;
+    } else {
+      blocks.push(
+        citations.length
+          ? { type: 'text', text: segment, citations }
+          : { type: 'text', text: segment }
+      );
+    }
+  }
+  return blocks;
+}
+
 /** Messages usage, with the web search count when searches ran. */
 export function messagesUsage(usage: any, webSearches: number) {
   const out: Record<string, any> = toMessagesUsage(
@@ -177,7 +255,12 @@ export function transformResponsesToMessages(
                 ? part.refusal
                 : undefined;
           if (typeof text === 'string' && text) {
-            content.push({ type: 'text', text } as any);
+            content.push(
+              ...(citedTextBlocks(
+                text,
+                part.type === 'output_text' ? part.annotations : undefined
+              ) as any[])
+            );
           }
         }
         break;
