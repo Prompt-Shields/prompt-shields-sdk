@@ -7,8 +7,11 @@ Each model entry is keyed ``"<provider>/<model id>"`` and uses LiteLLM
 ``model_prices_and_context_window.json`` field names: per-token prices
 (``input_cost_per_token``, ``cache_read_input_token_cost``,
 ``cache_creation_input_token_cost[_above_1hr]``,
-``output_cost_per_reasoning_token``, ``*_above_200k_tokens``,
-``*_batches``, ``*_flex``, ``*_priority``, audio), limits (``max_input_tokens``,
+``output_cost_per_reasoning_token``, long-context bands
+``*_above_<N>k_tokens`` (one band per model, at a threshold in
+``LONG_CONTEXT_THRESHOLDS``) and their service-tier rates
+``*_above_<N>k_tokens_<tier suffix>``, ``*_batches``, ``*_flex``,
+``*_priority``, ``*_fast``, audio), limits (``max_input_tokens``,
 ``max_output_tokens``) and capabilities (``supports_function_calling``,
 ``supports_response_schema``, ``supports_vision``, ``supports_reasoning``,
 ``supports_prompt_caching``). Prices are in the entry's ``currency``: USD,
@@ -59,6 +62,11 @@ CAPABILITY_NAMES = {
     "prompt_caching": "supports_prompt_caching",
 }
 
+# Long-context band thresholds the catalog accepts, in thousands of prompt
+# tokens: LiteLLM's `*_above_<N>k_tokens` field suffixes (e.g. 200k for
+# Claude Sonnet 4 / 4.5 and Gemini 2.5 Pro, 272k for GPT-5.4). A model has at
+# most one band (scripts/build_catalog.py checks it).
+LONG_CONTEXT_THRESHOLDS_K = (128, 200, 256, 272)
 LONG_CONTEXT_THRESHOLD = 200_000
 
 # Positional layouts of the SDK's rate tuples (see pricing.py).
@@ -69,23 +77,65 @@ _BASE_RATES = (
     "cache_creation_input_token_cost",
     "cache_creation_input_token_cost_above_1hr",
 )
-_ABOVE_200K_RATES = (
-    "input_cost_per_token_above_200k_tokens",
-    "output_cost_per_token_above_200k_tokens",
-    "cache_read_input_token_cost_above_200k_tokens",
-    "cache_creation_input_token_cost_above_200k_tokens",
-    "cache_creation_input_token_cost_above_1hr_above_200k_tokens",
+
+
+def long_context_rate_fields(threshold_k: int) -> tuple[str, ...]:
+    """The band's (input, output, cache read, cache write, 1h cache write)
+    fields at `threshold_k` thousand prompt tokens."""
+    band = f"_above_{threshold_k}k_tokens"
+    return (
+        f"input_cost_per_token{band}",
+        f"output_cost_per_token{band}",
+        f"cache_read_input_token_cost{band}",
+        f"cache_creation_input_token_cost{band}",
+        f"cache_creation_input_token_cost_above_1hr{band}",
+    )
+
+
+# Service tiers with per-model rates: the `service_tier` a provider reports
+# (Anthropic fast mode is reported as "fast", from `usage.speed`) and the
+# LiteLLM-style field suffix of its prices.
+SERVICE_TIER_SUFFIXES = (
+    ("batch", "batches"),
+    ("flex", "flex"),
+    ("priority", "priority"),
+    ("fast", "fast"),
 )
-# Per-model service-tier rates: the `service_tier` a provider reports, and the
-# LiteLLM fields of its (input, output[, cache_read]) prices.
+# Per-model service-tier rates: the tier's (input, output[, cache_read])
+# LiteLLM fields.
 SERVICE_TIER_RATES = {
     tier: (
         f"input_cost_per_token_{suffix}",
         f"output_cost_per_token_{suffix}",
         f"cache_read_input_token_cost_{suffix}",
     )
-    for tier, suffix in (("batch", "batches"), ("flex", "flex"), ("priority", "priority"))
+    for tier, suffix in SERVICE_TIER_SUFFIXES
 }
+
+
+def long_context_tier_rate_fields(threshold_k: int) -> dict[str, tuple[str, ...]]:
+    """{tier: (input, output, cache read) fields} inside the band at
+    `threshold_k`, e.g. `input_cost_per_token_above_272k_tokens_priority`."""
+    band = f"_above_{threshold_k}k_tokens"
+    return {
+        tier: (
+            f"input_cost_per_token{band}_{suffix}",
+            f"output_cost_per_token{band}_{suffix}",
+            f"cache_read_input_token_cost{band}_{suffix}",
+        )
+        for tier, suffix in SERVICE_TIER_SUFFIXES
+    }
+
+
+def long_context_threshold_k(entry: dict) -> int | None:
+    """The threshold (thousands of tokens) of the entry's long-context band,
+    or None when it has none."""
+    for threshold_k in LONG_CONTEXT_THRESHOLDS_K:
+        if f"input_cost_per_token_above_{threshold_k}k_tokens" in entry:
+            return threshold_k
+    return None
+
+
 # Per-unit price fields (USD per unit) and the `usage_unit_type` each prices.
 UNIT_PRICE_FIELDS = {
     "input_cost_per_second": "seconds",
@@ -185,13 +235,39 @@ def pricing_table(catalog: dict | None = None) -> dict[tuple[str, str], tuple[fl
 def long_context_pricing(
     catalog: dict | None = None,
 ) -> dict[tuple[str, str], tuple[int, tuple[float, ...]]]:
-    """``(200_000, rates)`` for USD models with ``*_above_200k_tokens`` prices."""
+    """``(threshold, rates)`` for USD models with a long-context band
+    (``*_above_<N>k_tokens`` prices): prompts above ``threshold`` tokens are
+    priced at ``rates``."""
     bands = {}
     for entry in _usd_entries(catalog):
-        rates = _rate_tuple(entry, _ABOVE_200K_RATES)
+        threshold_k = long_context_threshold_k(entry)
+        if threshold_k is None:
+            continue
+        rates = _rate_tuple(entry, long_context_rate_fields(threshold_k))
         if rates is not None:
-            bands[(entry["provider"], entry["model"])] = (LONG_CONTEXT_THRESHOLD, rates)
+            bands[(entry["provider"], entry["model"])] = (threshold_k * 1000, rates)
     return bands
+
+
+def long_context_tier_pricing(
+    catalog: dict | None = None,
+) -> dict[tuple[str, str], dict[str, tuple[float, ...]]]:
+    """Service-tier rates inside a model's long-context band, per 1k tokens:
+    ``{tier: (input, output[, cache_read])}`` (e.g. GPT-5.4 batch and flex
+    above 272k prompt tokens)."""
+    tiers = {}
+    for entry in _usd_entries(catalog):
+        threshold_k = long_context_threshold_k(entry)
+        if threshold_k is None:
+            continue
+        by_tier = {}
+        for tier, fields in long_context_tier_rate_fields(threshold_k).items():
+            rates = _rate_tuple(entry, fields)
+            if rates is not None:
+                by_tier[tier] = rates
+        if by_tier:
+            tiers[(entry["provider"], entry["model"])] = by_tier
+    return tiers
 
 
 def service_tier_pricing(
@@ -200,7 +276,7 @@ def service_tier_pricing(
     """Per-model service-tier rates for USD models, per 1k tokens:
     ``{tier: (input, output[, cache_read])}`` for the tiers in
     ``SERVICE_TIER_RATES`` the catalog prices (``*_batches``, ``*_flex``,
-    ``*_priority``)."""
+    ``*_priority``, ``*_fast``)."""
     tiers = {}
     for entry in _usd_entries(catalog):
         by_tier = {}

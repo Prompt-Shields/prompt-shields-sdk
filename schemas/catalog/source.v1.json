@@ -1,12 +1,13 @@
 {
-  "catalog_version": "2026-11-06",
+  "catalog_version": "2026-12-09",
   "sovereignty_checked": "2026-10-23",
   "notes": [
     "Hand-maintained source for scripts/build_catalog.py. Edit this file, then run `python scripts/build_catalog.py` to regenerate packages/sdk/prompt_shields/catalog.json and gateway/src/middlewares/router/defaultPolicy.json. CI fails when the generated files drift from this source.",
     "Model entries use LiteLLM model_prices_and_context_window.json field names: prices are per token in `currency` (USD unless stated). `litellm_key` names the LiteLLM entry used to cross-check the entry (`--litellm`).",
     "Sovereignty fields are set per provider and copied onto each of its models; a model entry may override them. null means unknown or not verified, and policies must treat it as non-compliant. `us_cloud_act_exposure` reflects the provider's ownership and hosting, not a legal opinion. `zdr` is true only when prompts and outputs are not retained by default; ZDR available on request is false with a note. `certifications` lists company-level certifications, whose scope may not cover the inference service.",
     "Models billed per unit rather than per token carry LiteLLM per-unit prices instead of token prices: `input_cost_per_second` (speech to text), `input_cost_per_character` (text to speech), `ocr_cost_per_page` (OCR) and `input_cost_per_query` (rerank search units). Generated images are priced by `output_cost_per_image_by_quality` ({quality: {size: USD per image}}), a catalog field LiteLLM does not have. Models billed by tokens are not given unit prices (their unit counts cannot be priced exactly), and prices that could not be confirmed are left out rather than guessed.",
-    "`regional_endpoint_premium` (not a LiteLLM field) is the fraction Google Vertex AI and Amazon Bedrock charge above their global endpoint when a model is called on a regional endpoint (a Vertex region or multi-region other than `global`; a Bedrock in-region model id or a geographic cross-region inference profile such as `us.` or `eu.`, not `global.`). Claude on those platforms is otherwise priced at Anthropic list prices (pricing.PRICING_VENDOR_FALLBACK); the premium is applied only to calls the SDK or gateway identifies as regional."
+    "`regional_endpoint_premium` (not a LiteLLM field) is the fraction Google Vertex AI and Amazon Bedrock charge above their global endpoint when a model is called on a regional endpoint (a Vertex region or multi-region other than `global`; a Bedrock in-region model id or a geographic cross-region inference profile such as `us.` or `eu.`, not `global.`). Claude on those platforms is otherwise priced at Anthropic list prices (pricing.PRICING_VENDOR_FALLBACK); the premium is applied only to calls the SDK or gateway identifies as regional.",
+    "Long-context bands use LiteLLM's `*_above_<N>k_tokens` suffixes, N in 128, 200, 256 or 272, one band per model; a tier inside the band is `*_above_<N>k_tokens_<batches|flex|priority|fast>`. `*_fast` (Anthropic fast mode, recorded as service tier `fast` from `usage.speed`) follows LiteLLM's tier naming but is not a LiteLLM field: LiteLLM records fast mode as a multiplier (`provider_specific_entry.fast`). A model with no `*_fast` rates leaves fast-mode calls unmetered."
   ],
   "providers": {
     "openai": {
@@ -668,7 +669,12 @@
       "input_cost_per_token": 3e-06,
       "output_cost_per_token": 1.5e-05,
       "cache_read_input_token_cost": 3e-07,
-      "cache_creation_input_token_cost": 3.75e-06
+      "cache_creation_input_token_cost": 3.75e-06,
+      "input_cost_per_token_above_200k_tokens": 6e-06,
+      "output_cost_per_token_above_200k_tokens": 2.25e-05,
+      "cache_read_input_token_cost_above_200k_tokens": 6e-07,
+      "cache_creation_input_token_cost_above_200k_tokens": 7.5e-06,
+      "comment": "Long-context band (1M context): prompts above 200k tokens are priced at $6 / $22.50 per 1M tokens for the whole request, as on the Anthropic API (LiteLLM anthropic.claude-sonnet-4-20250514-v1:0)."
     },
     "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0": {
       "source": "pricing.py DEFAULT_PRICING (public pricing pages, 2026-Q1)",
@@ -967,6 +973,40 @@
       "source": "LiteLLM 1.105.1 model_prices_and_context_window.json",
       "cache_read_input_token_cost_batches": 2.5e-09,
       "cache_read_input_token_cost_flex": 2.5e-09
+    },
+    "openai/gpt-5.4": {
+      "litellm_key": "gpt-5.4",
+      "max_input_tokens": 1050000,
+      "max_output_tokens": 128000,
+      "mode": "chat",
+      "supports_function_calling": true,
+      "supports_response_schema": true,
+      "supports_vision": true,
+      "supports_reasoning": true,
+      "supports_prompt_caching": true,
+      "input_cost_per_token": 2.5e-06,
+      "output_cost_per_token": 1.5e-05,
+      "cache_read_input_token_cost": 2.5e-07,
+      "input_cost_per_token_above_272k_tokens": 5e-06,
+      "output_cost_per_token_above_272k_tokens": 2.25e-05,
+      "cache_read_input_token_cost_above_272k_tokens": 5e-07,
+      "input_cost_per_token_batches": 1.25e-06,
+      "output_cost_per_token_batches": 7.5e-06,
+      "cache_read_input_token_cost_batches": 1.3e-07,
+      "input_cost_per_token_flex": 1.25e-06,
+      "output_cost_per_token_flex": 7.5e-06,
+      "cache_read_input_token_cost_flex": 1.3e-07,
+      "input_cost_per_token_priority": 5e-06,
+      "output_cost_per_token_priority": 3e-05,
+      "cache_read_input_token_cost_priority": 5e-07,
+      "input_cost_per_token_above_272k_tokens_batches": 2.5e-06,
+      "output_cost_per_token_above_272k_tokens_batches": 1.125e-05,
+      "cache_read_input_token_cost_above_272k_tokens_batches": 2.5e-07,
+      "input_cost_per_token_above_272k_tokens_flex": 2.5e-06,
+      "output_cost_per_token_above_272k_tokens_flex": 1.125e-05,
+      "cache_read_input_token_cost_above_272k_tokens_flex": 2.5e-07,
+      "comment": "Long-context band: prompts above 272k tokens are priced at 2x input and 1.5x output for the whole request, also in the batch and flex tiers. LiteLLM lists no priority price above 272k, so priority traffic over 272k is unmetered.",
+      "source": "LiteLLM model_prices_and_context_window.json (main, 2026-12-09); OpenAI API pricing page"
     },
     "anthropic/claude-opus-4-7": {
       "litellm_key": "claude-opus-4-7",

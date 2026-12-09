@@ -71,21 +71,32 @@ def openai_usage_fields(usage: Any) -> dict:
     }
 
 
+# The service tier a call that ran in Anthropic fast mode is recorded and
+# priced at (`usage.speed == "fast"`; pricing.py prices it at the model's
+# catalog `*_fast` rates, and leaves it unmetered when it has none).
+FAST_SERVICE_TIER = "fast"
+
+
 def anthropic_usage_extras(usage: Any) -> dict:
     """Pricing details from an Anthropic `usage` object, beyond token counts.
 
     `cache_creation.ephemeral_1h_input_tokens` (1-hour TTL writes, a subset
     of `cache_creation_input_tokens`), `server_tool_use.web_search_requests`
-    and `service_tier` ("standard", "priority" or "batch"). Absent values
-    are None.
+    and `service_tier` ("standard", "priority" or "batch"). A request that
+    ran in fast mode (`usage.speed == "fast"`) is billed at the model's fast
+    rates and is reported as service tier "fast" (`FAST_SERVICE_TIER`).
+    Absent values are None.
     """
     write_1h = _int(_field(_field(usage, "cache_creation"),
                            "ephemeral_1h_input_tokens"))
     searches = _int(_field(_field(usage, "server_tool_use"), "web_search_requests"))
+    tier = _str(_field(usage, "service_tier"))
+    if _field(usage, "speed") == "fast":
+        tier = FAST_SERVICE_TIER
     return {
         "tokens_cache_write_1h": write_1h or None,
         "web_search_requests": searches or None,
-        "service_tier": _str(_field(usage, "service_tier")),
+        "service_tier": tier,
     }
 
 

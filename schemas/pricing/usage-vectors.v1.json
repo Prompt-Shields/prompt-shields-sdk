@@ -1,0 +1,286 @@
+{
+  "$schema": "./usage-vectors.schema.json",
+  "description": "Raw provider responses and the normalised usage and USD cost the SDK (provider adapters) and the gateway (ps-telemetry) must both derive from them at the default list prices. Run by packages/sdk/tests/test_usage_vectors.py and gateway/src/middlewares/psUsageVectors.test.ts.",
+  "vectors": [
+    {
+      "id": "chat-openai-gpt-4o-cache-read",
+      "api": "chat_completions",
+      "vendor": "openai",
+      "model": "gpt-4o",
+      "body": {
+        "model": "gpt-4o-2024-08-06",
+        "service_tier": "default",
+        "usage": {
+          "prompt_tokens": 10000,
+          "completion_tokens": 500,
+          "total_tokens": 10500,
+          "prompt_tokens_details": {
+            "cached_tokens": 4000,
+            "audio_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0,
+            "audio_tokens": 0
+          }
+        }
+      },
+      "expected_usage": {
+        "tokens_in": 10000,
+        "tokens_out": 500,
+        "tokens_cached": 4000,
+        "tokens_reasoning": 0,
+        "service_tier": "default"
+      },
+      "expected_cost": 0.025,
+      "expected_cost_source": "pricing_table",
+      "derivation": "Served snapshot priced as gpt-4o: 6000 x $2.50 + 4000 cached x $1.25 + 500 x $10.00"
+    },
+    {
+      "id": "chat-openai-gpt-5-priority-cache-read",
+      "api": "chat_completions",
+      "vendor": "openai",
+      "model": "gpt-5",
+      "body": {
+        "model": "gpt-5-2025-08-07",
+        "service_tier": "priority",
+        "usage": {
+          "prompt_tokens": 10000,
+          "completion_tokens": 1000,
+          "prompt_tokens_details": {
+            "cached_tokens": 8000
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 700
+          }
+        }
+      },
+      "expected_usage": {
+        "tokens_in": 10000,
+        "tokens_out": 1000,
+        "tokens_cached": 8000,
+        "tokens_reasoning": 700,
+        "service_tier": "priority"
+      },
+      "expected_cost": 0.027,
+      "derivation": "Priority rates, reasoning inside completion_tokens: 2000 x $2.50 + 8000 x $0.25 + 1000 x $20.00"
+    },
+    {
+      "id": "chat-openai-audio-tokens",
+      "api": "chat_completions",
+      "vendor": "openai",
+      "model": "gpt-4o-audio-preview",
+      "body": {
+        "model": "gpt-4o-audio-preview",
+        "usage": {
+          "prompt_tokens": 1000,
+          "completion_tokens": 600,
+          "prompt_tokens_details": {
+            "cached_tokens": 0,
+            "audio_tokens": 800
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0,
+            "audio_tokens": 500
+          }
+        }
+      },
+      "expected_usage": {
+        "tokens_in": 1000,
+        "tokens_out": 600,
+        "tokens_cached": 0,
+        "tokens_reasoning": 0,
+        "tokens_audio_in": 800,
+        "tokens_audio_out": 500
+      },
+      "expected_cost": 0.0735,
+      "derivation": "200 text in x $2.50 + 800 audio in x $40.00 + 100 text out x $10.00 + 500 audio out x $80.00"
+    },
+    {
+      "id": "chat-openrouter-provider-cost",
+      "api": "chat_completions",
+      "vendor": "openai",
+      "model": "meta-llama/llama-3.3-70b-instruct",
+      "body": {
+        "model": "meta-llama/llama-3.3-70b-instruct",
+        "usage": {
+          "prompt_tokens": 1000,
+          "completion_tokens": 1000,
+          "cost": 0.00123
+        }
+      },
+      "expected_usage": {
+        "tokens_in": 1000,
+        "tokens_out": 1000,
+        "provider_cost": 0.00123
+      },
+      "expected_cost": 0.00123,
+      "expected_cost_source": "provider_reported",
+      "derivation": "OpenRouter usage.cost is used as reported"
+    },
+    {
+      "id": "responses-openai-o4-mini-flex-cache-read",
+      "api": "responses",
+      "vendor": "openai",
+      "model": "o4-mini",
+      "body": {
+        "object": "response",
+        "model": "o4-mini-2025-04-16",
+        "service_tier": "flex",
+        "usage": {
+          "input_tokens": 10000,
+          "input_tokens_details": {
+            "cached_tokens": 8000
+          },
+          "output_tokens": 1000,
+          "output_tokens_details": {
+            "reasoning_tokens": 600
+          },
+          "total_tokens": 11000
+        }
+      },
+      "expected_usage": {
+        "tokens_in": 10000,
+        "tokens_out": 1000,
+        "tokens_cached": 8000,
+        "tokens_reasoning": 600,
+        "service_tier": "flex"
+      },
+      "expected_cost": 0.004404,
+      "derivation": "Flex rates: 2000 x $0.55 + 8000 x $0.138 + 1000 x $2.20"
+    },
+    {
+      "id": "responses-openai-gpt-5.4-batch-over-272k",
+      "api": "responses",
+      "vendor": "openai",
+      "model": "gpt-5.4",
+      "body": {
+        "object": "response",
+        "model": "gpt-5.4",
+        "service_tier": "batch",
+        "usage": {
+          "input_tokens": 300000,
+          "input_tokens_details": {
+            "cached_tokens": 100000
+          },
+          "output_tokens": 2000,
+          "output_tokens_details": {
+            "reasoning_tokens": 1500
+          }
+        }
+      },
+      "expected_usage": {
+        "tokens_in": 300000,
+        "tokens_out": 2000,
+        "tokens_cached": 100000,
+        "tokens_reasoning": 1500,
+        "service_tier": "batch"
+      },
+      "expected_cost": 0.5475,
+      "derivation": "Batch rates above 272k: 200000 x $2.50 + 100000 cached x $0.25 + 2000 x $11.25 = $0.50 + $0.025 + $0.0225"
+    },
+    {
+      "id": "responses-openrouter-provider-cost",
+      "api": "responses",
+      "vendor": "openai",
+      "model": "meta-llama/llama-3.3-70b-instruct",
+      "body": {
+        "object": "response",
+        "model": "meta-llama/llama-3.3-70b-instruct",
+        "usage": {
+          "input_tokens": 1000,
+          "output_tokens": 500,
+          "cost": 0.0042
+        }
+      },
+      "expected_usage": {
+        "tokens_in": 1000,
+        "tokens_out": 500,
+        "provider_cost": 0.0042
+      },
+      "expected_cost": 0.0042,
+      "expected_cost_source": "provider_reported",
+      "derivation": "OpenRouter's Responses API reports usage.cost too"
+    },
+    {
+      "id": "messages-anthropic-cache-ttl-web-search",
+      "api": "anthropic_messages",
+      "vendor": "anthropic",
+      "model": "claude-sonnet-4-20250514",
+      "body": {
+        "type": "message",
+        "model": "claude-sonnet-4-20250514",
+        "usage": {
+          "input_tokens": 4000,
+          "cache_read_input_tokens": 10000,
+          "cache_creation_input_tokens": 6000,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 4000,
+            "ephemeral_1h_input_tokens": 2000
+          },
+          "output_tokens": 1000,
+          "server_tool_use": {
+            "web_search_requests": 2
+          },
+          "service_tier": "standard"
+        }
+      },
+      "expected_usage": {
+        "tokens_in": 20000,
+        "tokens_out": 1000,
+        "tokens_cached": 10000,
+        "tokens_cache_write": 6000,
+        "tokens_cache_write_1h": 2000,
+        "web_search_requests": 2,
+        "service_tier": "standard"
+      },
+      "expected_cost": 0.077,
+      "expected_cost_source": "pricing_table",
+      "derivation": "input_tokens excludes cache reads and writes: 4000 x $3.00 + 10000 reads x $0.30 + 4000 5-minute writes x $3.75 + 2000 1-hour writes x $6.00 + 1000 x $15.00 + 2 searches x $0.01"
+    },
+    {
+      "id": "messages-anthropic-batch",
+      "api": "anthropic_messages",
+      "vendor": "anthropic",
+      "model": "claude-sonnet-4-20250514",
+      "body": {
+        "type": "message",
+        "model": "claude-sonnet-4-20250514",
+        "usage": {
+          "input_tokens": 10000,
+          "output_tokens": 1000,
+          "service_tier": "batch"
+        }
+      },
+      "expected_usage": {
+        "tokens_in": 10000,
+        "tokens_out": 1000,
+        "service_tier": "batch"
+      },
+      "expected_cost": 0.0225,
+      "derivation": "Batch rates: 10000 x $1.50 + 1000 x $7.50"
+    },
+    {
+      "id": "messages-anthropic-fast-mode-unpriced",
+      "api": "anthropic_messages",
+      "vendor": "anthropic",
+      "model": "claude-opus-4-7",
+      "body": {
+        "type": "message",
+        "model": "claude-opus-4-7",
+        "usage": {
+          "input_tokens": 1000,
+          "output_tokens": 1000,
+          "service_tier": "standard",
+          "speed": "fast"
+        }
+      },
+      "expected_usage": {
+        "tokens_in": 1000,
+        "tokens_out": 1000,
+        "service_tier": "fast"
+      },
+      "expected_cost": null,
+      "derivation": "usage.speed 'fast' is billed at fast-mode rates; the catalog has none for this model, so the call is unmetered rather than priced at standard rates"
+    }
+  ]
+}

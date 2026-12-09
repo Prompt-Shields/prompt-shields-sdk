@@ -14,6 +14,7 @@ import {
   StreamSummary,
   UsageDetails,
   usageDetailsOf,
+  FAST_SERVICE_TIER,
 } from './psStreamObserver';
 import { supportsResponsesApiNatively } from '../adapters/responses';
 import {
@@ -90,6 +91,11 @@ interface TelemetryEvent {
   tokens_cache_write?: number;
   tokens_cache_write_1h?: number;
   tokens_reasoning?: number;
+  // Audio tokens (subsets of tokens_in / tokens_out) and per-request web
+  // search fees, priced as the SDK prices them (#71).
+  tokens_audio_in?: number;
+  tokens_audio_out?: number;
+  web_search_requests?: number;
   service_tier?: string;
   cost?: number;
   cost_source?: string;
@@ -366,7 +372,13 @@ export function usageDetails(
 ): UsageDetails {
   const details = usageDetailsOf(body?.usage);
   const tier = body?.service_tier;
-  if (typeof tier === 'string' && tier) details.service_tier = tier;
+  // Fast mode (usage.speed) is the tier the call is billed at.
+  if (
+    typeof tier === 'string' &&
+    tier &&
+    details.service_tier !== FAST_SERVICE_TIER
+  )
+    details.service_tier = tier;
   if (!nativeTier) delete details.service_tier;
   return zeroFilled ? withoutFilledZeros(details) : details;
 }
@@ -429,6 +441,9 @@ export function withCost(
     tokens_cached: event.tokens_cached,
     tokens_cache_write: event.tokens_cache_write,
     tokens_cache_write_1h: event.tokens_cache_write_1h,
+    tokens_audio_in: event.tokens_audio_in,
+    tokens_audio_out: event.tokens_audio_out,
+    web_search_requests: event.web_search_requests,
     service_tier: event.service_tier,
     usage_units: event.usage_units,
     usage_unit_type: event.usage_unit_type,
