@@ -1,4 +1,4 @@
-"""Spend budgets (#29, #347): team / project / user / service / model scopes,
+"""Spend budgets (#29, #347): team / project / user / service / model / tag scopes,
 token budgets, pre-call reservations and threshold notifications.
 
 Redis is faked with fakeredis (its Lua support runs the real scripts); nothing
@@ -24,6 +24,7 @@ from prompt_shields.budgets import (
     budget_attributes,
     counter_key,
     event_tokens,
+    parse_tags,
     reservations_key,
 )
 from prompt_shields.feedback import hash_user_id
@@ -97,7 +98,7 @@ def test_budget_attributes_hash_the_user_id():
     assert attrs == {
         "business_unit": "bu", "use_case": "bot", "owner": "o", "service": "svc",
         "team": "data", "project": "chat", "model": "gpt-4o",
-        "user": hash_user_id("alice@example.com"),
+        "user": hash_user_id("alice@example.com"), "tags": None,
     }
     assert "alice" not in attrs["user"]
     assert budget_attributes({}, {"user_id": ""})["user"] is None
@@ -138,6 +139,93 @@ def test_client_service_scope_from_calling_service():
     client.chat.completions.create(model="gpt-4o-mini", messages=HI)
     with pytest.raises(BudgetExceeded):
         client.chat.completions.create(model="gpt-4o-mini", messages=HI)
+
+
+# --- tag budgets -----------------------------------------------------------------
+
+
+def test_budget_attributes_parse_tags_call_first_then_client():
+    assert budget_attributes({"tags": "env=prod"}, {})["tags"] == {"env": "prod"}
+    # The call's tags replace the client's, as on the telemetry event.
+    attrs = budget_attributes({"tags": {"env": "prod", "team": "x"}},
+                              {"tags": [" Env = dev ", "ps:k=v", "bad"]})
+    assert attrs["tags"] == {"env": "dev"}
+    assert budget_attributes({}, {"tags": "ps:only=1"})["tags"] is None
+
+
+@pytest.mark.parametrize(
+    "scope",
+    ["tag:", "tag:Env", "tag:ps:asset", "tag:-x", "tag:" + "a" * 64, "tags:env", "tag: env"],
+)
+def test_invalid_tag_scopes(scope):
+    with pytest.raises(BudgetError, match="tag:<key>"):
+        _enforcer(_budget(scope=scope, subject="prod"))
+
+
+def test_tag_scope_needs_a_subject():
+    with pytest.raises(BudgetError, match="needs a subject"):
+        _enforcer(_budget(scope="tag:env"))
+
+
+def test_client_tag_budget_from_ps_metadata_blocks_only_that_value():
+    enforcer = _enforcer(
+        _budget(id="prod", scope="tag:env", subject="prod", mode="block", limit_usd=1e-9),
+        _budget(id="cc", scope="tag:cost/center", subject="*", mode="warn", limit_usd=10),
+    )
+    client, events = _client(enforcer)
+    prod = {"tags": {"env": "prod", "cost/center": "cc-1"}}
+    client.chat.completions.create(model="gpt-4o-mini", messages=HI, ps_metadata=prod)
+    check = enforcer.check(budget_attributes({}, prod, "gpt-4o-mini"))
+    assert [s.budget.id for s in check.statuses] == ["prod", "cc"]
+    assert check.statuses[0].key == counter_key(
+        "default", "tag:env", "prod", "day", NOW.strftime("%Y-%m-%d"))
+    assert ":tag:cost%2Fcenter:cc-1:" in check.statuses[1].key
+    assert all(s.spent_usd == pytest.approx(events[0]["cost"]) for s in check.statuses)
+    with pytest.raises(BudgetExceeded) as err:
+        client.chat.completions.create(model="gpt-4o-mini", messages=HI, ps_metadata=prod)
+    assert err.value.budget_id == "prod"
+    # Another value, or no env tag, is not limited by the prod budget.
+    client.chat.completions.create(model="gpt-4o-mini", messages=HI,
+                                   ps_metadata={"tags": "env=dev"})
+    client.chat.completions.create(model="gpt-4o-mini", messages=HI)
+    assert len(client._upstream.calls) == 3
+
+
+def test_router_tag_budget_from_ps_metadata():
+    enforcer = _enforcer(
+        _budget(scope="tag:env", subject="prod", mode="block", limit_usd=1e-9))
+    router = _det_router(enforcer)
+    events, _ = _wire(router)
+
+    def call(tags):
+        return router.chat.completions.create(messages=HI, model="mini", max_tokens=10,
+                                              ps_metadata={"tags": tags})
+
+    call(["env=prod"])
+    assert events[0]["budget_state"] == "ok" and events[0]["budget_id"] == "b"
+    with pytest.raises(BudgetExceeded):
+        call(["env=prod"])
+    call(["env=dev"])
+    assert "budget_id" not in events[-1]
+
+
+def test_tag_budget_matches_the_json_schema():
+    jsonschema = pytest.importorskip("jsonschema")
+    import json
+
+    from tests.test_budgets import SCHEMA_DIR
+
+    schema = json.loads((SCHEMA_DIR / "budget.v1.schema.json").read_text())
+    ok = {"id": "t", "scope": "tag:cost/center:id", "subject": "*", "window": "day",
+          "limit_usd": 1, "mode": "block"}
+    jsonschema.validate(_doc(ok), schema)
+    for scope in ("tag:ps:x", "tag:Env", "tag:", "tagx"):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(_doc({**ok, "scope": scope}), schema)
+
+
+def test_parse_tags_is_exported():
+    assert parse_tags("a=1") == {"a": "1"}
 
 
 # --- token budgets ---------------------------------------------------------------
