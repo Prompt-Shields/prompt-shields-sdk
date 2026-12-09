@@ -9,11 +9,11 @@
 - ``cost_reconciliations`` gets the invoice side: ``invoiced_cost``,
   ``invoice_variance_pct`` and ``invoice_flagged`` (false for existing rows).
 
-Numbered 076 by assignment; chained from 074, main's head.
+Numbered 076 by assignment; chained from 075, main's head.
 Re-chain onto main's real head at merge if other migrations land first.
 
 Revision ID: 076
-Revises: 074
+Revises: 075
 Create Date: 2026-12-09
 """
 
@@ -24,7 +24,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision: str = "076"
-down_revision: str | None = "074"
+down_revision: str | None = "075"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -392,7 +392,8 @@ Use an OpenAI admin key and an Anthropic Admin API key, the most restricted the 
 curl -X POST "$COLLECTOR/api/v1/admin/provider-credentials/openai" \
   -H "Authorization: Bearer $PS_TENANT_KEY" -H "Content-Type: application/json" \
   -d '{"admin_key": "sk-admin-..."}'
-# 201 {"provider": "openai", "key_hint": "****wxyz", "key_id": "2026a",
+# 201 {"provider": "openai", "key_hint": "****wxyz", "key_id": null,
+#      "kek_provider": "azure-keyvault", "kek_ref": "azure-keyvault:RSA-OAEP-256:https://...",
 #      "created_at": "...", "rotated_at": null}
 ```
 
@@ -404,7 +405,7 @@ curl -X POST "$COLLECTOR/api/v1/admin/provider-credentials/openai" \
 | `POST /provider-credentials/{provider}/rotate` | Replace the stored key |
 | `DELETE /provider-credentials/{provider}` | Delete it |
 
-`provider` is `openai` or `anthropic`. No response, log line or audit row returns the key: reads show the last four characters, the encryption key id and timestamps. The key is sealed with AES-256-GCM using the same `PS_WEBHOOK_SECRET_KEYS` keyring as webhook signing secrets, with its own derived key and bound to its tenant, provider and row. Storing needs that keyring (`503` without it; the legacy single `PS_WEBHOOK_SECRET_KEY` is not used). After the active keyring key changes, a stored credential is re-encrypted with the new key the next time a pull uses it. Keep the old key in the keyring until every tenant has been pulled once. Credentials are tenant-scoped (row-level security) and deleted with the tenant on erasure.
+`provider` is `openai` or `anthropic`. No response, log line or audit row returns the key: reads show the last four characters, what it is encrypted under and timestamps. The key is sealed with AES-256-GCM under a data key of its own, bound to its tenant, provider and row, and the data key is wrapped by the [credential vault](/guides/credential-vault#provider-admin-keys) key-encryption key (`PS_CREDENTIAL_KEK_PROVIDER`: Azure Key Vault, AWS KMS, Cloud KMS or Vault Transit; `kek_provider` and `kek_ref` in responses). Keys stored before a KEK was configured, and new ones while none is, are sealed with the `PS_WEBHOOK_SECRET_KEYS` keyring instead (`key_id` names the keyring key; the legacy single `PS_WEBHOOK_SECRET_KEY` is not used); they move under the KEK on the next pull once one is configured, or with `python -m collector.provider_credentials migrate --all-tenants`. Storing needs a KEK or that keyring (`503` without either, or when the KMS fails). Storing and rotating count against the tenant's `PS_CREDENTIAL_KMS_RATE_LIMIT_PER_MINUTE` (`429` with `Retry-After`). Credentials are tenant-scoped (row-level security) and deleted with the tenant on erasure.
 
 `PS_PROVIDER_ADMIN_KEYS='{"<tenant uuid>": {"openai": "...", "anthropic": "..."}}'` in the collector's environment still works as a fallback for a provider with no stored credential. A stored credential that cannot be decrypted (its keyring key is missing) is reported as an error for that provider. The pull does not fall back to the environment in that case.
 

@@ -861,8 +861,19 @@ export interface ProviderCredential {
   provider: CredentialProvider;
   /** `****` plus the key's last four characters. */
   keyHint: string;
-  /** Id of the collector keyring key the admin key is encrypted under. */
+  /**
+   * Id of the collector keyring key the admin key is encrypted under, for a
+   * key stored before a credential vault KEK was configured; `null` once it
+   * is sealed under the KEK (see `kekRef`).
+   */
   keyId: string | null;
+  /**
+   * KEK provider wrapping the key's data key (`local`, `azure-keyvault`,
+   * `aws-kms`, `gcp-kms`, `vault-transit`); `null` for a keyring-sealed key.
+   */
+  kekProvider: string | null;
+  /** The KEK that wrapped the key's data key; `null` for a keyring-sealed key. */
+  kekRef: string | null;
   /** ISO 8601 timestamp. */
   createdAt: string | null;
   /** ISO 8601 timestamp. */

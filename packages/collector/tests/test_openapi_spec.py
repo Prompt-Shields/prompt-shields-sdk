@@ -302,6 +302,8 @@ def test_provider_credential_schemas_match_serializers():
         provider="openai",
         key_hint="****abcd",
         secret_ciphertext="not-a-token",
+        wrapped_dek=None,
+        kek_ref=None,
         created_at=now,
         rotated_at=None,
     )

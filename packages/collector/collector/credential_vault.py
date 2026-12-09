@@ -27,7 +27,10 @@ Expiry reminders: ``expiry_check_tenant`` (CLI ``expiry-check``, a daily
 CronJob) queues one ``credential.expiring`` partner webhook per active
 credential and notice day (``PS_CREDENTIAL_EXPIRY_NOTICE_DAYS``, 14 and 3
 by default) as its ``expires_at`` approaches; the notice sent is recorded
-on the row, so re-runs do not repeat it, and a new expiry starts over.
+on the row, so re-runs do not repeat it, and a new expiry starts over. A
+notice is recorded only when at least one webhook was queued for it: with
+no subscribed endpoint nothing is marked, so an endpoint subscribed later
+still gets the notice on the next run.
 
 Write-only: nothing returns a key. ``serialize`` shows ``key_hint`` (``****``
 + last four characters), ``key_fingerprint`` (``sha256(key)[:16]``, the
@@ -89,6 +92,13 @@ ACTIVE, DISABLED, EXPIRED = "active", "disabled", "expired"
 
 TARGET_TYPE = "inference_credential"
 REWRAP_BYPASS_REASON = "credential-vault-rewrap"
+# Each CLI command lists tenants under its own logged RLS bypass reason, so
+# the log says which job read across tenants.
+BYPASS_REASONS = {
+    "status": "credential-vault-status",
+    "rewrap": REWRAP_BYPASS_REASON,
+    "expiry-check": "credential-vault-expiry-check",
+}
 
 
 def _utcnow() -> datetime:
@@ -623,6 +633,10 @@ async def expiry_check_tenant(
     day (or a nearer one) has not gone out for this ``expires_at``. Each
     credential gets at most one event per run: the nearest notice day it
     has reached (one first seen 2 days out gets the 3-day notice, not both).
+    The notice is recorded on the row only when a webhook was queued: with
+    no endpoint subscribed to ``credential.expiring`` the row is left as it
+    was, so a later run (after a subscription is added) still sends it.
+    ``notified`` counts credentials with at least one webhook queued.
     Commits.
     """
     now = now or _utcnow()
@@ -650,9 +664,12 @@ async def expiry_check_tenant(
             and row.expiry_notice_days <= due
         ):
             continue
-        result["webhooks_queued"] += await webhooks.enqueue_credential_expiring_event(
+        queued = await webhooks.enqueue_credential_expiring_event(
             db, tenant_id, uuid4(), expiring_payload(row, now, due), now
         )
+        if not queued:
+            continue
+        result["webhooks_queued"] += queued
         row.expiry_notice_days = due
         row.expiry_notice_for = row.expires_at
         result["notified"] += 1
@@ -687,8 +704,8 @@ async def check_provider(key_provider: kms.KeyProvider | None = None) -> dict:
 
 
 
-async def _tenants(session_factory) -> list[UUID]:
-    info = rls.bypass_info(REWRAP_BYPASS_REASON)
+async def _tenants(session_factory, command: str) -> list[UUID]:
+    info = rls.bypass_info(BYPASS_REASONS[command])
     async with session_factory(info=info) as db:
         return list(
             (
@@ -704,7 +721,7 @@ async def _tenants(session_factory) -> list[UUID]:
 async def run(
     session_factory, command: str, tenant: UUID | None, dry_run: bool = False
 ) -> dict:
-    tenants = [tenant] if tenant else await _tenants(session_factory)
+    tenants = [tenant] if tenant else await _tenants(session_factory, command)
     out: dict = {"command": command, "tenants": {}}
     actor = audit_trail.system_actor("credential-vault-cli")
     for tenant_id in tenants:
