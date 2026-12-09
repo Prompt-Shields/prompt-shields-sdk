@@ -74,6 +74,17 @@ already ``negotiated`` are never re-priced, and the rollups are rebuilt on
 every run that has prices (so a run interrupted before its rebuild is
 completed by the next one).
 
+Team and project prices: not supported, on purpose (``prices`` is in
+policy_doc.TENANT_ONLY_SECTIONS). A provider bills one contract per
+organisation, so team-level "prices" would be chargeback rates whose sum no
+longer matches the provider's cost report (cost_reconciliation's invoice
+side). And an event's team is what the caller declared (resolved at ingest,
+collector/cost_attribution.py): only the gateway knows a credential-bound
+team (a virtual key's), and that binding does not reach the collector, so a
+caller could pick a cheaper team's price by declaring it. Revisit if events
+gain a credential-bound team and a chargeback rate separate from the
+contract cost.
+
 Arithmetic is Decimal, rounded half-up to 6 places (the ``cost`` column's
 scale); the result is handed back as the float of that exact 6-place value,
 like the SDK's and gateway's catalog costs.
