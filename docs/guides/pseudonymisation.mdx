@@ -168,14 +168,28 @@ by both. It is **off by default**. Turn it on with the central policy's
 ```
 
 or, without a central policy, with `PS_PSEUDONYMISE=true` on the gateway. A
-central section replaces the local settings whole. Optional fields (env vars
-in brackets):
+central tenant section replaces the local settings whole. Optional fields (env
+vars in brackets):
 
 | Field | Default | Meaning |
 |---|---|---|
 | `categories` (`PS_PSEUDONYMISE_CATEGORIES`, comma separated) | all | Which of `national_id`, `email`, `iban`, `ssn`, `credit_card`, `ip_address`, `phone` are replaced |
 | `on_unsupported` (`PS_PSEUDONYMISE_ON_UNSUPPORTED`) | `refuse` | What happens to model calls the gateway cannot pseudonymise |
 
+- **Per team and project:** a team's or project's policy can carry the section
+  too, to turn pseudonymisation on (or widen it) for that team's or project's
+  calls only. It adds to the tenant's (or the local settings), never takes
+  anything away: on when any level is on; when several are, the union of
+  their `categories` (all when any level names none) and `refuse` unless every
+  enabled level says `passthrough`. `enabled: false` is refused (422) in a
+  team or project policy. It applies to calls whose virtual key is bound to
+  the team or project, else to calls that name it in `X-PS-Team` /
+  `X-PS-Project` (by id or exact name): naming a team can only add
+  protection, and a caller that names none still gets the tenant's. Without
+  a virtual key a caller that leaves the header out is not covered by the
+  team's section, so bind virtual keys to teams to make it enforcement.
+  Collector and gateway combine levels the same way (shared vectors in
+  `schemas/pseudonymisation/merge.v1.json`).
 - **Covered:** `POST /v1/chat/completions`, `/v1/messages` (and
   `count_tokens`) and `/v1/responses` (and `input_tokens`), JSON and streamed.
   Sent: what the instrumented clients send (above), plus Responses
@@ -257,7 +271,10 @@ in brackets):
   bundle's `required`; a gateway that does not enforce it refuses the bundle
   and keeps its last good policy (so it does not pseudonymise), and logs an
   error each time the bundle changes. Watch for `[PS Policy]` errors after
-  enabling it. The section is accepted in the tenant policy only.
+  enabling it. A team's or project's entry whose own policy turns it on also
+  lists `pseudonymisation_scoped`, which gateways from before team and
+  project sections do not know: they refuse the bundle rather than apply the
+  tenant's section alone.
 
 Enabling it in production is gated on the security sign-off of the detector's
 recall (#35).
@@ -342,6 +359,6 @@ are numbered per call, so they do not identify a person across calls.
   (`stream=True`): chunks are restored on the way through, and the mapping is
   dropped when the stream ends, fails or is closed. For gateway calls, turn it
   on at the gateway instead ([At the gateway](#at-the-gateway)).
-- **Per tenant at the gateway.** In the SDK it is a client setting; at the
-  gateway it is the tenant's central policy (team and project policies are
-  not applied by the gateway yet).
+- **Per policy at the gateway.** In the SDK it is a client setting; at the
+  gateway it is the tenant's central policy, plus the policies of the team and
+  project a call is bound to or names (they only add to the tenant's).

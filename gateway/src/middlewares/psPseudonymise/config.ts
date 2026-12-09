@@ -117,3 +117,30 @@ export function pseudonymisationFromEnv(
     ),
   };
 }
+
+/**
+ * The settings of several levels (tenant or local first, then the team's
+ * and project's central sections, #350), added up: nothing is ever taken
+ * away. On when any level is on; when several are, the union of their
+ * categories (all when any names none) and `refuse` unless every enabled
+ * level says `passthrough`. Undefined when no level is on (the first given
+ * level then still decides, so `enabled: false` with categories is kept for
+ * the opt-in header). Mirrors the collector's merge_pseudonymisation.
+ */
+export function combinePseudonymisation(
+  levels: (PseudonymisationSettings | undefined)[]
+): PseudonymisationSettings | undefined {
+  const on = levels.filter((s): s is PseudonymisationSettings => !!s?.enabled);
+  if (!on.length) return levels[0];
+  if (on.length === 1) return on[0];
+  const categories = on.every((s) => s.categories)
+    ? [...new Set(on.flatMap((s) => s.categories as string[]))]
+    : undefined;
+  return {
+    enabled: true,
+    categories,
+    onUnsupported: on.every((s) => s.onUnsupported === 'passthrough')
+      ? 'passthrough'
+      : 'refuse',
+  };
+}

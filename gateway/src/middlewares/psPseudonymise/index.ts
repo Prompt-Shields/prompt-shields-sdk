@@ -2,7 +2,9 @@
  * PS fork (#350): reversible pseudonymisation of model calls (opt-in).
  *
  * When enabled (central `pseudonymisation` section, else PS_PSEUDONYMISE;
- * see ./config.ts), each Chat Completions, Anthropic Messages and OpenAI
+ * see ./config.ts; plus the sections of the team and project the call
+ * names, which only add to it: its virtual key's binding, else
+ * X-PS-Team / X-PS-Project), each Chat Completions, Anthropic Messages and OpenAI
  * Responses request has the PII values the detector finds replaced by
  * typed placeholders (`⟦EMAIL_1⟧`, see ./core.ts) before anything below
  * this middleware sees it, and the answer has them put back, streamed or
@@ -45,7 +47,11 @@
  */
 import { Context, Next } from 'hono';
 import { isMcpProxyPath } from '../../mcp/paths';
-import { centralPseudonymisation } from '../policyPull/state';
+import { credentialScope } from '../policyPull/credentialScope';
+import {
+  centralPseudonymisation,
+  centralPseudonymisationFor,
+} from '../policyPull/state';
 import { recordPseudonymisation } from '../psSecurityEvents';
 import type {
   PseudonymisationRefusal,
@@ -180,12 +186,16 @@ export function configOverridesPrompt(header: string | undefined): boolean {
 }
 
 /** Settings in force for this request. */
-export type SettingsProvider = () => PseudonymisationSettings | undefined;
+export type SettingsProvider = (
+  c: Context
+) => PseudonymisationSettings | undefined;
 
 /**
  * `provide` overrides where settings come from (tests); by default the
- * central section, else PS_PSEUDONYMISE* from `env`, parsed once here so
- * an invalid local setting fails the start.
+ * central tenant section, else PS_PSEUDONYMISE* from `env` (parsed once
+ * here so an invalid local setting fails the start), plus the central
+ * sections of the team and project the call names (X-PS-Team /
+ * X-PS-Project), added up.
  */
 export function psPseudonymise(
   provide?: SettingsProvider,
@@ -195,10 +205,20 @@ export function psPseudonymise(
 ) {
   const local = pseudonymisationFromEnv(env);
   const settingsOf: SettingsProvider =
-    provide ?? (() => centralPseudonymisation() ?? local);
+    provide ??
+    ((c) => {
+      // A credential's binding decides the team, else the caller's header
+      // (which can only add protection), as for guardrails.
+      const scope = credentialScope(c);
+      return centralPseudonymisationFor(
+        centralPseudonymisation() ?? local,
+        scope ? scope.team : c.req.header('x-ps-team') || undefined,
+        scope ? scope.project : c.req.header('x-ps-project') || undefined
+      );
+    });
 
   return async (c: Context, next: Next) => {
-    const policy = settingsOf();
+    const policy = settingsOf(c);
     const header = c.req.header(PSEUDONYMISE_REQUEST_HEADER);
     const fromGuardrail = c.get(GUARDRAIL_PSEUDONYMISE_KEY as any) as
       | string[]
