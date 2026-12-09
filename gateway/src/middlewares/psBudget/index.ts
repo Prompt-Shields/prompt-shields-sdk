@@ -113,6 +113,7 @@ import {
   virtualKeyBudgetRuntime,
 } from './runtime';
 import { virtualKeyOfContext } from '../psVirtualKeys';
+import { configModels } from '../psGuardrails/config';
 import { isRateLimitedPath } from '../psRateLimit';
 
 export type BudgetState = 'ok' | 'warn' | 'unknown' | 'exceeded';
@@ -650,13 +651,27 @@ export function psBudget(options: PsBudgetOptions = {}) {
     const requested =
       route?.requestedModel ??
       (typeof body?.model === 'string' ? body.model : undefined);
-    const attributes = {
-      ...attributesOf(headers, verifiedOwner, requested),
-      virtual_key: keyCtx?.virtualKey.id,
-    };
-    const matched = runtimes.flatMap((r) =>
-      matchBudgets(r.config, attributes, nowMs)
-    );
+    // A config's override_params.model (or Azure deployment) runs instead
+    // of the body's model: model budgets, the estimate and the downgrade
+    // must see every model the call may run.
+    const overrideModels = [
+      ...new Set(configModels(headers['x-portkey-config'])),
+    ].filter((m) => m !== requested);
+    const seen = new Set<string>();
+    const matched = runtimes
+      .flatMap((r) =>
+        [requested, ...overrideModels].flatMap((model) =>
+          matchBudgets(
+            r.config,
+            {
+              ...attributesOf(headers, verifiedOwner, model),
+              virtual_key: keyCtx?.virtualKey.id,
+            },
+            nowMs
+          )
+        )
+      )
+      .filter((m) => !seen.has(m.key) && !!seen.add(m.key));
     if (!matched.length) return next();
     // Closed when any layer with a budget on this call says closed.
     const onStoreError: 'open' | 'closed' = runtimes.some(
@@ -672,7 +687,12 @@ export function psBudget(options: PsBudgetOptions = {}) {
     };
 
     const vendor = detectVendor(c.req.url, providerFromHeaders(headers));
-    let estimate = estimateOf(policy, vendor, body, route);
+    let estimate = Math.max(
+      estimateOf(policy, vendor, body, route),
+      ...overrideModels.map((model) =>
+        estimateOf(policy, vendor, { ...(body ?? {}), model }, undefined)
+      )
+    );
     const estimateTokens = estimateTokensOf(body);
     const unitOf = (key: string) =>
       matched.find((m) => m.key === key)!.budget.unit;
@@ -733,8 +753,25 @@ export function psBudget(options: PsBudgetOptions = {}) {
       return s.spent === null ? unavailable(s.budget.id) : exceeded(s, s.spent);
     }
 
-    // 3. Downgrade: clamp the estimate to the ceiling.
+    // 3. Downgrade: clamp the estimate to the ceiling. A config that
+    // overrides the model would undo the downgrade: refuse instead.
     let action: BudgetDecision['action'] = 'none';
+    if (
+      decision.ceilingUsd !== null &&
+      estimate > decision.ceilingUsd &&
+      overrideModels.length
+    ) {
+      record('block');
+      c.set(BUDGET_REFUSED_KEY, true);
+      return c.json(
+        errorBody(
+          'A budget requires a cheaper model for this call, and its x-portkey-config overrides the model; send the call without override_params.model',
+          'budget_exceeded',
+          'budget_downgrade_unavailable'
+        ),
+        429
+      );
+    }
     if (
       decision.ceilingUsd !== null &&
       estimate > decision.ceilingUsd &&

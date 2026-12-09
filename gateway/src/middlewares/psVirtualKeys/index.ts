@@ -11,15 +11,27 @@
  *    revocation reaches every replica within 30 s). Unknown, revoked or
  *    expired: 401 `invalid_virtual_key` and an `auth.failure` event (realm
  *    `virtual_key`). Collector unreachable: 503, fail closed.
- * 2. Header mode only: with `x-portkey-config`, `x-portkey-custom-host` or
- *    any other header that can move the upstream host (psOidc
- *    gatewayKeyAllowed), 400, so pooled keys can never be sent to a host of
- *    the caller's choosing. Realtime (WebSocket) is refused (400).
- * 3. `x-portkey-provider` may be left out when the pool holds one provider.
- *    A provider the pool has no credential for: 403.
+ * 2. `x-portkey-custom-host`, or any other `x-portkey-*` header that can
+ *    move the upstream host (psOidc gatewayKeyAllowed): 400, so pooled keys
+ *    can never be sent to a host of the caller's choosing. An inline JSON
+ *    `x-portkey-config` (fallback, loadbalance, conditional targets) is
+ *    accepted when it passes ./config.ts: no custom host or URL, no
+ *    credentials, no hooks, only plain-name provider options; else 400
+ *    `virtual_key_config_not_allowed`. Every provider it names must be in
+ *    the pool (403). Realtime (WebSocket) is refused (400
+ *    `virtual_key_unsupported_route`): a session runs for minutes over one
+ *    socket, so the per-target model check, pool failover, rate limits and
+ *    budgets of the key could not apply to what it runs.
+ * 3. `x-portkey-provider` may be left out when the pool holds one provider,
+ *    or when a config names the providers. On `GET /v1/models` and
+ *    `GET /v1/models/{id}` (#79) a pool of several providers answers for
+ *    its first credential's provider (pool order, so the same provider
+ *    every time). A provider the pool has no credential for: 403.
  * 4. The request is rebuilt: the virtual key is removed; Authorization
  *    carries the first credential to try (so handlers that do not go
- *    through tryPost still work), and X-PS-Team / X-PS-Project are set from
+ *    through tryPost still work; with a config that names providers, a
+ *    placeholder instead, since each target gets its own provider's
+ *    credential in tryPost), and X-PS-Team / X-PS-Project are set from
  *    the key's binding, replacing whatever the caller declared (removed
  *    when the key has none), so rate limits, budgets, guardrails and
  *    telemetry attribute the call to the key's team and project. The
@@ -27,8 +39,7 @@
  *    header.
  * 5. Per target, in tryPost (handlers/handlerUtils.ts): the model actually
  *    sent must match the key's `allowed_models` (403
- *    `virtual_key_model_not_allowed`; batches and proxy writes, whose model
- *    cannot be read, are refused for such a key), the target's provider must be in the
+ *    `virtual_key_model_not_allowed`), the target's provider must be in the
  *    pool (403), and the target is sent with a pool credential of its
  *    provider (./pool.ts order). On 429 the call is retried with the
  *    provider's next credential before anything else changes (no model
@@ -48,7 +59,18 @@
  * 6. Limits and a budget set on the key itself (`rate_limits`, `budget`)
  *    are enforced by psRateLimit (rule `virtual-key`, scope `virtual_key`)
  *    and psBudget (budget `virtual-key`, scope `virtual_key`), keyed on the
- *    resolved key id, on top of the policy's rules and budgets.
+ *    resolved key id, on top of the policy's rules and budgets. Batch
+ *    creation counts against the key's own limits (one request).
+ *
+ * 7. With `allowed_models`, endpoints that run a model named elsewhere than
+ *    the request body are checked where that model is (./batchInput.ts):
+ *    a batch on a provider whose batch job names one model (Bedrock,
+ *    Vertex AI, Cohere) must name an allowed one in the request; on OpenAI
+ *    and Azure OpenAI, every line of the batch's input file is read from
+ *    the provider with the pool credential and each line's model checked
+ *    before the batch is created. Other batch providers, and proxy writes
+ *    (whose model can sit in the provider's path), stay refused. Files
+ *    themselves run nothing and are not checked.
  *
  * Provider keys exist only in memory: never in logs, telemetry, errors or
  * responses (the redaction in utils/redact.ts already covers Authorization
@@ -70,6 +92,11 @@ import {
   VirtualKeyResolver,
 } from './resolver';
 import { modelAllowed, PoolCredential, poolState, PoolState } from './pool';
+import {
+  CONFIG_CREDENTIAL_PLACEHOLDER,
+  virtualKeyConfig,
+  VirtualKeyConfigResult,
+} from './config';
 
 export const VIRTUAL_KEY_CONTEXT = 'psVirtualKey';
 export const VIRTUAL_KEY_ID_HEADER = 'x-ps-virtual-key-id';
@@ -154,15 +181,31 @@ export function psVirtualKeys(resolver: VirtualKeyResolver = defaultResolver) {
         ),
         400
       );
-    if (!gatewayKeyAllowed(headers))
+    const rawConfig = headers.get('x-portkey-config');
+    const withoutConfig = new Headers(headers);
+    withoutConfig.delete('x-portkey-config');
+    if (!gatewayKeyAllowed(withoutConfig))
       return c.json(
         errorBody(
-          'A virtual key works in header mode only: x-portkey-config, x-portkey-custom-host and URL-valued x-portkey-* headers cannot be combined with it',
+          'x-portkey-custom-host and URL-valued x-portkey-* headers cannot be combined with a virtual key',
           'invalid_request_error',
           'virtual_key_header_mode_only'
         ),
         400
       );
+    let config: VirtualKeyConfigResult | undefined;
+    if (rawConfig !== null) {
+      config = virtualKeyConfig(rawConfig);
+      if (!config.ok)
+        return c.json(
+          errorBody(
+            `This x-portkey-config cannot be used with a virtual key: ${config.reason}`,
+            'invalid_request_error',
+            'virtual_key_config_not_allowed'
+          ),
+          400
+        );
+    }
 
     let resolution: Resolution;
     try {
@@ -194,10 +237,48 @@ export function psVirtualKeys(resolver: VirtualKeyResolver = defaultResolver) {
       );
     }
 
-    let provider = headers.get('x-portkey-provider')?.trim().toLowerCase();
     const providers = [
       ...new Set(resolution.credentials.map((x) => x.provider)),
     ];
+    // A config that names providers: each must be in the pool; tryPost
+    // sends every target with its own provider's credential.
+    if (config?.ok && config.providers.length) {
+      const missing = config.providers.find((p) => !providers.includes(p));
+      if (missing !== undefined)
+        return c.json(
+          errorBody(
+            `This virtual key has no usable credential for provider "${missing}"`,
+            'permission_error',
+            'virtual_key_provider_not_allowed'
+          ),
+          403
+        );
+      const ctx: VirtualKeyContext = {
+        virtualKey: resolution.virtualKey,
+        credentials: resolution.credentials,
+      };
+      c.set(VIRTUAL_KEY_CONTEXT as any, ctx);
+      headers.set('x-portkey-config', JSON.stringify(config.config));
+      headers.set('authorization', `Bearer ${CONFIG_CREDENTIAL_PLACEHOLDER}`);
+      c.req.raw = new Request(c.req.raw, {
+        headers: rebuilt(headers, found.header, resolution.virtualKey),
+      });
+      return next();
+    }
+
+    let provider = headers.get('x-portkey-provider')?.trim().toLowerCase();
+    // GET /v1/models[/{id}] (#79): a pool of several providers answers for
+    // its first credential's provider (pool order: deterministic).
+    if (
+      !provider &&
+      !config &&
+      providers.length > 1 &&
+      c.req.method === 'GET' &&
+      (c.req.path === '/v1/models' || c.req.path.startsWith('/v1/models/'))
+    ) {
+      provider = providers[0];
+      headers.set('x-portkey-provider', provider);
+    }
     if (!provider) {
       if (providers.length !== 1)
         return c.json(
@@ -236,47 +317,103 @@ export function psVirtualKeys(resolver: VirtualKeyResolver = defaultResolver) {
     c.set(VIRTUAL_KEY_CONTEXT as any, ctx);
     c.set(CREDENTIAL_FINGERPRINT_KEY as any, first.key_fingerprint);
 
-    headers.delete('x-ps-virtual-key');
-    // For the cache scope (middlewares/cache: a per-key cache), never for
-    // trust: rate limits read the context. x-ps-* never goes upstream.
-    headers.set(VIRTUAL_KEY_ID_HEADER, resolution.virtualKey.id);
-    if (found.header === 'x-api-key') headers.delete('x-api-key');
     headers.set('authorization', `Bearer ${first.api_key}`);
-    for (const [name, value] of [
-      ['x-ps-team', resolution.virtualKey.team_id],
-      ['x-ps-project', resolution.virtualKey.project_id],
-    ] as const) {
-      if (value) headers.set(name, value);
-      else headers.delete(name);
-    }
-    c.req.raw = new Request(c.req.raw, { headers });
+    c.req.raw = new Request(c.req.raw, {
+      headers: rebuilt(headers, found.header, resolution.virtualKey),
+    });
     return next();
   };
 }
 
 /**
- * Endpoints that can run a model the gateway cannot read before the call:
- * a batch runs the models named inside its uploaded input file, and the
- * pass-through proxy (`/v1/proxy/*`, the `/v1/*` catch-all) can carry the
- * model in the provider's path (`.../models/<model>:generateContent`,
- * `/model/<id>/invoke`) or a body shape `requestModel` does not know. A key
- * with `allowed_models` is refused on them (GET and DELETE on the proxy
- * run nothing and stay allowed).
+ * The request headers after resolution (module doc, step 4), except
+ * Authorization, which the caller sets: the virtual key removed, the key id
+ * for the cache scope, the key's team and project binding.
  */
-const UNCHECKABLE_MODEL_ENDPOINTS = new Set(['createBatch']);
+function rebuilt(
+  headers: Headers,
+  foundIn: string,
+  virtualKey: VirtualKeyInfo
+): Headers {
+  headers.delete('x-ps-virtual-key');
+  // For the cache scope (middlewares/cache: a per-key cache), never for
+  // trust: rate limits read the context. x-ps-* never goes upstream.
+  headers.set(VIRTUAL_KEY_ID_HEADER, virtualKey.id);
+  if (foundIn === 'x-api-key') headers.delete('x-api-key');
+  for (const [name, value] of [
+    ['x-ps-team', virtualKey.team_id],
+    ['x-ps-project', virtualKey.project_id],
+  ] as const) {
+    if (value) headers.set(name, value);
+    else headers.delete(name);
+  }
+  return headers;
+}
 
-function modelUncheckable(fn: string, method: string): boolean {
-  if (UNCHECKABLE_MODEL_ENDPOINTS.has(fn)) return true;
+/**
+ * Batch providers whose batch job runs the one model named in the create
+ * request (Bedrock `modelId`, Vertex AI and Cohere `model`): with
+ * `allowed_models`, the request must name an allowed model.
+ */
+export const BATCH_JOB_MODEL_PROVIDERS = new Set([
+  'bedrock',
+  'vertex-ai',
+  'cohere',
+]);
+/**
+ * Batch providers whose input file names a model on every line (OpenAI's
+ * batch format): with `allowed_models`, tryPost reads the file and checks
+ * each line before the batch is created (handlers/virtualKeyBatchInput.ts).
+ */
+export const BATCH_FILE_PROVIDERS = new Set(['openai', 'azure-openai']);
+
+/**
+ * Endpoints that can run a model the gateway cannot read before the call:
+ * a batch on any other provider, and the pass-through proxy (`/v1/proxy/*`,
+ * the `/v1/*` catch-all), which can carry the model in the provider's path
+ * (`.../models/<model>:generateContent`, `/model/<id>/invoke`) or a body
+ * shape `requestModel` does not know. A key with `allowed_models` is
+ * refused on them (GET and DELETE on the proxy run nothing and stay
+ * allowed).
+ */
+function modelUncheckable(
+  fn: string,
+  method: string,
+  provider: string
+): boolean {
+  if (fn === 'createBatch')
+    return (
+      !BATCH_JOB_MODEL_PROVIDERS.has(provider) &&
+      !BATCH_FILE_PROVIDERS.has(provider)
+    );
   return fn === 'proxy' && !['GET', 'DELETE'].includes(method.toUpperCase());
+}
+
+/**
+ * Whether tryPost must check a batch's input file before creating it: a
+ * virtual key with `allowed_models` creating a batch on a provider whose
+ * lines name their own model. Returns the key's allowed models, or null.
+ */
+export function batchInputToCheck(
+  c: Context,
+  provider: string | undefined,
+  fn: string
+): string[] | null {
+  const allowed = virtualKeyOfContext(c)?.virtualKey.allowed_models ?? null;
+  if (allowed === null || fn !== 'createBatch') return null;
+  return BATCH_FILE_PROVIDERS.has((provider ?? '').toLowerCase())
+    ? allowed
+    : null;
 }
 
 /**
  * tryPost's check for one target (module doc, step 5): a Response to
  * return instead of calling the provider, or undefined. Every endpoint
  * needs a pooled provider. With `allowed_models`, every model the target
- * names must match, a model endpoint must name one, and endpoints whose
- * model cannot be checked (UNCHECKABLE_MODEL_ENDPOINTS, proxy writes) are
- * refused.
+ * names must match, a model endpoint (and a batch on a
+ * BATCH_JOB_MODEL_PROVIDERS provider) must name one, and endpoints whose
+ * model cannot be checked (modelUncheckable) are refused. Batch input files
+ * are checked later, with the credential (batchInputToCheck).
  */
 export function virtualKeyTargetDenied(
   c: Context,
@@ -299,7 +436,7 @@ export function virtualKeyTargetDenied(
       403
     );
   if (ctx.virtualKey.allowed_models !== null) {
-    if (modelUncheckable(fn, method))
+    if (modelUncheckable(fn, method, p))
       return c.json(
         errorBody(
           "This endpoint cannot be checked against the virtual key's allowed_models",
@@ -309,9 +446,12 @@ export function virtualKeyTargetDenied(
         403
       );
     const named = models.filter((m): m is string => !!m);
+    const needsModel =
+      isModelEndpoint ||
+      (fn === 'createBatch' && BATCH_JOB_MODEL_PROVIDERS.has(p));
     const denied = named.length
       ? named.find((m) => !modelAllowed(ctx.virtualKey.allowed_models, m))
-      : isModelEndpoint
+      : needsModel
         ? '(none)'
         : undefined;
     if (denied !== undefined)
