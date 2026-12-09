@@ -13,7 +13,7 @@ Downgrade drops the columns (project settings are lost; refused rows stay
 as metadata rows).
 
 Revision ID: 072
-Revises: 074
+Revises: 075
 Create Date: 2026-12-09
 
 Chained from main's head (074); re-chain at merge if another migration
@@ -27,7 +27,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "072"
-down_revision: str | None = "074"
+down_revision: str | None = "075"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
