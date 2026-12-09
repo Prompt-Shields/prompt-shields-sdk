@@ -21,8 +21,9 @@ Models are keyed `"<provider>/<model id>"`, for example `openai/gpt-4o` or `berg
 - Base: `input_cost_per_token`, `output_cost_per_token`.
 - Cache: `cache_read_input_token_cost`, `cache_creation_input_token_cost` (5-minute writes), `cache_creation_input_token_cost_above_1hr` (1-hour writes).
 - Reasoning: `output_cost_per_reasoning_token`. Where it is set, it equals the output rate, which is what the SDK charges reasoning tokens at.
-- Long context: `*_above_200k_tokens`. When the whole prompt is above 200k tokens, the whole request is priced at these rates.
-- Service tiers: `*_batches`, `*_flex`, `*_priority` (input, output and, optionally, `cache_read_input_token_cost_<tier>`). They price calls whose `service_tier` is `batch`, `flex` or `priority`.
+- Long context: `*_above_<N>k_tokens`, with `N` one of 128, 200, 256 or 272 (LiteLLM's suffixes; one band per model). When the whole prompt is above `N` thousand tokens, the whole request is priced at these rates: `*_above_200k_tokens` for Claude Sonnet 4 / 4.5 and Gemini 2.5 Pro, `*_above_272k_tokens` for GPT-5.4.
+- Service tiers: `*_batches`, `*_flex`, `*_priority`, `*_fast` (input, output and, optionally, `cache_read_input_token_cost_<tier>`). They price calls whose `service_tier` is `batch`, `flex`, `priority` or `fast` (Anthropic fast mode, which the SDK and gateway record as tier `fast` from `usage.speed`). `*_fast` follows LiteLLM's tier naming but is not a LiteLLM field. A tier a model has no rates for is priced by the vendor's multiplier where one is known (batch and flex), else the call is unmetered.
+- Service tiers in the long-context band: `*_above_<N>k_tokens_batches`, `_flex`, `_priority`, `_fast` (e.g. `input_cost_per_token_above_272k_tokens_batches`). Without them a tier above the threshold is priced by the vendor's multiplier on the band rates, or is unmetered.
 - Audio: `input_cost_per_audio_token`, `output_cost_per_audio_token`.
 - Limits and capabilities: `max_input_tokens`, `max_output_tokens`, `supports_function_calling`, `supports_response_schema`, `supports_vision`, `supports_reasoning`, `supports_prompt_caching`.
 

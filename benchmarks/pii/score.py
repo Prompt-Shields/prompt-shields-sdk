@@ -5,6 +5,7 @@
     PYTHONPATH=packages/sdk python benchmarks/pii/score.py --misses email
     PYTHONPATH=packages/sdk python benchmarks/pii/score.py --extended --gate
     PYTHONPATH=packages/sdk python benchmarks/pii/score.py --extended --holdout --gate
+    PYTHONPATH=packages/sdk python benchmarks/pii/score.py --holdout2 --gate
 
 Scoring is per example and per category, the way the detectors report
 (category presence, never spans): for each category, an example is a true
@@ -15,7 +16,10 @@ but not labelled, and a false negative when labelled but missed.
 (``prompt_shields.pii_extended.detect_pii_categories_extended``, rule-based)
 instead, which also reports person_name and postal_address (#351);
 `--holdout` scores on ``dataset.optin.v1.jsonl``, the hand-written held-out
-set for the opt-in categories (only those four categories are scored there).
+set for the opt-in categories (only those four categories are scored there);
+`--holdout2` scores on ``dataset.optin.v2.jsonl``, the second held-out set,
+for person_name and postal_address only (``dataset.optin.v1.jsonl`` was used
+to tune those two since).
 
 `thresholds.json` holds the recall gate. A key is a category (all locales)
 or `category@locale`. The gateway port is scored the same way by
@@ -34,6 +38,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DATASET = HERE / "dataset.v1.jsonl"
 OPTIN_DATASET = HERE / "dataset.optin.v1.jsonl"
+OPTIN_V2_DATASET = HERE / "dataset.optin.v2.jsonl"
 THRESHOLDS = HERE / "thresholds.json"
 
 # Labelled in the dataset, but the default detector never reports them: they
@@ -41,6 +46,8 @@ THRESHOLDS = HERE / "thresholds.json"
 UNSUPPORTED = ("person_name", "postal_address")
 # The categories the held-out set labels and scores.
 OPTIN_CATEGORIES = ("financial_data", "health_data", "person_name", "postal_address")
+# The categories the second held-out set labels and scores.
+OPTIN_V2_CATEGORIES = ("person_name", "postal_address")
 
 
 def load_dataset(path: Path = DATASET) -> list[dict]:
@@ -134,17 +141,25 @@ def main(argv: list[str] | None = None) -> int:
                     help="score the opt-in detector (prompt_shields.pii_extended)")
     ap.add_argument("--holdout", action="store_true",
                     help="score on the opt-in held-out set (implies --extended)")
+    ap.add_argument("--holdout2", action="store_true",
+                    help="score names and addresses on the second held-out set "
+                         "(implies --extended)")
     args = ap.parse_args(argv)
 
-    if args.extended or args.holdout:
+    if args.extended or args.holdout or args.holdout2:
         from prompt_shields.pii_extended import detect_pii_categories_extended as detect
         name, unsupported = "prompt_shields.pii_extended", ()
     else:
         from prompt_shields.pii import detect_pii_categories as detect
         name, unsupported = "prompt_shields.pii", UNSUPPORTED
 
-    records = load_dataset(OPTIN_DATASET if args.holdout else DATASET)
-    metrics = score(records, detect, OPTIN_CATEGORIES if args.holdout else None)
+    if args.holdout2:
+        records, cats = load_dataset(OPTIN_V2_DATASET), OPTIN_V2_CATEGORIES
+    elif args.holdout:
+        records, cats = load_dataset(OPTIN_DATASET), OPTIN_CATEGORIES
+    else:
+        records, cats = load_dataset(DATASET), None
+    metrics = score(records, detect, cats)
     print(report(metrics, f"SDK ({name}), {len(records)} examples", unsupported))
     if args.misses:
         for rec in records:
@@ -154,7 +169,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(("MISS " if want else "FP   ") + f"{rec['id']}: {rec['text']}")
     if args.gate:
         thresholds = load_thresholds()
-        if args.holdout:
+        if args.holdout2:
+            thresholds = {"min_recall": thresholds["opt_in"]["min_recall_holdout_v2"]}
+        elif args.holdout:
             thresholds = {"min_recall": thresholds["opt_in"]["min_recall_holdout"]}
         elif args.extended:
             thresholds = {"min_recall": {**thresholds["min_recall"],
