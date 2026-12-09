@@ -1,3 +1,4 @@
+import { toolMessageParts } from './functionResponseParts';
 import { GOOGLE } from '../../globals';
 import {
   ContentType,
@@ -477,29 +478,15 @@ export const GoogleChatCompleteConfig: ProviderConfig = {
               });
             });
           } else if (message.role === 'tool') {
-            const toolName = toolResponseName(message, toolNames);
-            // OpenAI: tool message content is string or array of text parts (type "text").
-            if (typeof message.content === 'string') {
-              parts.push({
-                functionResponse: {
-                  name: toolName,
-                  response: {
-                    content: message.content,
-                  },
-                },
-              });
-            } else if (Array.isArray(message.content)) {
-              (message.content as ContentType[]).forEach((part) => {
-                parts.push({
-                  functionResponse: {
-                    name: toolName,
-                    response: {
-                      content: part.text,
-                    },
-                  },
-                });
-              });
-            }
+            // PS fork (#73): images and documents in a tool message go in
+            // the functionResponse's `parts` (functionResponseParts.ts).
+            parts.push(
+              ...toolMessageParts(
+                message.content,
+                toolResponseName(message, toolNames),
+                params.model
+              )
+            );
           } else if (message.content && typeof message.content === 'object') {
             message.content.forEach((c: ContentType) => {
               if (c.type === 'text') {
