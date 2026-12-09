@@ -11,6 +11,9 @@ gateway gives one spend total per subject.
 - `vectors/keys.json`: counter keys and TTLs every implementation must produce.
 - `vectors/decisions.json`: the decision (state, action, ceiling) every
   implementation must reach for given spend.
+- `vectors/tags.json`: how cost tags are read for `tag:<key>` budgets (the
+  same parsing as the collector's, so a tag budget counts what showback
+  reports for that tag).
 
 ## Document
 
@@ -28,8 +31,9 @@ gateway gives one spend total per subject.
 
 | Field | Meaning |
 |---|---|
-| `scope` | `business_unit` (`X-PS-Business-Unit`), `use_case` (`X-PS-Use-Case`), `owner` (`X-PS-Owner`), `team` (`X-PS-Team`; SDK `ps_metadata.team`), `project` (`X-PS-Project`; SDK `ps_metadata.project`), `user` (a hashed user id: the gateway's verified OIDC subject hash, the SDK's `hash_user_id(ps_metadata.user_id)`; never the raw id), `service` (`X-PS-Service`; SDK `calling_service`), `model` (the model the caller requested), or `global` (every call, no `subject`; with one `namespace` per tenant, the tenant's budget). |
+| `scope` | `business_unit` (`X-PS-Business-Unit`), `use_case` (`X-PS-Use-Case`), `owner` (`X-PS-Owner`), `team` (`X-PS-Team`; SDK `ps_metadata.team`), `project` (`X-PS-Project`; SDK `ps_metadata.project`), `user` (a hashed user id: the gateway's verified OIDC subject hash, the SDK's `hash_user_id(ps_metadata.user_id)`; never the raw id), `service` (`X-PS-Service`; SDK `calling_service`), `model` (the model the caller requested), `tag:<key>` (the value of the call's cost tag `<key>`: below), or `global` (every call, no `subject`; with one `namespace` per tenant, the tenant's budget). |
 | `subject` | The attribute value, compared exactly. `*` gives every value its own counter. A call without the attribute never matches a non-global budget. |
+| `tag:<key>` | `<key>` is a cost tag key: `[a-z0-9][a-z0-9_.:/-]{0,62}`, not starting with `ps:` (reserved). The call's tags come from `X-PS-Tags` at the gateway (`key=value,key=value`) and from `ps_metadata.tags` in the SDK (else the client's `metadata` `tags`; an object or a list of `key=value` strings). Every enforcement point parses them as the collector does (`vectors/tags.json`): keys trimmed and lower-cased, values trimmed, invalid pairs dropped one by one, the first value of a repeated key kept, at most 20 tags, a header over 4,096 characters dropped. Like the other header attributes, tags are declared by the caller, not authenticated. |
 | `window` | `day` (00:00 UTC), `week` (ISO week, Monday 00:00 UTC), `month` (calendar month, UTC). |
 | `limit_usd` / `limit_tokens` | Exactly one. `limit_tokens` counts input plus output tokens as the provider reports them; a token budget's mode is `warn` or `block`. |
 | `mode` | `warn`, `downgrade` (USD budgets) or `block` (below). |
@@ -47,7 +51,9 @@ ps:budget:v1:{namespace}:{scope}:{subject}:{window}:{period}:tokens
 - `ps:budget:v1` is fixed; `v1` is the key format's version.
 - `namespace`: the document's `namespace` (default `default`). Use one per
   tenant in a shared Redis.
-- `scope`: one of the scopes above.
+- `scope`: one of the scopes above; for `tag:<key>`, `tag:` followed by
+  the percent-encoded key (`tag:cost%2Fcenter`; see the `tag-scope`
+  vectors).
 - `:tokens` is appended to a token budget's counter; a USD counter has no
   suffix (see the `token-counter-suffix` vector).
 - `subject`: the call's attribute value, or `_` for `global`.

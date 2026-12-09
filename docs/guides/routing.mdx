@@ -416,9 +416,10 @@ at once: those retries stay on the same provider.
 `budgets=` takes a `budget.v1` document
 ([`schemas/budget/`](https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/schemas/budget/README.md)):
 a USD or token limit per team, project, user, calling service, requested
-model, business unit, use case, owner or everything, per UTC day, ISO week
-or month (`ps_metadata={"team": ..., "project": ..., "user_id": ...}` on a
-call feeds the team, project and user scopes; the user id is hashed). Each
+model, business unit, use case, owner, cost tag value (`tag:<key>`) or
+everything, per UTC day, ISO week or month (`ps_metadata={"team": ...,
+"project": ..., "user_id": ..., "tags": {...}}` on a call feeds the team,
+project, user and tag scopes; the user id is hashed). Each
 budget has a mode:
 
 - `warn` never changes the call.
