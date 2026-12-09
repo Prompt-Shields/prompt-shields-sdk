@@ -18,8 +18,10 @@ Part of #343. Shipped: issuing and revoking keys, binding, per-key model
 allowlists, rate limits and a budget on the key itself, pools with
 `round_robin` and `least_recently_limited`, 429/401/403 failover between a
 provider's credentials (health shared between replicas through Redis),
-telemetry attribution and the serving credential's fingerprint. Not yet:
-`/v1/realtime` and configs (`x-portkey-config`) with virtual keys.
+telemetry attribution and the serving credential's fingerprint, configs
+(fallback, loadbalance, conditional) with each target on its own provider's
+pool credentials, `allowed_models` on batches, batch creation counted
+against the key's limits. `/v1/realtime` refuses virtual keys.
 </Note>
 
 ## 1. Store provider keys in the vault
@@ -62,7 +64,7 @@ only its SHA-256. Fields:
 | `team_id`, `project_id` | Where calls are attributed. A project carries its team (its current team, if it moves). Fixed at issue: issue a new key to change them. |
 | `principal_id` | The person or service account the key belongs to. While the principal is disabled the key does not resolve; deleting the principal revokes the key. Calls without an OIDC subject report `user_id` = `principal:<id>` (hashed by the collector like any user id). |
 | `credential_ids` | The pool, in order (1-20 credentials of the tenant). |
-| `allowed_models` | Model names or globs (`*`, `?`, `[...]`); `null` or omitted: any model. Checked on the model each target is actually sent, after routing and `override_params`, on every endpoint that names one. A key with `allowed_models` cannot call routes whose model the gateway cannot check: `POST /v1/batches` and the `/v1/proxy` / catch-all pass-through (except GET and DELETE), 403. |
+| `allowed_models` | Model names or globs (`*`, `?`, `[...]`); `null` or omitted: any model. Checked on the model each target is actually sent, after routing and `override_params`, on every endpoint that names one, and on batches (see [Batches](#batches-and-files)). A key with `allowed_models` cannot call routes whose model the gateway cannot check: the `/v1/proxy` / catch-all pass-through (except GET and DELETE) and batches on providers other than OpenAI, Azure OpenAI, Bedrock, Vertex AI and Cohere, 403. |
 | `strategy` | `round_robin` (rotate the first credential per call) or `least_recently_limited` (credentials that never got 429 first, then the one limited longest ago). |
 | `rate_limits` | The key's own limits: any of `rpm` (requests per minute), `tpm` (tokens per minute), `tpd` (tokens per UTC day), `concurrency` (calls in flight), positive integers. `null` or omitted: none. |
 | `budget` | The key's own budget: `window` (`day`, `week`, `month`, UTC), exactly one of `limit_usd` and `limit_tokens`, `mode` (`warn`, `downgrade`, `block`; a token budget cannot downgrade) and `warn_at` (share of the limit, default 0.8), as a budget.v1 entry (`schemas/budget/`). `null` or omitted: none. |
@@ -97,6 +99,7 @@ curl -X POST "$COLLECTOR/api/v1/admin/api-keys" \
 | `PS_VIRTUAL_KEYS_ALLOW_HTTP` | `false` | Allow plain http to other hosts (development) |
 | `PS_VIRTUAL_KEYS_CACHE_SECONDS` | `30` | How long a replica caches an answer, active or not (0-30) |
 | `PS_VIRTUAL_KEYS_REDIS_URL` | `PS_RATELIMIT_REDIS_URL`, `PS_BUDGET_REDIS_URL`, `REDIS_CONNECTION_STRING` | The Redis replicas share pool credential health through; none: per replica |
+| `PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES` | `209715200` (200 MiB) | The largest batch input file the gateway reads to check `allowed_models`; a larger one refuses the batch (502) |
 
 Helm: `gateway.virtualKeys` (`enabled`, `cacheSeconds`, `allowHttp`,
 `redis.url` / `redis.existingSecret`); put `PS_VIRTUAL_KEYS_API_KEY` in
@@ -124,8 +127,64 @@ SDKs) or `X-PS-Virtual-Key`. With [OIDC](/guides/gateway-oidc) on, the IdP
 token stays in `Authorization` and the virtual key goes in
 `X-PS-Virtual-Key`; OIDC still authenticates the user and its subject wins
 as `user_id`. `x-portkey-provider` can be left out when the pool holds one
-provider. Chat Completions, Responses, Messages and the other model
-endpoints work.
+provider, or when a config names the providers. On `GET /v1/models` and
+`GET /v1/models/{id}`, a pool of several providers answers for the provider
+of its first credential (pool order, so always the same one); send
+`x-portkey-provider` to list another. Chat Completions, Responses, Messages
+and the other model endpoints work.
+
+### Configs
+
+An inline JSON `x-portkey-config` routes a virtual-key call across targets
+(`fallback`, `loadbalance`, `conditional`, nested strategies, `retry`,
+`cache`, `override_params`). Each target is sent with a credential of its
+own provider from the pool, with the same failover, and its model (after
+`override_params`) is checked against `allowed_models`. Leave `api_key` out:
+the gateway fills it in.
+
+```bash
+curl https://gateway.example.com/v1/chat/completions \
+  -H "Authorization: Bearer ps-vk-..." \
+  -H 'x-portkey-config: {"strategy":{"mode":"fallback"},"targets":[{"provider":"openai"},{"provider":"anthropic","override_params":{"model":"claude-sonnet-4-5"}}]}' \
+  -d '{"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]}'
+```
+
+Refused (400 `virtual_key_config_not_allowed`): a saved config id (only
+inline JSON), a custom host or any key naming a URL, host or endpoint
+(`custom_host`, `oauth_token_url`, `azure_foundry_url`, ...), credentials
+(`api_key`, upstream's `virtual_key`), hooks and guardrails
+(`before_request_hooks`, `input_guardrails`, ...; the gateway's own
+[guardrails](/guides/gateway-guardrails) still run), and provider options
+that are not plain names (letters, digits, `.`, `_`, `-`) or numbers.
+A provider the pool has no credential for: 403
+`virtual_key_provider_not_allowed`.
+
+### Batches and files
+
+Creating a batch (`POST /v1/batches`) counts as one request against the
+key's own `rate_limits` (its tokens run later, at the provider, and are not
+counted; policy rules still do not count batches). With `allowed_models`:
+
+- **OpenAI, Azure OpenAI:** before the batch is created, the gateway reads
+  the input file from the provider with the pool credential the batch will
+  be created with and checks the model of every line. A disallowed model, a
+  line without one or a line that is not JSON: 403
+  `virtual_key_model_not_allowed`, naming the line. A file it cannot read
+  (provider error, larger than `PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES`): 502
+  `virtual_key_batch_input_unverified`. Nothing is created in both cases.
+- **Bedrock, Vertex AI, Cohere:** the batch job runs the one model named in
+  the request (`model`), which must be allowed (403 without one).
+- **Other providers:** 403.
+
+File uploads, downloads and listings run no model and are not checked.
+Files belong to the provider account of the pool credential, which every
+virtual key sharing that credential can reach.
+
+### Realtime
+
+`/v1/realtime` refuses virtual keys (400 `virtual_key_unsupported_route`):
+a session runs for minutes over one socket, so the key's per-target model
+check, failover, rate limits and budget could not hold for it.
 
 ## What the gateway does
 
@@ -135,9 +194,10 @@ endpoints work.
   or expired keys get 401 `invalid_virtual_key` and an `auth.failure`
   security event (realm `virtual_key`). When the collector cannot answer,
   calls get 503 (fail closed).
-- **Header mode only.** A virtual key cannot be combined with
-  `x-portkey-config`, `x-portkey-custom-host` or URL-valued `x-portkey-*`
-  headers (400), so pooled keys only go to the provider's own endpoint.
+- **No caller-chosen host.** A virtual key cannot be combined with
+  `x-portkey-custom-host` or URL-valued `x-portkey-*` headers (400), and a
+  config is checked as [above](#configs), so pooled keys only go to the
+  provider's own endpoint.
 - **Attribution.** `X-PS-Team` and `X-PS-Project` are set from the key's
   binding and replace whatever the caller sent, so team and project rate
   limits, budgets and guardrails, and cost attribution, hold. The call also

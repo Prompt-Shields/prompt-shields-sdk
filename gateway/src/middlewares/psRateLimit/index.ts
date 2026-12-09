@@ -45,7 +45,9 @@
  *
  * A virtual key's own `rate_limits` (set on the key in the collector, #343)
  * apply as one more rule, `virtual-key`, of scope `virtual_key`, whether or
- * not any policy rules exist (virtualKeyLayer).
+ * not any policy rules exist (virtualKeyLayer). That rule also counts
+ * `POST /v1/batches` (one request, no tokens; concurrency while the create
+ * call runs).
  */
 import { Context, Next } from 'hono';
 import { env } from 'hono/adapter';
@@ -133,6 +135,9 @@ export function isRateLimitedPath(path: string): boolean {
   if (!path.startsWith('/v1/') || isMcpProxyPath(path)) return false;
   return !NOT_MODEL_CALLS.some((re) => re.test(path));
 }
+
+/** Batch creation: counted against a virtual key's own limits only. */
+export const BATCH_CREATE_PATH = '/v1/batches';
 
 /** Endpoints whose output is tokens (max_tokens counts in the estimate). */
 const GENERATIVE_PATHS = new Set([
@@ -370,13 +375,23 @@ export function psRateLimit(options: PsRateLimitOptions = {}) {
   return async (c: Context, next: Next) => {
     if (c.req.method !== 'POST') return next();
     const path = c.req.path;
-    if (!isRateLimitedPath(path)) return next();
+    // PS fork (#343): creating a batch counts against a virtual key's own
+    // limits (one request; its tokens run later, at the provider), not
+    // against the policy's rules, which meter model calls only.
+    const keyOnly = path === BATCH_CREATE_PATH && !!virtualKeyOfContext(c);
+    if (!keyOnly && !isRateLimitedPath(path)) return next();
     const vars = env<Record<string, string | undefined>>(c);
     const headers = Object.fromEntries(c.req.raw.headers) as Record<
       string,
       string
     >;
-    const { layers, team, project } = layersFor(headers, vars);
+    const { layers, team, project } = keyOnly
+      ? {
+          layers: [] as Layer[],
+          team: clean(headers['x-ps-team']),
+          project: clean(headers['x-ps-project']),
+        }
+      : layersFor(headers, vars);
     const keyLayer = virtualKeyLayer(c);
     if (keyLayer) layers.push(keyLayer);
     if (!layers.some((l) => l.config.rules.length)) return next();

@@ -1688,7 +1688,10 @@ paths:
         **Virtual keys.** With a virtual key that has `allowed_models`,
         only the models the key may call are listed, whichever source
         answers. The gateway asks the provider for its whole list (the
-        cursor is applied after filtering).
+        cursor is applied after filtering). A virtual key names the
+        provider itself: its pool's only provider, or, for a pool of
+        several, the provider of its first credential (pool order) unless
+        `x-portkey-provider` names another.
 
         Claude Code discovers models this way: point `ANTHROPIC_BASE_URL`
         at the gateway (without `/v1`) and pass the provider with

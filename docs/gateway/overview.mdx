@@ -69,8 +69,11 @@ called, deprecated models are left out, the Anthropic shape lists chat
 models only, and the response carries `x-ps-models-source: catalog`.
 `PS_MODELS_SOURCE` sets the source: `auto` (default), `catalog` (always; a
 named provider narrows the list) or `provider` (never; no provider is a
-400). With a virtual key that has `allowed_models`, only the models the key
-may call are listed, and retrieving another model is a 404.
+400). A virtual key names the provider itself (its pool's only provider, or
+the provider of its first credential for a pool of several, unless
+`x-portkey-provider` names another). With a virtual key that has
+`allowed_models`, only the models the key may call are listed, and
+retrieving another model is a 404.
 
 ## Errors
 
