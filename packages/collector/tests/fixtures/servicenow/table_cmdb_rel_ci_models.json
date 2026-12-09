@@ -1,0 +1,19 @@
+{
+  "result": [
+    {
+      "parent": "3f1c2b7a9d5e4f60a1b2c3d4e5f60718",
+      "child": "b7e9d1c3a5f74e2d9c0b1a2f3e4d5c6b",
+      "type.name": "Depends on::Used by"
+    },
+    {
+      "parent": "3f1c2b7a9d5e4f60a1b2c3d4e5f60718",
+      "child": "e5d4c3b2a1f04e9d8c7b6a5f4e3d2c1b",
+      "type.name": "Depends on::Used by"
+    },
+    {
+      "parent": "e5d4c3b2a1f04e9d8c7b6a5f4e3d2c1b",
+      "child": "b7e9d1c3a5f74e2d9c0b1a2f3e4d5c6b",
+      "type.name": "Depends on::Used by"
+    }
+  ]
+}
