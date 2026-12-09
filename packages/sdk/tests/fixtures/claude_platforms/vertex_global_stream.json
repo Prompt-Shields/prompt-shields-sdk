@@ -1,0 +1,121 @@
+{
+  "_meta": {
+    "recorded": false,
+    "note": "Reconstructed from the platforms' documented wire format, not yet captured from a live call: re-record with scripts/record_claude_platforms.py (needs cloud credentials).",
+    "client": "AnthropicVertex"
+  },
+  "client": {
+    "platform": "vertex",
+    "region": "global",
+    "project_id": "ps-test-project"
+  },
+  "call": {
+    "model": "claude-sonnet-4-5@20250929",
+    "stream": true
+  },
+  "request": {
+    "method": "POST",
+    "host": "aiplatform.googleapis.com",
+    "path": "/v1/projects/ps-test-project/locations/global/publishers/anthropic/models/claude-sonnet-4-5@20250929:streamRawPredict"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "text/event-stream"
+    },
+    "sse": [
+      {
+        "type": "message_start",
+        "message": {
+          "id": "msg_vrtx_01Hn7Kp2Qw4Er6Ty8Ui0Op1A",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-5-20250929",
+          "content": [],
+          "stop_reason": null,
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 1800,
+            "cache_creation_input_tokens": 1200,
+            "cache_read_input_tokens": 0,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 1200,
+              "ephemeral_1h_input_tokens": 0
+            },
+            "output_tokens": 1,
+            "service_tier": "standard"
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "type": "ping"
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "Drafting "
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "the reply "
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "now."
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "end_turn",
+          "stop_sequence": null
+        },
+        "usage": {
+          "input_tokens": 1800,
+          "cache_creation_input_tokens": 1200,
+          "cache_read_input_tokens": 0,
+          "output_tokens": 450
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ]
+  },
+  "expect": {
+    "vendor": "google-vertex-ai",
+    "model_family": "anthropic",
+    "served_model": "claude-sonnet-4-5-20250929",
+    "tokens_in": 3000,
+    "tokens_out": 450,
+    "tokens_cache_write": 1200,
+    "region": "global",
+    "served_jurisdiction": null,
+    "endpoint_scope": "global",
+    "cloud_project": "ps-test-project",
+    "cost": 0.01665,
+    "cost_derivation": "(1800 x $3 + 1200 x $3.75 cache write + 450 x $15) / 1M; global endpoint, no premium. message_delta repeats the cumulative input counts: not added twice."
+  }
+}
