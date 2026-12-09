@@ -33,10 +33,13 @@ function geminiBody(
 ): GeminiBody {
   // tool_choice does not change the count, and one naming a server tool
   // (dropped by the adapter) would be refused.
-  const chatParams = transformMessagesToChatCompletions({
-    ...params,
-    tool_choice: undefined,
-  });
+  // Sources Gemini cannot resolve (Files API ids) are left out of the
+  // count instead of refusing it; the real call refuses them.
+  const chatParams = transformMessagesToChatCompletions(
+    { ...params, tool_choice: undefined },
+    undefined,
+    { dropUnresolvableSources: true }
+  );
   const body = transformUsingProviderConfig(
     chatConfig,
     chatParams,
