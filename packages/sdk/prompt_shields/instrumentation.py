@@ -91,7 +91,13 @@ import weakref
 from types import SimpleNamespace
 from typing import Any
 
-from prompt_shields import cloud_platforms, mcp_instrumentation, otlp, tracing
+from prompt_shields import (
+    cloud_platforms,
+    count_tokens,
+    mcp_instrumentation,
+    otlp,
+    tracing,
+)
 from prompt_shields.feedback import attach_call_id, new_call_id
 from prompt_shields.outcome_signals import (
     attach_outcome_signals,
@@ -1052,6 +1058,12 @@ def _prepare(resource: Any, vendor: str, api: str, args: tuple,
             # Per-call id (#43): on the event, last_call_id(), and
             # response.ps_call_id where the response takes an attribute.
             "call_id": new_call_id(),
+            # Opt-in exact input count for a Claude stream that ends without
+            # usage (#389; prompt_shields.count_tokens).
+            "upstream": upstream,
+            "count_request": count_tokens.count_request(
+                vendor, model, call_kwargs.get("messages"), call_kwargs)
+            if streaming and api == "messages" else None,
         }
     except Exception as e:  # noqa: BLE001 - fail-open
         logger.debug(f"Instrumentation prepare error: {e}")
@@ -1327,8 +1339,12 @@ def _wrap_stream(call: dict, stream: Any, start: float,
             await _send_async(call, _stream_event(
                 call, adapter_fields, stream_fields, latency_ms), flush=flush)
 
-        return AsyncShieldsStream(stream, _accumulator(call), on_finish_async,
-                                  start, **options)
+        accumulator = _accumulator(call)
+        return AsyncShieldsStream(
+            stream, accumulator,
+            count_tokens.adeferred(on_finish_async, accumulator,
+                                   call.get("upstream"), call.get("count_request")),
+            start, **options)
 
     def on_finish(adapter_fields, stream_fields, latency_ms, flush=True):
         event = _stream_event(call, adapter_fields, stream_fields, latency_ms)
@@ -1337,7 +1353,12 @@ def _wrap_stream(call: dict, stream: Any, start: float,
         else:
             _send_later(call, event)
 
-    return ShieldsStream(stream, _accumulator(call), on_finish, start, **options)
+    accumulator = _accumulator(call)
+    return ShieldsStream(
+        stream, accumulator,
+        count_tokens.deferred(on_finish, accumulator, call.get("upstream"),
+                              call.get("count_request")),
+        start, **options)
 
 
 # Observing in place: the caller keeps the SDK's own object, switched to a
