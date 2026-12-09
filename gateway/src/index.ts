@@ -55,7 +55,6 @@ import { createSpeechHandler } from './handlers/createSpeechHandler';
 import { createTranscriptionHandler } from './handlers/createTranscriptionHandler';
 import { createTranslationHandler } from './handlers/createTranslationHandler';
 import { ocrHandler } from './handlers/ocrHandler';
-import { modelsHandler } from './handlers/modelsHandler';
 import {
   unifiedModelHandler,
   unifiedModelsHandler,
@@ -208,9 +207,6 @@ if (process.env.PS_API_KEY && piiExtendedEnabled(process.env)) {
 // them, so the client receives redacted output (they see the provider's).
 // A no-op without guardrails.
 app.use('*', psGuardrails());
-
-// Support the /v1/models endpoint
-app.get('/v1/models', modelsHandler);
 
 // Explicit feedback on one call by its X-PS-Call-Id (#43): checked,
 // rate-limited per user and forwarded to the collector. Mounted before the
