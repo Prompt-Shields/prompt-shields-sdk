@@ -13,6 +13,7 @@ import {
   getOAuthClientCredentialsToken,
   oauthCacheKey,
 } from './oauthClientCredentials';
+import { setEgressResolverForTests } from './egressGuard';
 
 const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
@@ -221,6 +222,65 @@ describe('OAuth client credentials for OpenAI-compatible upstreams', () => {
       oauthTokenUrl: 'https://login.partner.example/token',
     });
     expect(headers.Authorization).toBe('Bearer ok');
+  });
+
+  describe('resolve-and-check of the token URL host (#377)', () => {
+    const resolveTo = (address: string) =>
+      jest.fn(async (_host: string) => [
+        { address, family: address.includes(':') ? 6 : 4 },
+      ]);
+    afterEach(() => setEgressResolverForTests(null));
+
+    test.each(['169.254.169.254', 'fd00:ec2::254', '127.0.0.1', '::1'])(
+      'a token host resolving to %s is a 400 without any request',
+      async (address) => {
+        const resolver = resolveTo(address);
+        setEgressResolverForTests(resolver);
+        const err: any = await openaiHeaders(oauth).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(GatewayError);
+        expect(err.status).toBe(400);
+        expect(err.message).toBe('Invalid OAuth token URL');
+        expect(err.message).not.toContain(SECRET);
+        expect(resolver).toHaveBeenCalledWith('idp.example.com');
+        expect(fetchSpy).not.toHaveBeenCalled();
+      }
+    );
+
+    test('a token host resolving to a private address is allowed', async () => {
+      setEgressResolverForTests(resolveTo('10.1.2.3'));
+      fetchSpy.mockResolvedValue(tokenResponse('private-ok'));
+      const headers: any = await openaiHeaders(oauth);
+      expect(headers.Authorization).toBe('Bearer private-ok');
+    });
+
+    test('an allowlisted host is still resolved and checked', async () => {
+      mockEnv.OAUTH_TOKEN_URL_ALLOWED_HOSTS = 'idp.example.com';
+      setEgressResolverForTests(resolveTo('169.254.169.254'));
+      await expect(openaiHeaders(oauth)).rejects.toMatchObject({
+        status: 400,
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    test('a host in both the allowlist and TRUSTED_CUSTOM_HOSTS is not resolved', async () => {
+      mockEnv.OAUTH_TOKEN_URL_ALLOWED_HOSTS = 'idp.example.com';
+      mockEnv.TRUSTED_CUSTOM_HOSTS = 'idp.example.com';
+      const resolver = resolveTo('127.0.0.1');
+      setEgressResolverForTests(resolver);
+      fetchSpy.mockResolvedValue(tokenResponse('trusted-ok'));
+      const headers: any = await openaiHeaders(oauth);
+      expect(headers.Authorization).toBe('Bearer trusted-ok');
+      expect(resolver).not.toHaveBeenCalled();
+    });
+
+    test('TRUSTED_CUSTOM_HOSTS alone does not exempt a caller-chosen token URL', async () => {
+      mockEnv.TRUSTED_CUSTOM_HOSTS = 'idp.example.com';
+      setEgressResolverForTests(resolveTo('169.254.169.254'));
+      await expect(openaiHeaders(oauth)).rejects.toMatchObject({
+        status: 400,
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
   });
 
   test('caches per client identity, secret and scope; never across callers', async () => {

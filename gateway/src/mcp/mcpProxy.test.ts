@@ -38,6 +38,7 @@ import {
 } from './policy';
 import { _resetMcpTelemetryForTests, psMcpTelemetrySender } from './telemetry';
 import { _setMcpOtelExporterForTests } from './otel';
+import { setEgressResolverForTests } from '../utils/egressGuard';
 import {
   FakeMcpServer,
   SESSION_ID,
@@ -720,6 +721,59 @@ describe('MCP proxy', () => {
           {}
         )
       ).toThrow(/exactly one/);
+    });
+
+    describe('resolve-and-check of the upstream host (#377)', () => {
+      const configureNamed = (host: string) => {
+        const port = new URL(fake.url('/mcp')).port;
+        setMcpServers(
+          parseMcpServers(
+            {
+              named: {
+                auth: { type: 'bearer', token_env: 'UPSTREAM_TOKEN_ENV' },
+                allow_http: true,
+                tools: { allow: ['echo'] },
+                url: `http://${host}:${port}/mcp`,
+              },
+            },
+            env
+          )
+        );
+      };
+      afterEach(() => setEgressResolverForTests(null));
+
+      test.each(['169.254.169.254', 'fd00:ec2::254', '127.0.0.1', '::1'])(
+        'a name resolving to %s is refused before any connection',
+        async (address) => {
+          const resolver = jest.fn(async (_host: string) => [
+            { address, family: address.includes(':') ? 6 : 4 },
+          ]);
+          setEgressResolverForTests(resolver);
+          configureNamed('mcp-upstream.example');
+          const res = await rpc('tools/list', undefined, { server: 'named' });
+          expect(res.status).toBe(502);
+          const body = (await res.json()) as any;
+          expect(body.error.message).toBe(
+            'The MCP server URL is not an allowed upstream'
+          );
+          expect(resolver).toHaveBeenCalledWith('mcp-upstream.example');
+          expect(fake.requests).toHaveLength(0);
+        }
+      );
+
+      test('a name resolving to a private address is not refused', async () => {
+        setEgressResolverForTests(async () => [
+          { address: '10.0.0.7', family: 4 },
+        ]);
+        // .invalid never resolves for real: the request fails as unreachable
+        // (not as a refused URL), without reaching anything.
+        configureNamed('mcp-upstream.invalid');
+        const res = await rpc('tools/list', undefined, { server: 'named' });
+        expect(res.status).toBe(502);
+        expect(((await res.json()) as any).error.message).toBe(
+          'The MCP server could not be reached'
+        );
+      });
     });
 
     test('a redirect from the upstream is not followed', async () => {
