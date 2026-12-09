@@ -125,6 +125,27 @@ const bundle = {
   },
 };
 
+// A team that redacts PII except e-mail, and tries to allow API keys.
+(bundle.teams as any)['team-3'] = {
+  name: 'research',
+  version: 'default@3+research@1',
+  sections: {
+    guardrails: {
+      version: 1,
+      rules: [
+        { id: 'redact-pii', check: 'pii', action: 'redact' },
+        {
+          id: 'ok-email',
+          check: 'pii',
+          categories: ['email'],
+          action: 'allow',
+        },
+        { id: 'ok-keys', check: 'secrets', action: 'allow' },
+      ],
+    },
+  },
+};
+
 const VK = 'ps-vk-payments-0123456789abcdefghijklmnopqrstuvwxyz';
 const vkResolution = (team: string | null) => ({
   active: true,
@@ -540,6 +561,42 @@ describe('the team from the credential', () => {
     expect(upstreamCalls[0].body.messages[0].content).toBe(
       'mail jane.doe@example.com now'
     );
+  });
+});
+
+describe('the allow action', () => {
+  it("lets a finding through its own level's rules only", async () => {
+    upstream(CHAT_URL, () => chatOk('done'));
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatBody('mail jane@example.com or call +46 70 123 45 67'),
+      { ...openai(), 'x-ps-team': 'research' }
+    );
+    expect(res.status).toBe(200);
+    // E-mail is allowed by the team's exception; the phone number is
+    // redacted by the team's rule.
+    expect(upstreamCalls[0].body.messages[0].content).toBe(
+      'mail jane@example.com or call [PHONE]'
+    );
+    const verdicts = (await securityEvents()).filter(
+      (e) => e['event.name'] === 'guardrail.verdict'
+    );
+    expect(verdicts.map((e) => e['ps.guardrail.category'])).toEqual(['phone']);
+    const event = await telemetryEvent();
+    expect(event.detected_pii_types).toEqual(['phone']);
+  });
+
+  it("cannot lift the tenant's rules", async () => {
+    upstream(CHAT_URL, () => chatOk('done'));
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatBody('use key sk-' + 'a'.repeat(32)),
+      { ...openai(), 'x-ps-team': 'research' }
+    );
+    expect(res.status).toBe(446);
+    expect(upstreamCalls).toHaveLength(0);
   });
 });
 

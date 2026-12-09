@@ -10,6 +10,8 @@ jest.mock('jose', () =>
   (process as any).getBuiltinModule('module').createRequire(__filename)('jose')
 );
 
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { Hono } from 'hono';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { parseOidcConfig, parsePolicy } from './config';
@@ -23,7 +25,13 @@ import {
   modelAllowed,
 } from './policy';
 import { oidcIdentityOf, psOidc } from '.';
-import { setCentralPolicy } from '../policyPull/state';
+import { parsePolicyBundle, setCentralPolicy } from '../policyPull/state';
+import {
+  credentialScope,
+  routePolicyForCall,
+} from '../policyPull/credentialScope';
+
+const TEAM = '0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
 
 const ISSUER = 'https://login.example.com/tenant/v2.0';
 
@@ -133,8 +141,99 @@ describe('parsePolicy', () => {
     ],
     [{ default: 'maybe', groups: [] }, '"deny" or "allow"'],
     [{ groups: {} }, 'must be an array'],
+    [{ groups: [{ name: 'a', match: ['x'], team: 'payments' }] }, 'team id'],
+    [{ groups: [{ name: 'a', match: ['x'], team: 7 }] }, 'team id'],
   ])('refuses %j', (policy, message) => {
     expect(() => parsePolicy(policy)).toThrow(message);
+  });
+
+  test("a group's team (#349) is a team id, lower-cased", () => {
+    const p = parsePolicy({
+      groups: [
+        { name: 'a', match: ['x'], team: TEAM.toUpperCase() },
+        { name: 'b', match: ['y'] },
+      ],
+    });
+    expect(p.groups[0].team).toBe(TEAM);
+    expect(p.groups[1]).not.toHaveProperty('team');
+  });
+});
+
+describe('credentialScope: the team of an OIDC group (#349)', () => {
+  const ctx = (values: Record<string, unknown>) => ({
+    get: (k: string) => values[k],
+  });
+  const identity = (team?: string) => ({
+    subjectHash: 'h',
+    subject: 's',
+    group: { name: 'g', match: ['x'], ...(team ? { team } : {}) },
+  });
+
+  test('an identity whose group maps to a team gets it, and no project', () => {
+    expect(credentialScope(ctx({ psOidcIdentity: identity(TEAM) }))).toEqual({
+      team: TEAM,
+    });
+  });
+
+  test('a group without a team, or no identity, gives no scope', () => {
+    expect(
+      credentialScope(ctx({ psOidcIdentity: identity() }))
+    ).toBeUndefined();
+    expect(credentialScope(ctx({}))).toBeUndefined();
+  });
+
+  test("a virtual key's binding wins, even one bound to no team", () => {
+    const vk = (team_id: string | null) => ({
+      virtualKey: { id: 'vk', team_id, project_id: null },
+    });
+    expect(
+      credentialScope(
+        ctx({ psOidcIdentity: identity(TEAM), psVirtualKey: vk('t-vk') })
+      )
+    ).toEqual({ team: 't-vk', project: undefined });
+    expect(
+      credentialScope(
+        ctx({ psOidcIdentity: identity(TEAM), psVirtualKey: vk(null) })
+      )
+    ).toEqual({ team: undefined, project: undefined });
+  });
+
+  test("the mapped team's route section applies to the call", () => {
+    const nordic = JSON.parse(
+      readFileSync(
+        join(
+          __dirname,
+          '../../../../schemas/route-policy/examples/nordic-sovereign.json'
+        ),
+        'utf8'
+      )
+    );
+    const route = (version: string) => ({
+      version: 1,
+      policy: { ...nordic, policy_version: version },
+    });
+    setCentralPolicy(
+      parsePolicyBundle({
+        schema: 'ps-policy-bundle.v1',
+        tenant: { version: 'default@1', sections: { route: route('tenant') } },
+        teams: {
+          [TEAM]: {
+            name: 'payments',
+            version: 'default@1+payments@1',
+            sections: { route: route('team') },
+          },
+        },
+      })
+    );
+    try {
+      expect(
+        routePolicyForCall(ctx({ psOidcIdentity: identity(TEAM) }))
+          ?.policyVersion
+      ).toBe('default@1+payments@1');
+      expect(routePolicyForCall(ctx({}))?.policyVersion).toBe('default@1');
+    } finally {
+      setCentralPolicy(undefined);
+    }
   });
 });
 

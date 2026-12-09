@@ -392,6 +392,28 @@ async def test_pseudonymisation_only_in_the_tenant_policy(env):
     await _post(c, boot, "/policies", {"name": "all", "scope": "tenant", "document": doc, "activate": True})
 
 
+async def test_access_group_team_must_be_a_team_of_the_tenant(env):
+    """#349: an access group's ``team`` maps its users to a team of this
+    tenant; an unknown id (a typo, another tenant's team) is refused."""
+    c, boot = env["c"], env["boot"]
+    team = await _post(c, boot, "/teams", {"name": "quants"})
+
+    def doc(team_id: str) -> dict:
+        access = ACCESS(["gpt-4o"])
+        access["groups"][0]["team"] = team_id
+        return DOC(access=access)
+
+    stranger = str(uuid.uuid4())
+    err = await _post(c, boot, "/policies", {"name": "p", "scope": "tenant", "document": doc(stranger)}, 422)
+    assert f"$.sections.access.groups[0].team: no team {stranger} in this tenant" in str(err)
+    # Nothing was created.
+    assert (await c.get(A + "/policies", headers=H(boot))).json()["data"] == []
+    p = await _post(c, boot, "/policies", {"name": "p", "scope": "tenant", "document": doc(team["id"]), "activate": True})
+    await _post(c, boot, f"/policies/{p['id']}/versions", {"document": doc(stranger)}, 422)
+    await _post(c, boot, f"/policies/{p['id']}/versions", {"document": doc(team["id"].upper())})
+    await _post(c, boot, f"/policies/{p['id']}/versions", {"document": DOC(access={**ACCESS(["x"]), "groups": [{"name": "a", "match": ["g"], "team": "quants"}]})}, 422)
+
+
 async def test_team_and_project_with_a_policy_cannot_be_deleted(env):
     c, boot = env["c"], env["boot"]
     team = await _post(c, boot, "/teams", {"name": "eng"})

@@ -246,6 +246,64 @@ async def test_flows_are_tenant_scoped(seeded_db):
     assert resp.json()["data"] == []
 
 
+@pytest.mark.asyncio
+async def test_gateway_output_pii_types_reach_the_output_flow(seeded_db):
+    """#349: the gateway's ``detected_output_pii_types`` (categories its
+    output guardrails found) are stored on the event's flow context and
+    carried by its output flow, as input PII types are by input flows; a
+    gateway event without ``output_destination`` gets an output flow back
+    to its caller. Rebuild gives the same result."""
+    tenant = await _tenant_id(seeded_db)
+    gateway = {
+        "vendor": "openai",
+        "model": "gpt-4o-mini",
+        "source": "gateway",
+        "calling_service": "support-bot",
+        "detected_pii_types": ["email"],
+        "detected_output_pii_types": ["CREDIT_CARD", "phone", "credit_card"],
+    }
+    clean = {**gateway, "detected_pii_types": None, "detected_output_pii_types": None}
+    to_dashboard = {**gateway, "output_destination": "crm",
+                    "detected_output_pii_types": ["iban"]}
+    resp = await _post("/ingest/events", {"json": {"events": [gateway, clean, to_dashboard]}})
+    assert resp.status_code == 200, resp.text
+
+    model = "openai/gpt-4o-mini"
+    expected = [
+        ("support-bot", model, "input", None, ["email"], 3),
+        (model, "crm", "output", None, ["iban"], 1),
+        # Only the event with output PII and no destination flows back.
+        (model, "support-bot", "output", None, ["credit_card", "phone"], 1),
+    ]
+
+    async def flows():
+        return sorted((f[:6] for f in await _flows(seeded_db, tenant)), key=str)
+
+    expected.sort(key=str)
+    assert await flows() == expected
+    async with _session(seeded_db) as db:
+        ctx = (await db.execute(select(AIUsageEvent.flow_context))).scalars().all()
+    assert sorted(c.get("output_pii_types", []) for c in ctx) == [
+        [], ["credit_card", "phone"], ["iban"]]
+
+    async with seeded_db.begin() as conn:
+        await conn.execute(text("delete from data_flows"))
+    async with _session(seeded_db) as db:
+        await rebuild_flows(db, tenant)
+        await db.commit()
+    assert await flows() == expected
+
+    # Exposed where input PII types are: the asset's data flows.
+    async with _session(seeded_db) as db:
+        asset_id = (await db.execute(select(AIAsset.id))).scalar_one()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        got = (await c.get(f"/api/v1/registry/assets/{asset_id}/data-flows",
+                           headers={"Authorization": f"Bearer {KEY_A}"})).json()["data"]
+    out = {f["destination_system"]: f["detected_pii_types"]
+           for f in got if f["direction"] == "output"}
+    assert out == {"crm": ["iban"], "support-bot": ["credit_card", "phone"]}
+
+
 def test_flow_context_is_normalised_and_bounded():
     ctx = build_flow_context(
         data_sources=[" crm ", "", "crm", *[f"s{i}" for i in range(50)]],
@@ -269,6 +327,8 @@ def test_flow_context_tolerates_malformed_values():
         data_sources="crm", pii_types=7, output_destination=["x"], region={"a": 1}
     )
     assert ctx == {"data_sources": ["crm"]}
+    assert build_flow_context(output_pii_types={"email": 1}) is None
+    assert build_flow_context(output_pii_types=" Email ") == {"output_pii_types": ["email"]}
 
 
 @pytest.mark.asyncio

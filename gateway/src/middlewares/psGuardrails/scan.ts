@@ -2,17 +2,19 @@
  * PS fork (#349): applying guardrail rules to text.
  *
  * `prepareStage` picks the detectors a stage's rules need; `evaluate` runs
- * them and gives each finding the strictest matching rule (deny > redact >
- * log); `redact` replaces the redact hits with placeholders. The Tally
+ * them and gives each finding the strictest matching rule it is not
+ * exempt from (governingRule: `allow` exceptions, then deny > redact >
+ * pseudonymise > log); `redact` replaces the redact hits with placeholders. The Tally
  * counts hits per rule and category for security events and telemetry,
  * never the matched text.
  */
 import { piiPlaceholder } from '../router/pii';
 import {
   ACTION_RANK,
-  GuardrailAction,
+  ActingAction,
   GuardrailRule,
   GuardrailStageName,
+  levelsOf,
   PII_CONTEXT_CATEGORIES,
 } from './config';
 import { detect, DetectorSelection, Finding } from './detectors';
@@ -25,14 +27,15 @@ export interface StageRules {
 
 export interface Hit extends Finding {
   rule: GuardrailRule;
-  action: GuardrailAction;
+  action: ActingAction;
 }
 
 export function prepareStage(
   stage: GuardrailStageName,
   rules: GuardrailRule[]
 ): StageRules | undefined {
-  if (!rules.length) return undefined;
+  // Only exceptions: nothing can act, so nothing needs detecting.
+  if (!rules.some((r) => r.action !== 'allow')) return undefined;
   const context = PII_CONTEXT_CATEGORIES as readonly string[];
   const sel: DetectorSelection = {
     pii: false,
@@ -41,6 +44,7 @@ export function prepareStage(
     injection: false,
   };
   for (const r of rules) {
+    if (r.action === 'allow') continue;
     if (r.check === 'pii') {
       for (const c of r.categories)
         if (context.includes(c)) sel.piiContext = true;
@@ -50,19 +54,46 @@ export function prepareStage(
   return { stage, rules, sel };
 }
 
+/**
+ * The rule that governs a finding of `check` / `category` among `rules`
+ * (already filtered to the stage and model), or undefined when none does.
+ *
+ * Precedence: an `allow` rule that matches exempts the finding from the
+ * other rules of its own policy levels (GuardrailRule.levels; a rule that
+ * came from several levels is exempt only where each of them allows it);
+ * the strictest of the matching rules it is not exempt from wins (deny >
+ * redact > pseudonymise > log). A finding every matching rule is exempt
+ * from (or that only `allow` rules match) is let through and not reported.
+ */
+export function governingRule(
+  rules: GuardrailRule[],
+  check: string,
+  category: string
+): GuardrailRule | undefined {
+  const matching = rules.filter(
+    (r) => r.check === check && r.categories.has(category)
+  );
+  const allowed = new Set(
+    matching.filter((r) => r.action === 'allow').flatMap(levelsOf)
+  );
+  let best: GuardrailRule | undefined;
+  for (const r of matching)
+    if (
+      r.action !== 'allow' &&
+      !levelsOf(r).every((l) => allowed.has(l)) &&
+      (!best || ACTION_RANK[r.action] > ACTION_RANK[best.action])
+    )
+      best = r;
+  return best;
+}
+
 /** Findings in `text` with the rule that governs each (none: dropped). */
 export function evaluate(text: string, stage: StageRules): Hit[] {
   const hits: Hit[] = [];
   for (const f of detect(text, stage.sel)) {
-    let best: GuardrailRule | undefined;
-    for (const r of stage.rules)
-      if (
-        r.check === f.check &&
-        r.categories.has(f.category) &&
-        (!best || ACTION_RANK[r.action] > ACTION_RANK[best.action])
-      )
-        best = r;
-    if (best) hits.push({ ...f, rule: best, action: best.action });
+    const best = governingRule(stage.rules, f.check, f.category);
+    if (best)
+      hits.push({ ...f, rule: best, action: best.action as ActingAction });
   }
   return hits;
 }
@@ -104,7 +135,7 @@ export interface TallyEntry {
   stage: GuardrailStageName;
   rule: GuardrailRule;
   category: string;
-  action: GuardrailAction;
+  action: ActingAction;
   count: number;
 }
 

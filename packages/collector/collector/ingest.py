@@ -52,6 +52,9 @@ class IngestEvent(BaseModel):
     data_sources: Any = None
     output_destination: Any = None
     detected_pii_types: Any = None
+    # PII categories the gateway's output guardrails found in the response
+    # (#349; categories only, never values): output flows carry them.
+    detected_output_pii_types: Any = None
     region: Any = None
     # Extended usage (#9, #90, #75). Lenient like the data-flow fields: an
     # SDK or gateway version that sends an unexpected value loses that field
@@ -1014,6 +1017,7 @@ async def _store_events(db, tenant_id, events: list[IngestEvent]) -> int:
             data_sources=event.data_sources,
             output_destination=event.output_destination,
             pii_types=event.detected_pii_types,
+            output_pii_types=event.detected_output_pii_types,
             region=event.region,
             data_classification=event.data_classification,
             calling_service=event.calling_service,

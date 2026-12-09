@@ -39,6 +39,10 @@ import {
   flushSecurityEvents,
 } from '../../middlewares/psSecurityEvents';
 import { parseMcpServers, setMcpServers } from '../../mcp/config';
+import {
+  parsePolicyBundle,
+  setCentralPolicy,
+} from '../../middlewares/policyPull/state';
 
 const ISSUER = 'https://idp.test/tenant-1';
 const AUDIENCE = 'api://prompt-shields-gateway';
@@ -1004,6 +1008,91 @@ describe('telemetry', () => {
     await until(() => events.length > 0, 'telemetry event');
     expect(events[0].user_id).toBeUndefined();
     expect(events[0].user_group).toBe('quant-analysts');
+  });
+});
+
+// A group mapped to a team (#349): the team's guardrails apply and the call
+// is attributed to it, whatever X-PS-Team says.
+describe('a group mapped to a team', () => {
+  const TEAM = '0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
+  const mapped = {
+    ...POLICY,
+    groups: POLICY.groups.map((g) =>
+      g.name === 'quant-analysts' ? { ...g, team: TEAM } : g
+    ),
+  };
+  const bundle = (access?: object) => ({
+    schema: 'ps-policy-bundle.v1',
+    tenant: {
+      version: 'default@4',
+      sections: access ? { access: { version: 1, ...access } } : {},
+    },
+    teams: {
+      [TEAM]: {
+        name: 'quants',
+        version: 'default@4+quants@1',
+        sections: {
+          guardrails: {
+            version: 1,
+            rules: [
+              {
+                id: 'redact-email',
+                check: 'pii',
+                categories: ['email'],
+                action: 'redact',
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  const mailChat = (headers: Record<string, string>) =>
+    post(
+      app,
+      '/v1/chat/completions',
+      {
+        model: 'gpt-4o-mini',
+        messages: [{ role: 'user', content: 'mail jane@example.com' }],
+      },
+      { 'x-portkey-provider': 'openai', ...headers }
+    );
+  const sentText = () => providerCalls()[0].body.messages[0].content;
+
+  afterEach(() => setCentralPolicy(undefined));
+
+  test("the central access section's team: its guardrails, whatever X-PS-Team says", async () => {
+    setCentralPolicy(parsePolicyBundle(bundle(mapped), '"e1"'));
+    const res = await mailChat({
+      ...bearer(await token()),
+      'x-ps-team': 'someone-else',
+      'x-ps-project': 'someone-elses-project',
+    });
+    expect(res.status).toBe(200);
+    expect(sentText()).toBe('mail [EMAIL]');
+    await until(() => events.length > 0, 'telemetry event');
+    expect(events[0].team).toBe(TEAM);
+    expect(events[0].project).toBeUndefined();
+    // x-ps-* never goes upstream.
+    expect(providerCalls()[0].headers).not.toHaveProperty('x-ps-team');
+  });
+
+  test('PS_OIDC_POLICY can map a group to a team too', async () => {
+    process.env.PS_OIDC_POLICY = JSON.stringify(mapped);
+    setCentralPolicy(parsePolicyBundle(bundle(), '"e2"'));
+    await mailChat(bearer(await token()));
+    expect(sentText()).toBe('mail [EMAIL]');
+  });
+
+  test("a user of an unmapped group keeps today's behaviour", async () => {
+    setCentralPolicy(parsePolicyBundle(bundle(mapped), '"e3"'));
+    const jwt = await token({ claims: { groups: ['staff'] } });
+    await mailChat(bearer(jwt));
+    expect(sentText()).toBe('mail jane@example.com');
+    // Naming the team still adds its guardrails (they only add up).
+    upstreamCalls.length = 0;
+    await mailChat({ ...bearer(jwt), 'x-ps-team': TEAM });
+    expect(sentText()).toBe('mail [EMAIL]');
   });
 });
 
