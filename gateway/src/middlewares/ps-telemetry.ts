@@ -53,6 +53,7 @@ import {
 import { RoutePolicy } from './router/types';
 import { centralPolicyVersionFor, centralPriceBook } from './policyPull/state';
 import { capturePayload } from './psPayloadLogging';
+import { PII_EXTENDED_TEXT_KEY, piiExtendedLater } from './psPiiTelemetry';
 import { scrubOutput } from './psGuardrails/scrub';
 import { COST_SOURCE_NEGOTIATED, negotiatedCost } from './policyPull/prices';
 import {
@@ -152,6 +153,11 @@ interface TelemetryEvent {
   // Distinct PII values the gateway pseudonymised in the prompt (#350), a
   // count only; absent when it replaced none.
   pseudonymised_entities?: number;
+  // Opt-in extended PII detector (#351, PS_TELEMETRY_PII_EXTENDED):
+  // {category: number of request text parts it was found in}, on the
+  // prompt as the caller sent it. Category names and counts only, never
+  // text; a telemetry signal, never used to block (#35). psPiiTelemetry.ts.
+  detected_pii_extended?: Record<string, number>;
   // Response cache (#33): the call's lookup, see cacheLookupFields.
   cache_status?: string;
   est_tokens_saved?: number;
@@ -719,6 +725,24 @@ function afterOutputScan(
     .then(send);
 }
 
+/**
+ * Sends `event` with `detected_pii_extended` (#351) when psPiiTelemetry kept
+ * the call's request text (PS_TELEMETRY_PII_EXTENDED); the detector runs on
+ * a later macrotask (piiExtendedLater), after the response. Without kept
+ * text it sends at once, as before.
+ */
+function withPiiExtended(
+  c: any,
+  event: TelemetryEvent,
+  send: (event: TelemetryEvent) => Promise<unknown>
+): Promise<unknown> {
+  if (!c.get(PII_EXTENDED_TEXT_KEY)) return send(event);
+  return piiExtendedLater(c).then((counts) => {
+    if (counts) event.detected_pii_extended = counts;
+    return send(event);
+  });
+}
+
 /** `waitUntil` of the Workers execution context; a no-op on Node. */
 function waitUntilOf(c: any): (p: Promise<unknown>) => void {
   try {
@@ -1107,7 +1131,7 @@ export function psTelemetry() {
           : event;
         waitUntil(
           afterOutputScan(c, outcome, () =>
-            sendTelemetry(priced(outcome, served))
+            withPiiExtended(c, outcome, (e) => sendTelemetry(priced(e, served)))
           ).catch(() => {})
         );
         return;
@@ -1123,10 +1147,12 @@ export function psTelemetry() {
               zeroFilled
             );
             return afterOutputScan(c, summarised, () =>
-              sendTelemetry(
-                priced(
-                  streamOutcome(summarised, summary, generation),
-                  summary.model || served
+              withPiiExtended(c, summarised, (e) =>
+                sendTelemetry(
+                  priced(
+                    streamOutcome(e, summary, generation),
+                    summary.model || served
+                  )
                 )
               )
             );
