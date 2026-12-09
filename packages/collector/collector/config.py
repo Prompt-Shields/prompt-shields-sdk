@@ -68,6 +68,17 @@ class Settings(BaseSettings):
     # routes together. Each request scans and updates several tables in
     # batches, so it is kept low; 0 or less disables it.
     user_erasure_rate_limit_per_minute: int = 30
+    # Inference credential vault admin routes (#342,
+    # /api/v1/admin/inference-credentials): requests per minute per tenant,
+    # every route together; 0 or less disables it.
+    inference_credential_rate_limit_per_minute: int = 120
+    # Credential writes that call the KEK provider (#342): creating or
+    # rotating an inference credential, and storing or rotating a provider
+    # admin key (tenant admin and Partner API), per tenant, all together.
+    # Each one wraps a data key with Azure Key Vault, AWS KMS, Cloud KMS or
+    # Vault Transit, so this keeps one tenant from exhausting the KMS quota
+    # or bill shared by all; 0 or less disables it.
+    credential_kms_rate_limit_per_minute: int = 30
     # /ingest/otel/v1/traces (OTLP GenAI spans): requests per minute per
     # tenant, counted apart from /ingest/events; 0 or less disables it.
     otel_traces_rate_limit_per_minute: int = 600
@@ -178,6 +189,15 @@ class Settings(BaseSettings):
     # not for production.
     credential_kek_provider: str = "local"
     credential_kek_keys: str = ""
+    # Provider admin keys (#93, collector/provider_credentials.py) are
+    # sealed under the same KEK once one is configured; before that, and
+    # for rows stored earlier, under PS_WEBHOOK_SECRET_KEYS. False refuses
+    # the keyring for provider admin keys altogether (neither sealing nor
+    # opening), so the webhook keyring no longer protects them: recommended
+    # after `python -m collector.provider_credentials migrate --all-tenants`.
+    # A non-local PS_CREDENTIAL_KEK_PROVIDER that is not usable never falls
+    # back to the keyring (503 on store / rotate).
+    provider_credentials_allow_keyring: bool = True
     # Azure Key Vault (or Managed HSM) key that wraps data keys:
     # https://<vault>.vault.azure.net/keys/<name>[/<version>] or a
     # sovereign-cloud equivalent. Authenticates with workload identity
