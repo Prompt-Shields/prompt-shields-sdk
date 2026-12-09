@@ -53,7 +53,6 @@ import {
   semanticBytes,
   semanticEntries,
 } from '../psMetrics/cache';
-import { upstreamFetch } from '../../utils/fetch';
 import { canonicalJSON, sha256Hex } from './hash';
 import { normalize, SemanticStore } from './semanticStore';
 
@@ -117,7 +116,8 @@ export interface Embedder {
   url?: string;
   /** Sovereignty facts checked against the data policy rule. */
   facts?: ModelTier;
-  embed(text: string): Promise<ArrayLike<number>>;
+  /** `c` lets a remote embedder apply the runtime's egress settings. */
+  embed(text: string, c?: Context): Promise<ArrayLike<number>>;
 }
 
 /** 32-bit FNV-1a. */
@@ -192,21 +192,33 @@ export function httpEmbedder(env: Env): Embedder | undefined {
     model,
     url,
     facts,
-    async embed(text: string) {
+    async embed(text: string, c?: Context) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
         // Never follows a redirect: a 3xx would re-send the prompt and the
         // key to a host the egress and data policy checks never saw.
-        const res = await upstreamFetch(url, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        // #377: unless listed in TRUSTED_CUSTOM_HOSTS, the host is resolved
+        // and refused when it resolves to a loopback, link-local or metadata
+        // address, and on Node the connection is pinned to the checked
+        // addresses. Loaded lazily, like requestValidator below.
+        const { guardedUpstreamFetch } = await import(
+          '../../utils/egressFetch'
+        );
+        const res = await guardedUpstreamFetch(
+          url,
+          {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+            },
+            body: JSON.stringify({ model, input: text }),
+            signal: controller.signal,
           },
-          body: JSON.stringify({ model, input: text }),
-          signal: controller.signal,
-        });
+          'local',
+          c
+        );
         if (!res.ok) throw new Error(`embedding endpoint ${res.status}`);
         const body: any = await res.json();
         const vec = body?.data?.[0]?.embedding;
@@ -473,8 +485,15 @@ export async function semanticLookup(
 
   let vector: Float32Array | null;
   try {
-    vector = normalize(await embedder.embed(split.text));
+    vector = normalize(await embedder.embed(split.text, c));
   } catch (err) {
+    const { isEgressRefused } = await import('../../utils/egressGuard');
+    if (isEgressRefused(err)) {
+      console.warn(
+        '[PS Cache] semantic embedder host resolves to a refused address (fail-open)'
+      );
+      return bypass('embedder_unsafe_url');
+    }
     console.warn('[PS Cache] semantic embedding failed (fail-open):', err);
     return bypass('embedding_error');
   }
