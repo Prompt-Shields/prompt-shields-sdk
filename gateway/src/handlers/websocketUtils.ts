@@ -3,7 +3,11 @@ import { ProviderAPIConfig } from '../providers/types';
 import { Options } from '../types/requestBody';
 import { RealtimeLlmEventParser } from '../services/realtimeLlmEventParser';
 import { GatewayError } from '../errors/GatewayError';
-import { isSafeUpstreamURL } from '../middlewares/requestValidator';
+import {
+  isSafeUpstreamURL,
+  isTrustedUpstreamHost,
+} from '../middlewares/requestValidator';
+import { egressLookupFor } from '../utils/egressGuard';
 import { UPSTREAM_REDIRECT_MODE } from '../utils/fetch';
 import { stripPSInternalHeaders } from '../utils/psInternalHeaders';
 import { assertProxyURLOrigin } from './services/providerContext';
@@ -121,4 +125,20 @@ export const toWebSocketURL = (url: string): string => {
   else if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
   else throw new GatewayError('Invalid upstream URL', 400);
   return parsed.toString();
+};
+
+/**
+ * PS fork (security, #377): the `lookup` the Node `ws` client connects with
+ * for a realtime upstream: the host is resolved, refused when any address is
+ * loopback, link-local or cloud metadata (policy `local`, matching the name
+ * checks above), and the socket only reaches the checked addresses, so DNS
+ * rebinding between the check and the connection cannot redirect it. TLS
+ * verifies the certificate for the host name. Hosts listed in
+ * TRUSTED_CUSTOM_HOSTS are not guarded (unchanged). Throws
+ * EgressRefusedError for a refused IP literal; undefined when no lookup is
+ * needed (trusted host, allowed IP literal, not Node).
+ */
+export const realtimeEgressLookup = (url: string, c?: Context) => {
+  if (isTrustedUpstreamHost(url, c)) return undefined;
+  return egressLookupFor(url, 'local');
 };
