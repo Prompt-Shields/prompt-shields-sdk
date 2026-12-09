@@ -1,0 +1,198 @@
+{"id": "se-optin2-001", "kind": "positive", "labels": ["person_name"], "lang": "sv", "locale": "se", "text": "Kan du boka ett möte med Birgitta Holmqvist på tisdag?"}
+{"id": "se-optin2-002", "kind": "positive", "labels": ["person_name"], "lang": "sv", "locale": "se", "text": "Avtalet undertecknades av Leif Gustafsson."}
+{"id": "se-optin2-003", "kind": "positive", "labels": ["person_name"], "lang": "sv", "locale": "se", "text": "Ring Åsa Bergström när leveransen kommer."}
+{"id": "se-optin2-004", "kind": "positive", "labels": ["person_name"], "lang": "sv", "locale": "se", "text": "Jag pratade med fru Lindqvist på kontoret."}
+{"id": "se-optin2-005", "kind": "positive", "labels": ["person_name"], "lang": "sv", "locale": "se", "text": "Hälsningar, Göran Nyberg"}
+{"id": "se-optin2-006", "kind": "positive", "labels": ["person_name"], "lang": "sv", "locale": "se", "text": "Ärendet handläggs av Ingela Sjöberg på kundtjänst."}
+{"id": "se-optin2-007", "kind": "positive", "labels": ["person_name"], "lang": "sv", "locale": "se", "text": "Kontaktperson: Holm, Ebba"}
+{"id": "se-optin2-008", "kind": "positive", "labels": ["postal_address"], "lang": "sv", "locale": "se", "text": "Leverera till Lönnvägen 14, 352 36 Växjö."}
+{"id": "se-optin2-009", "kind": "positive", "labels": ["postal_address"], "lang": "sv", "locale": "se", "text": "Vi har flyttat till Kungsgatan 8B, 2 tr, 411 19 Göteborg."}
+{"id": "se-optin2-010", "kind": "positive", "labels": ["postal_address"], "lang": "sv", "locale": "se", "text": "Postadress: Box 1234, 103 95 Stockholm."}
+{"id": "se-optin2-011", "kind": "positive", "labels": ["postal_address"], "lang": "sv", "locale": "se", "text": "Butiken ligger på Östra Hamngatan 21 i Göteborg."}
+{"id": "se-optin2-012", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "sv", "locale": "se", "text": "Skicka kortet till Elsa Wikström, Björkstigen 3, 762 31 Rimbo."}
+{"id": "se-optin2-013", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "sv", "locale": "se", "text": "Faktura till Henrik Dahl, Stora Nygatan 40, 211 37 Malmö."}
+{"id": "se-optin2-014", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Volvo Cars presenterade en ny modell i går."}
+{"id": "se-optin2-015", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Vi ses vid Kungsgatan, utanför biografen."}
+{"id": "se-optin2-016", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Gröna Lund öppnar den 25 april."}
+{"id": "se-optin2-017", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Tåget avgår från spår 4 klockan 08.15."}
+{"id": "se-optin2-018", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Sverige vann mot Norge med 3 mot 1."}
+{"id": "no-optin2-001", "kind": "positive", "labels": ["person_name"], "lang": "nb", "locale": "no", "text": "Møtet ble ledet av Ragnhild Haugen."}
+{"id": "no-optin2-002", "kind": "positive", "labels": ["person_name"], "lang": "nb", "locale": "no", "text": "Send kontrakten til Terje Solberg innen fredag."}
+{"id": "no-optin2-003", "kind": "positive", "labels": ["person_name"], "lang": "nb", "locale": "no", "text": "Jeg snakket med fru Berg i resepsjonen."}
+{"id": "no-optin2-004", "kind": "positive", "labels": ["person_name"], "lang": "nb", "locale": "no", "text": "Hilsen Åse Johansen"}
+{"id": "no-optin2-005", "kind": "positive", "labels": ["person_name"], "lang": "nb", "locale": "no", "text": "Saken behandles av Geir Pedersen."}
+{"id": "no-optin2-006", "kind": "positive", "labels": ["person_name"], "lang": "nb", "locale": "no", "text": "Spør Ingrid Lie om nøklene."}
+{"id": "no-optin2-007", "kind": "positive", "labels": ["person_name"], "lang": "nb", "locale": "no", "text": "Mitt navn er Håkon Strand."}
+{"id": "no-optin2-008", "kind": "positive", "labels": ["postal_address"], "lang": "nb", "locale": "no", "text": "Adressen er Storgata 15, 0184 Oslo."}
+{"id": "no-optin2-009", "kind": "positive", "labels": ["postal_address"], "lang": "nb", "locale": "no", "text": "Pakken leveres til Fjellveien 7B, 5019 Bergen."}
+{"id": "no-optin2-010", "kind": "positive", "labels": ["postal_address"], "lang": "nb", "locale": "no", "text": "Kontoret holder til i Dronningens gate 10, 7011 Trondheim."}
+{"id": "no-optin2-011", "kind": "positive", "labels": ["postal_address"], "lang": "nb", "locale": "no", "text": "Postboks 456 Sentrum, 0105 Oslo"}
+{"id": "no-optin2-012", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "nb", "locale": "no", "text": "Faktura sendes til Lars Eide, Skolegata 3, 4006 Stavanger."}
+{"id": "no-optin2-013", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "nb", "locale": "no", "text": "Varene sendes til Marit Hagen, Elvebakken 12, 9008 Tromsø."}
+{"id": "no-optin2-014", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Norsk Hydro la frem resultatene i dag."}
+{"id": "no-optin2-015", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Storgata er stengt for trafikk i helgen."}
+{"id": "no-optin2-016", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Flyet går fra gate 22 på Gardermoen."}
+{"id": "no-optin2-017", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Vi bestilte 3 pizzaer til lunsj."}
+{"id": "no-optin2-018", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Nordlyset kan sees fra Tromsø i vinter."}
+{"id": "dk-optin2-001", "kind": "positive", "labels": ["person_name"], "lang": "da", "locale": "dk", "text": "Mødet ledes af Birthe Kristensen."}
+{"id": "dk-optin2-002", "kind": "positive", "labels": ["person_name"], "lang": "da", "locale": "dk", "text": "Spørg Henning Larsen om nøglerne."}
+{"id": "dk-optin2-003", "kind": "positive", "labels": ["person_name"], "lang": "da", "locale": "dk", "text": "Med venlig hilsen Lone Mortensen"}
+{"id": "dk-optin2-004", "kind": "positive", "labels": ["person_name"], "lang": "da", "locale": "dk", "text": "Jeg talte med fru Thomsen i går."}
+{"id": "dk-optin2-005", "kind": "positive", "labels": ["person_name"], "lang": "da", "locale": "dk", "text": "Kontrakten blev underskrevet af Bent Poulsen."}
+{"id": "dk-optin2-006", "kind": "positive", "labels": ["person_name"], "lang": "da", "locale": "dk", "text": "Ring til Kirsten Jensen inden kl. 12."}
+{"id": "dk-optin2-007", "kind": "positive", "labels": ["person_name"], "lang": "da", "locale": "dk", "text": "Mit navn er Torben Nielsen."}
+{"id": "dk-optin2-008", "kind": "positive", "labels": ["postal_address"], "lang": "da", "locale": "dk", "text": "Adressen er Vesterbrogade 32, 1620 København V."}
+{"id": "dk-optin2-009", "kind": "positive", "labels": ["postal_address"], "lang": "da", "locale": "dk", "text": "Vi er flyttet til Skovvej 18, 8000 Aarhus C."}
+{"id": "dk-optin2-010", "kind": "positive", "labels": ["postal_address"], "lang": "da", "locale": "dk", "text": "Butikken ligger på Store Kongensgade 50, 1264 København K."}
+{"id": "dk-optin2-011", "kind": "positive", "labels": ["postal_address"], "lang": "da", "locale": "dk", "text": "Afhentning på Havnegade 4, 1. sal, 5000 Odense C."}
+{"id": "dk-optin2-012", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "da", "locale": "dk", "text": "Pakken sendes til Jesper Holm, Engvej 9, 4000 Roskilde."}
+{"id": "dk-optin2-013", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "da", "locale": "dk", "text": "Fakturaen skal til Signe Bach, Algade 21, 9000 Aalborg."}
+{"id": "dk-optin2-014", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Novo Nordisk hæver forventningerne til året."}
+{"id": "dk-optin2-015", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Vesterbrogade er lukket på grund af vejarbejde."}
+{"id": "dk-optin2-016", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Vi spiste frokost i Nyhavn i går."}
+{"id": "dk-optin2-017", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Kampen sluttede 2-1 til FC København."}
+{"id": "dk-optin2-018", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Opdater Microsoft Word til den nyeste version."}
+{"id": "fi-optin2-001", "kind": "positive", "labels": ["person_name"], "lang": "fi", "locale": "fi", "text": "Kokouksen puheenjohtajana toimii Raili Koskinen."}
+{"id": "fi-optin2-002", "kind": "positive", "labels": ["person_name"], "lang": "fi", "locale": "fi", "text": "Soita Jouni Mäkiselle huomenna."}
+{"id": "fi-optin2-003", "kind": "positive", "labels": ["person_name"], "lang": "fi", "locale": "fi", "text": "Ystävällisin terveisin Tuula Virtanen"}
+{"id": "fi-optin2-004", "kind": "positive", "labels": ["person_name"], "lang": "fi", "locale": "fi", "text": "Sopimuksen allekirjoitti Esa Järvinen."}
+{"id": "fi-optin2-005", "kind": "positive", "labels": ["person_name"], "lang": "fi", "locale": "fi", "text": "Kysy Hanna Laaksolta avaimista."}
+{"id": "fi-optin2-006", "kind": "positive", "labels": ["person_name"], "lang": "fi", "locale": "fi", "text": "Asiaa hoitaa Markku Heinonen asiakaspalvelussa."}
+{"id": "fi-optin2-007", "kind": "positive", "labels": ["person_name"], "lang": "fi", "locale": "fi", "text": "Minun nimeni on Pertti Korhonen."}
+{"id": "fi-optin2-008", "kind": "positive", "labels": ["postal_address"], "lang": "fi", "locale": "fi", "text": "Osoite on Mannerheimintie 12 B 5, 00100 Helsinki."}
+{"id": "fi-optin2-009", "kind": "positive", "labels": ["postal_address"], "lang": "fi", "locale": "fi", "text": "Toimitus osoitteeseen Hämeenkatu 20, 33200 Tampere."}
+{"id": "fi-optin2-010", "kind": "positive", "labels": ["postal_address"], "lang": "fi", "locale": "fi", "text": "Toimisto sijaitsee osoitteessa Läntinen Pitkäkatu 4, 20100 Turku."}
+{"id": "fi-optin2-011", "kind": "positive", "labels": ["postal_address"], "lang": "fi", "locale": "fi", "text": "Postiosoite: PL 123, 00101 Helsinki"}
+{"id": "fi-optin2-012", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "fi", "locale": "fi", "text": "Lähetä paketti: Anna Lehtinen, Koivukuja 3, 90100 Oulu."}
+{"id": "fi-optin2-013", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "fi", "locale": "fi", "text": "Lasku osoitteeseen Mika Rantanen, Rantatie 7, 15100 Lahti."}
+{"id": "fi-optin2-014", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Nokia julkaisi uuden puhelimen."}
+{"id": "fi-optin2-015", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Mannerheimintie on suljettu liikenteeltä."}
+{"id": "fi-optin2-016", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Juna lähtee raiteelta 7 kello 9."}
+{"id": "fi-optin2-017", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Suomen Pankki nosti korkoa."}
+{"id": "fi-optin2-018", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Linux Mint 21 on asennettu palvelimelle."}
+{"id": "de-optin2-001", "kind": "positive", "labels": ["person_name"], "lang": "de", "locale": "de", "text": "Bitte rufen Sie Herrn Dr. Bauer zurück."}
+{"id": "de-optin2-002", "kind": "positive", "labels": ["person_name"], "lang": "de", "locale": "de", "text": "Die Sitzung leitet Ursula Fischer."}
+{"id": "de-optin2-003", "kind": "positive", "labels": ["person_name"], "lang": "de", "locale": "de", "text": "Mit freundlichen Grüßen Dieter Schmitt"}
+{"id": "de-optin2-004", "kind": "positive", "labels": ["person_name"], "lang": "de", "locale": "de", "text": "Ich habe mit Frau Krüger gesprochen."}
+{"id": "de-optin2-005", "kind": "positive", "labels": ["person_name"], "lang": "de", "locale": "de", "text": "Das Angebot kommt von Sebastian Wolf."}
+{"id": "de-optin2-006", "kind": "positive", "labels": ["person_name"], "lang": "de", "locale": "de", "text": "Ansprechpartnerin ist Petra Neumann aus dem Vertrieb."}
+{"id": "de-optin2-007", "kind": "positive", "labels": ["person_name"], "lang": "de", "locale": "de", "text": "Der Vertrag wurde von Herrn Zimmermann unterschrieben."}
+{"id": "de-optin2-008", "kind": "positive", "labels": ["postal_address"], "lang": "de", "locale": "de", "text": "Bitte liefern an Hauptstraße 45, 10827 Berlin."}
+{"id": "de-optin2-009", "kind": "positive", "labels": ["postal_address"], "lang": "de", "locale": "de", "text": "Unser Büro: Goethestr. 7, 80336 München."}
+{"id": "de-optin2-010", "kind": "positive", "labels": ["postal_address"], "lang": "de", "locale": "de", "text": "Die Praxis ist in der Kaiser-Wilhelm-Straße 3, 20355 Hamburg."}
+{"id": "de-optin2-011", "kind": "positive", "labels": ["postal_address"], "lang": "de", "locale": "de", "text": "Postfach 10 12 34, 70011 Stuttgart"}
+{"id": "de-optin2-012", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "de", "locale": "de", "text": "Rechnung an Anna Schäfer, Bergweg 12, 69117 Heidelberg."}
+{"id": "de-optin2-013", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "de", "locale": "de", "text": "Versand an Moritz Krämer, An der Alster 8, 20099 Hamburg."}
+{"id": "de-optin2-014", "kind": "hard_negative", "labels": [], "lang": "de", "locale": "de", "text": "Die Deutsche Telekom erhöht die Preise."}
+{"id": "de-optin2-015", "kind": "hard_negative", "labels": [], "lang": "de", "locale": "de", "text": "Die Hauptstraße ist wegen Bauarbeiten gesperrt."}
+{"id": "de-optin2-016", "kind": "hard_negative", "labels": [], "lang": "de", "locale": "de", "text": "Wir treffen uns am Brandenburger Tor."}
+{"id": "de-optin2-017", "kind": "hard_negative", "labels": [], "lang": "de", "locale": "de", "text": "Version 12 von Microsoft Office ist veraltet."}
+{"id": "de-optin2-018", "kind": "hard_negative", "labels": [], "lang": "de", "locale": "de", "text": "Bayern München gewann mit 3:0."}
+{"id": "fr-optin2-001", "kind": "positive", "labels": ["person_name"], "lang": "fr", "locale": "fr", "text": "Veuillez contacter M. Lefèvre au service juridique."}
+{"id": "fr-optin2-002", "kind": "positive", "labels": ["person_name"], "lang": "fr", "locale": "fr", "text": "Le contrat a été signé par Isabelle Moreau."}
+{"id": "fr-optin2-003", "kind": "positive", "labels": ["person_name"], "lang": "fr", "locale": "fr", "text": "Cordialement, Thierry Lambert"}
+{"id": "fr-optin2-004", "kind": "positive", "labels": ["person_name"], "lang": "fr", "locale": "fr", "text": "J'ai parlé avec madame Fontaine ce matin."}
+{"id": "fr-optin2-005", "kind": "positive", "labels": ["person_name"], "lang": "fr", "locale": "fr", "text": "La réunion est animée par Sylvie Garnier."}
+{"id": "fr-optin2-006", "kind": "positive", "labels": ["person_name"], "lang": "fr", "locale": "fr", "text": "Demandez les clés à François Mercier."}
+{"id": "fr-optin2-007", "kind": "positive", "labels": ["person_name"], "lang": "fr", "locale": "fr", "text": "Je m'appelle Gaëlle Bonnet."}
+{"id": "fr-optin2-008", "kind": "positive", "labels": ["postal_address"], "lang": "fr", "locale": "fr", "text": "Notre adresse : 15 avenue Victor Hugo, 69002 Lyon."}
+{"id": "fr-optin2-009", "kind": "positive", "labels": ["postal_address"], "lang": "fr", "locale": "fr", "text": "Livraison au 27, rue Nationale, 59000 Lille."}
+{"id": "fr-optin2-010", "kind": "positive", "labels": ["postal_address"], "lang": "fr", "locale": "fr", "text": "Le cabinet est situé 4 place Bellecour, 69002 Lyon."}
+{"id": "fr-optin2-011", "kind": "positive", "labels": ["postal_address"], "lang": "fr", "locale": "fr", "text": "BP 4521, 33000 Bordeaux Cedex"}
+{"id": "fr-optin2-012", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "fr", "locale": "fr", "text": "Envoyer à Céline Dupont, 9 allée des Tilleuls, 44000 Nantes."}
+{"id": "fr-optin2-013", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "fr", "locale": "fr", "text": "Facture à Olivier Martin, 112 boulevard de la Liberté, 13001 Marseille."}
+{"id": "fr-optin2-014", "kind": "hard_negative", "labels": [], "lang": "fr", "locale": "fr", "text": "La Société Générale publie ses résultats."}
+{"id": "fr-optin2-015", "kind": "hard_negative", "labels": [], "lang": "fr", "locale": "fr", "text": "L'avenue Victor Hugo est fermée dimanche."}
+{"id": "fr-optin2-016", "kind": "hard_negative", "labels": [], "lang": "fr", "locale": "fr", "text": "Rendez-vous place de la Concorde à midi."}
+{"id": "fr-optin2-017", "kind": "hard_negative", "labels": [], "lang": "fr", "locale": "fr", "text": "Le TGV part du quai 4 à 8 h."}
+{"id": "fr-optin2-018", "kind": "hard_negative", "labels": [], "lang": "fr", "locale": "fr", "text": "Le Paris Saint-Germain a gagné 2 à 0."}
+{"id": "nl-optin2-001", "kind": "positive", "labels": ["person_name"], "lang": "nl", "locale": "nl", "text": "Het contract is getekend door Marieke de Vries."}
+{"id": "nl-optin2-002", "kind": "positive", "labels": ["person_name"], "lang": "nl", "locale": "nl", "text": "Bel meneer Jansen even terug."}
+{"id": "nl-optin2-003", "kind": "positive", "labels": ["person_name"], "lang": "nl", "locale": "nl", "text": "Met vriendelijke groet, Henk Bakker"}
+{"id": "nl-optin2-004", "kind": "positive", "labels": ["person_name"], "lang": "nl", "locale": "nl", "text": "De vergadering wordt geleid door Annelies van Dijk."}
+{"id": "nl-optin2-005", "kind": "positive", "labels": ["person_name"], "lang": "nl", "locale": "nl", "text": "Vraag het aan Kees Hendriks."}
+{"id": "nl-optin2-006", "kind": "positive", "labels": ["person_name"], "lang": "nl", "locale": "nl", "text": "Ik heb gesproken met mevrouw De Boer."}
+{"id": "nl-optin2-007", "kind": "positive", "labels": ["person_name"], "lang": "nl", "locale": "nl", "text": "Mijn naam is Sven van den Berg."}
+{"id": "nl-optin2-008", "kind": "positive", "labels": ["postal_address"], "lang": "nl", "locale": "nl", "text": "Ons adres is Prinsengracht 263, 1016 GV Amsterdam."}
+{"id": "nl-optin2-009", "kind": "positive", "labels": ["postal_address"], "lang": "nl", "locale": "nl", "text": "Bezorgen op Dorpsstraat 12a, 3732 HJ De Bilt."}
+{"id": "nl-optin2-010", "kind": "positive", "labels": ["postal_address"], "lang": "nl", "locale": "nl", "text": "Het kantoor zit aan de Coolsingel 40, 3011 AD Rotterdam."}
+{"id": "nl-optin2-011", "kind": "positive", "labels": ["postal_address"], "lang": "nl", "locale": "nl", "text": "Postbus 1234, 2500 BB Den Haag"}
+{"id": "nl-optin2-012", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "nl", "locale": "nl", "text": "Stuur de factuur naar Joris Peters, Lindelaan 5, 5611 AA Eindhoven."}
+{"id": "nl-optin2-013", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "nl", "locale": "nl", "text": "Levering aan Ilse Vos, Molenweg 18, 9711 KA Groningen."}
+{"id": "nl-optin2-014", "kind": "hard_negative", "labels": [], "lang": "nl", "locale": "nl", "text": "Albert Heijn verlaagt de prijzen."}
+{"id": "nl-optin2-015", "kind": "hard_negative", "labels": [], "lang": "nl", "locale": "nl", "text": "De Prinsengracht is afgesloten voor verkeer."}
+{"id": "nl-optin2-016", "kind": "hard_negative", "labels": [], "lang": "nl", "locale": "nl", "text": "De trein vertrekt van spoor 5."}
+{"id": "nl-optin2-017", "kind": "hard_negative", "labels": [], "lang": "nl", "locale": "nl", "text": "Ajax won met 2-0 van PSV."}
+{"id": "nl-optin2-018", "kind": "hard_negative", "labels": [], "lang": "nl", "locale": "nl", "text": "Open Microsoft Teams voor de vergadering."}
+{"id": "es-optin2-001", "kind": "positive", "labels": ["person_name"], "lang": "es", "locale": "es", "text": "Por favor, llama al Sr. Fernández."}
+{"id": "es-optin2-002", "kind": "positive", "labels": ["person_name"], "lang": "es", "locale": "es", "text": "El contrato lo firmó Lucía Herrera."}
+{"id": "es-optin2-003", "kind": "positive", "labels": ["person_name"], "lang": "es", "locale": "es", "text": "Un saludo, Ramón Castillo"}
+{"id": "es-optin2-004", "kind": "positive", "labels": ["person_name"], "lang": "es", "locale": "es", "text": "La reunión la dirige Pilar Ortega."}
+{"id": "es-optin2-005", "kind": "positive", "labels": ["person_name"], "lang": "es", "locale": "es", "text": "Pregunta a Andrés Molina por las llaves."}
+{"id": "es-optin2-006", "kind": "positive", "labels": ["person_name"], "lang": "es", "locale": "es", "text": "He hablado con la señora Delgado."}
+{"id": "es-optin2-007", "kind": "positive", "labels": ["person_name"], "lang": "es", "locale": "es", "text": "Mi nombre es Rocío Vega."}
+{"id": "es-optin2-008", "kind": "positive", "labels": ["postal_address"], "lang": "es", "locale": "es", "text": "Nuestra dirección es Calle Mayor 25, 28013 Madrid."}
+{"id": "es-optin2-009", "kind": "positive", "labels": ["postal_address"], "lang": "es", "locale": "es", "text": "Envío a C/ Sierpes 12, 2º B, 41004 Sevilla."}
+{"id": "es-optin2-010", "kind": "positive", "labels": ["postal_address"], "lang": "es", "locale": "es", "text": "La tienda está en Avenida de la Constitución 8, 46001 Valencia."}
+{"id": "es-optin2-011", "kind": "positive", "labels": ["postal_address"], "lang": "es", "locale": "es", "text": "Apartado de Correos 345, 08080 Barcelona"}
+{"id": "es-optin2-012", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "es", "locale": "es", "text": "Factura a Sergio Romero, Plaza de España 3, 50001 Zaragoza."}
+{"id": "es-optin2-013", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "es", "locale": "es", "text": "Mandar a Elena Torres, Calle Larios 7, 29005 Málaga."}
+{"id": "es-optin2-014", "kind": "hard_negative", "labels": [], "lang": "es", "locale": "es", "text": "El Corte Inglés abre el domingo."}
+{"id": "es-optin2-015", "kind": "hard_negative", "labels": [], "lang": "es", "locale": "es", "text": "La Calle Mayor está cortada por la procesión."}
+{"id": "es-optin2-016", "kind": "hard_negative", "labels": [], "lang": "es", "locale": "es", "text": "El tren sale del andén 3."}
+{"id": "es-optin2-017", "kind": "hard_negative", "labels": [], "lang": "es", "locale": "es", "text": "El Barcelona ganó 3 a 1."}
+{"id": "es-optin2-018", "kind": "hard_negative", "labels": [], "lang": "es", "locale": "es", "text": "Actualiza Windows 11 esta noche."}
+{"id": "it-optin2-001", "kind": "positive", "labels": ["person_name"], "lang": "it", "locale": "it", "text": "Si prega di contattare il dott. Russo."}
+{"id": "it-optin2-002", "kind": "positive", "labels": ["person_name"], "lang": "it", "locale": "it", "text": "Il contratto è stato firmato da Alessandra Conti."}
+{"id": "it-optin2-003", "kind": "positive", "labels": ["person_name"], "lang": "it", "locale": "it", "text": "Cordiali saluti, Stefano Gallo"}
+{"id": "it-optin2-004", "kind": "positive", "labels": ["person_name"], "lang": "it", "locale": "it", "text": "La riunione è guidata da Silvia Marino."}
+{"id": "it-optin2-005", "kind": "positive", "labels": ["person_name"], "lang": "it", "locale": "it", "text": "Chiedi a Massimo Bruno le chiavi."}
+{"id": "it-optin2-006", "kind": "positive", "labels": ["person_name"], "lang": "it", "locale": "it", "text": "Ho parlato con la signora Colombo."}
+{"id": "it-optin2-007", "kind": "positive", "labels": ["person_name"], "lang": "it", "locale": "it", "text": "Il mio nome è Federico Rinaldi."}
+{"id": "it-optin2-008", "kind": "positive", "labels": ["postal_address"], "lang": "it", "locale": "it", "text": "Il nostro indirizzo è Via Dante 15, 20121 Milano."}
+{"id": "it-optin2-009", "kind": "positive", "labels": ["postal_address"], "lang": "it", "locale": "it", "text": "Consegna in Corso Vittorio Emanuele II 45, 10125 Torino."}
+{"id": "it-optin2-010", "kind": "positive", "labels": ["postal_address"], "lang": "it", "locale": "it", "text": "L'ufficio si trova in Piazza del Duomo 2, 50122 Firenze."}
+{"id": "it-optin2-011", "kind": "positive", "labels": ["postal_address"], "lang": "it", "locale": "it", "text": "Casella Postale 123, 00187 Roma"}
+{"id": "it-optin2-012", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "it", "locale": "it", "text": "Spedire a Giorgio Esposito, Via dei Mille 8, 80121 Napoli."}
+{"id": "it-optin2-013", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "it", "locale": "it", "text": "Fattura a Laura Moretti, Viale Europa 30, 40133 Bologna."}
+{"id": "it-optin2-014", "kind": "hard_negative", "labels": [], "lang": "it", "locale": "it", "text": "La Banca d'Italia ha pubblicato il rapporto."}
+{"id": "it-optin2-015", "kind": "hard_negative", "labels": [], "lang": "it", "locale": "it", "text": "Via Dante è chiusa per lavori."}
+{"id": "it-optin2-016", "kind": "hard_negative", "labels": [], "lang": "it", "locale": "it", "text": "Il treno parte dal binario 9."}
+{"id": "it-optin2-017", "kind": "hard_negative", "labels": [], "lang": "it", "locale": "it", "text": "La Juventus ha vinto 2 a 1."}
+{"id": "it-optin2-018", "kind": "hard_negative", "labels": [], "lang": "it", "locale": "it", "text": "Aggiorna Google Chrome alla versione 120."}
+{"id": "pl-optin2-001", "kind": "positive", "labels": ["person_name"], "lang": "pl", "locale": "pl", "text": "Proszę zadzwonić do pana Nowaka."}
+{"id": "pl-optin2-002", "kind": "positive", "labels": ["person_name"], "lang": "pl", "locale": "pl", "text": "Umowę podpisała Ewa Wiśniewska."}
+{"id": "pl-optin2-003", "kind": "positive", "labels": ["person_name"], "lang": "pl", "locale": "pl", "text": "Pozdrawiam, Marek Kamiński"}
+{"id": "pl-optin2-004", "kind": "positive", "labels": ["person_name"], "lang": "pl", "locale": "pl", "text": "Spotkanie prowadzi Beata Wójcik."}
+{"id": "pl-optin2-005", "kind": "positive", "labels": ["person_name"], "lang": "pl", "locale": "pl", "text": "Zapytaj Pawła Dąbrowskiego o klucze."}
+{"id": "pl-optin2-006", "kind": "positive", "labels": ["person_name"], "lang": "pl", "locale": "pl", "text": "Rozmawiałem z panią Lewandowską."}
+{"id": "pl-optin2-007", "kind": "positive", "labels": ["person_name"], "lang": "pl", "locale": "pl", "text": "Mam na imię Grzegorz."}
+{"id": "pl-optin2-008", "kind": "positive", "labels": ["postal_address"], "lang": "pl", "locale": "pl", "text": "Adres: ul. Piotrkowska 120, 90-006 Łódź."}
+{"id": "pl-optin2-009", "kind": "positive", "labels": ["postal_address"], "lang": "pl", "locale": "pl", "text": "Dostawa na ul. Nowy Świat 15/17, 00-029 Warszawa."}
+{"id": "pl-optin2-010", "kind": "positive", "labels": ["postal_address"], "lang": "pl", "locale": "pl", "text": "Biuro znajduje się przy al. Jerozolimskie 65, 00-697 Warszawa."}
+{"id": "pl-optin2-011", "kind": "positive", "labels": ["postal_address"], "lang": "pl", "locale": "pl", "text": "Skrytka pocztowa 12, 80-001 Gdańsk"}
+{"id": "pl-optin2-012", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "pl", "locale": "pl", "text": "Wysłać do Anny Mazur, ul. Długa 8, 80-827 Gdańsk."}
+{"id": "pl-optin2-013", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "pl", "locale": "pl", "text": "Faktura dla Jan Kowalski, ul. Słoneczna 4, 30-001 Kraków."}
+{"id": "pl-optin2-014", "kind": "hard_negative", "labels": [], "lang": "pl", "locale": "pl", "text": "Orlen podniósł ceny paliw."}
+{"id": "pl-optin2-015", "kind": "hard_negative", "labels": [], "lang": "pl", "locale": "pl", "text": "Ulica Piotrkowska jest pełna turystów."}
+{"id": "pl-optin2-016", "kind": "hard_negative", "labels": [], "lang": "pl", "locale": "pl", "text": "Pociąg odjeżdża z peronu 2."}
+{"id": "pl-optin2-017", "kind": "hard_negative", "labels": [], "lang": "pl", "locale": "pl", "text": "Legia wygrała 2:0."}
+{"id": "pl-optin2-018", "kind": "hard_negative", "labels": [], "lang": "pl", "locale": "pl", "text": "Zainstaluj Microsoft Office na laptopie."}
+{"id": "gb-optin2-001", "kind": "positive", "labels": ["person_name"], "lang": "en", "locale": "gb", "text": "Please call Mr O'Brien back today."}
+{"id": "gb-optin2-002", "kind": "positive", "labels": ["person_name"], "lang": "en", "locale": "gb", "text": "The contract was signed by Gemma Thornton."}
+{"id": "gb-optin2-003", "kind": "positive", "labels": ["person_name"], "lang": "en", "locale": "gb", "text": "Kind regards, Nigel Pritchard"}
+{"id": "gb-optin2-004", "kind": "positive", "labels": ["person_name"], "lang": "en", "locale": "gb", "text": "The meeting is chaired by Fiona MacLeod."}
+{"id": "gb-optin2-005", "kind": "positive", "labels": ["person_name"], "lang": "en", "locale": "gb", "text": "Ask Ravi Chandra for the keys."}
+{"id": "gb-optin2-006", "kind": "positive", "labels": ["person_name"], "lang": "en", "locale": "gb", "text": "I spoke to Ms Okafor this morning."}
+{"id": "gb-optin2-007", "kind": "positive", "labels": ["person_name"], "lang": "en", "locale": "gb", "text": "Contact: Jones, Rebecca"}
+{"id": "gb-optin2-008", "kind": "positive", "labels": ["postal_address"], "lang": "en", "locale": "gb", "text": "Deliver to 14 Elm Road, Leeds LS6 2AB."}
+{"id": "gb-optin2-009", "kind": "positive", "labels": ["postal_address"], "lang": "en", "locale": "gb", "text": "Our office is at Flat 3, 22 Victoria Avenue, Bristol."}
+{"id": "gb-optin2-010", "kind": "positive", "labels": ["postal_address"], "lang": "en", "locale": "gb", "text": "Send it to 5 Church Lane, Little Snoring, Norfolk."}
+{"id": "gb-optin2-011", "kind": "positive", "labels": ["postal_address"], "lang": "en", "locale": "gb", "text": "PO Box 123, Manchester M60 1AA"}
+{"id": "gb-optin2-012", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "en", "locale": "gb", "text": "Ship to Daniel Hughes, 8 Park Crescent, Bath BA1 2AA."}
+{"id": "gb-optin2-013", "kind": "positive", "labels": ["person_name", "postal_address"], "lang": "en", "locale": "gb", "text": "Invoice Sophie Kendall, 31 Kings Road, Reading."}
+{"id": "gb-optin2-014", "kind": "hard_negative", "labels": [], "lang": "en", "locale": "gb", "text": "Marks and Spencer reported strong sales."}
+{"id": "gb-optin2-015", "kind": "hard_negative", "labels": [], "lang": "en", "locale": "gb", "text": "Oxford Street is busy before Christmas."}
+{"id": "gb-optin2-016", "kind": "hard_negative", "labels": [], "lang": "en", "locale": "gb", "text": "Your train leaves from platform 9."}
+{"id": "gb-optin2-017", "kind": "hard_negative", "labels": [], "lang": "en", "locale": "gb", "text": "Arsenal beat Chelsea 2-1."}
+{"id": "gb-optin2-018", "kind": "hard_negative", "labels": [], "lang": "en", "locale": "gb", "text": "Install Windows Server 2022 on the new box."}

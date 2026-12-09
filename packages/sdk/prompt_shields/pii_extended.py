@@ -7,13 +7,18 @@ pseudonymiser are unchanged. ``detect_pii_categories_extended`` returns what
 ``detect_pii_categories`` returns, plus:
 
 - ``person_name``: a common given name followed by a capitalised surname
-  ("Lars Andersson", "Daan de Jong"), a title ("Frau Weber", "M. Dubois"), or
-  a cue ("my name is", "jag heter", "Name:") followed by a capitalised word.
+  ("Lars Andersson", "Daan de Jong"; not when part of a street name such as
+  "Karl Johans gate"), a title ("Frau Weber", "M. Dubois", "mevrouw Visser",
+  "pana Nowaka"), a cue ("my name is", "jag heter", "Name:") followed by a
+  capitalised word, or an e-mail sign-off ("Med vänlig hälsning", "Kind
+  regards,") followed by a given name or two capitalised words.
   With ``ner="spacy"`` (the ``prompt-shields[ner]`` extra plus a spaCy model,
   ``xx_ent_wiki_sm`` by default) the model's ``PER`` entities are added too.
 - ``postal_address``: a street with a house number in the forms used in the
   benchmark's locales ("Storgatan 12", "Kongens gate 5", "12 rue de la Paix",
-  "Via Roma 3", "ul. Długa 5", "10 High Street") or a UK postcode.
+  "Via Roma 3", "ul. Długa 5", "10 High Street"), any capitalised street and
+  number followed by a postcode and town ("Strøget 2, 5000 Odense C"), a PO
+  box, or a UK postcode.
 - ``health_data`` and ``financial_data``: wider, multilingual keyword lists
   (sv, nb, da, fi, de, fr, nl, es, it, pl, en), matched on whole words or
   word stems chosen so that, for example, "diagnostics" is not "diagnosis".
@@ -83,6 +88,83 @@ Roberto Simone Valentina Agnieszka Aleksandra Barbara Jakub Joanna Kacper
 Katarzyna Krzysztof Magdalena Małgorzata Marcin Michał Piotr Tomasz Wojciech
 Zofia Zuzanna Amelia Charlie Edward Emily George Grace Harry Isla Jack James
 Jessica John Lily Mary Oliver Olivia Robert Sarah Sophia William
+Agneta Ann Annika Barbro Bengt Berit Bo Britt Camilla Cecilia Dan Elisabeth
+Ellen Emelie Gunilla Gunnar Gunnel Göran Gösta Hampus Helen Inger Ingela
+Ingemar Ingvar Jenny Joakim Kenneth Kent Kjell Leif Linda Lennart Linnéa
+Louise Margareta Marianne Monica Märta Niklas Olle Ove Patrik Pia Rebecka
+Robin Roger Rolf Rut Stig Sune Susanne Therese Tobias Torbjörn Ulla Ulrika
+Vera Ylva Yvonne Åke Åsa Aud Bjørg Eli Geir Gro Gunn Hege Heidi Helge Håkon
+Jorunn Kristin Kåre Liv Marius Martine Nina Ragnhild Randi Reidun Roar Svein
+Terje Torill Torunn Unni Vidar Wenche Åse Øyvind Arild Asbjørn Bjarne Eivind
+Espen Frode Halvor Jostein Kristoffer Lasse Petter Sigurd Steinar Sverre Tore
+Torstein Torgeir Jørgen Mari Ane Ingvild Hanne Marte Kjersti Birthe Bent
+Brian Carsten Dorthe Flemming Grethe Helle Henning Inge Jacob Jette Jytte
+Karen Kim Kirsten Lene Lis Lisbeth Mogens Palle Preben Tina Torben Vibeke
+Allan Birgit Gitte Annette Steen Svend Merete Bodil Laila Nanna Asger Troels
+Ulrik Malene Mathias Johanne Frida Viggo Aila Anja Ari Arja Eija Erkki Esa
+Hannu Harri Helvi Ilkka Irma Jaana Janne Jarmo Jorma Jouni Kimmo Kirsi
+Kristiina Lauri Leila Maarit Marja Marjatta Markku Marko Merja Mika Mirja
+Olli Paavo Päivi Pasi Pentti Pertti Petri Pirjo Pirkko Raija Raili Reijo
+Riitta Risto Seppo Sirpa Tapani Tapio Teemu Terhi Tiina Toni Tuula Tuija
+Veikko Vesa Hilkka Kaarina Kalevi Juhani Veera Iida Eetu Aleksi Joni
+Angelika Bernd Brigitte Christa Christoph Dieter Dirk Doris Elke Erika
+Florian Frank Gabriele Gerhard Gisela Günter Hannelore Heike Heinz Helga
+Helmut Horst Ilse Jörg Jutta Katrin Manfred Marion Markus Martina Matthias
+Nadine Norbert Petra Rainer Ralf Renate Sandra Silke Torsten Ulrich Ursula
+Ute Werner Wilhelm Dennis Jana Sebastian Tanja Moritz Leonie Fabian Johannes
+Philipp Bettina Claudia Daniela Heiko Holger Kurt Lothar Michaela Mirko Otto
+Reinhard Sabrina Sascha Sylvia Volker Walter Detlef Hartmut Ingo Roland Gerd
+Herbert Alain Alexandre Amélie Arnaud Aurélie Benoît Bernard Bruno Catherine
+Cécile Céline Christine Christophe Danielle Denis Didier Dominique
+Emmanuel Éric Fabien Françoise François Frédéric Gaëlle Gérard Guillaume
+Hélène Isabelle Jacques Jérôme Julien Laurent Laurence Lucie Marcel
+Mathieu Maxime Michel Michèle Monique Nathalie Olivier Pascal Patrick
+Patricia Sandrine Sébastien Serge Stéphane Sylvie Thierry Valérie Véronique
+Vincent Yves Agathe Baptiste Clément Jules Léo Margot Romain Victor Yann
+Gilles Hervé Joël Lionel Mélanie Noémie Pauline Renée René Rémi Sylvain
+Xavier Anouk Annelies Bart Coen Danny Edwin Els Esther Gerard Gert Henk
+Jaap Jeroen Joris Kees Koen Maarten Marieke Marloes Martijn Michiel
+Rutger Sander Saskia Stijn Tom Wim Wouter Anneke Arjen Bianca Brenda Carla
+Daphne Eline Evelien Gijs Hanneke Hendrik Ivo Jelle Jesse Joep Jolanda
+Judith Mirjam Nienke Pim Remco Renske Rik Sjoerd Tijn Ineke Jos Marjolein
+Fleur Adrián Alberto Alicia Álvaro Andrés Ángel Antonia Beatriz Cristina
+Dolores Eduardo Emilio Enrique Esperanza Fernando Gloria Gonzalo Guillermo
+Ignacio Irene Jaime Joaquín Josefa Julio Lorena Lourdes Marcos Mónica
+Natalia Nuria Pedro Pilar Rafael Ramón Raúl Ricardo Rocío Rosa Rubén Silvia
+Sonia Susana Teresa Tomás Vicente Víctor Yolanda Rodrigo Marina Alba Noelia
+Iván Óscar Agustín Cristian Nerea Ainhoa Begoña Iker Asier Mikel Unai Aitor
+Borja Celia Clara Fátima Gabriel Héctor Jordi Montserrat Núria Pere
+Alessandra Alessio Angela Angelo Antonella Beatrice Carlo Caterina Claudio
+Daniele Dario Elisa Emanuele Enrico Fabio Federico Filippo Franco Gianluca
+Gianni Giacomo Giorgio Giovanna Ilaria Leonardo Lucia Luigi Manuela Marcello
+Massimo Maurizio Michela Michele Nicola Paolo Patrizia Pietro Raffaele
+Riccardo Rita Salvatore Serena Stefania Stefano Tommaso Valerio Vincenzo
+Vittoria Vittorio Gaia Greta Ginevra Edoardo Mattia Samuele Nicolò Emanuela
+Ornella Rocco Simona Tiziana Umberto Adam Agata Alicja Andrzej Bartosz Beata
+Bogdan Bożena Danuta Dariusz Dorota Elżbieta Ewa Ewelina Grażyna Grzegorz
+Halina Irena Iwona Jacek Jadwiga Janina Jarosław Jerzy Józef Justyna Kamil
+Karolina Kazimierz Krystyna Leszek Łukasz Maciej Marek Mariusz Mateusz
+Paweł Patrycja Rafał Renata Roman Ryszard Stanisław Sylwia Tadeusz Urszula
+Wanda Wiesław Władysław Zbigniew Antoni Franciszek Igor Kinga Michalina
+Nikola Oliwia Szymon Wiktoria Weronika Dawid Damian Daria Emilia Gabriela
+Hubert Kornelia Milena Przemysław Alan Alison Amanda Andrew Anthony Barry
+Callum Carol Caroline Chloe Christopher Colin Craig Dave Deborah Derek Donna
+Douglas Elaine Eleanor Fiona Gareth Gary Gavin Gemma Gordon Graham Harriet
+Hayley Ian Jacqueline Jane Janet Jason Jennifer Joanne Jonathan Joseph Julie
+Kate Katherine Keith Kelly Kevin Kirsty Lauren Lee Leanne Lucy Malcolm
+Margaret Matthew Megan Melanie Michelle Natalie Neil Philip Rachel
+Rebecca Richard Ryan Samantha Scott Sean Shaun Simon Stephen Steven Stuart
+Susan Tony Tracey Trevor Wayne Alfie Archie Ava Evie Freddie Henry Joshua
+Poppy Rhys Owen Dylan Siobhan Niamh Aoife Ciaran Declan Eilidh Ewan Hamish
+Iain Morag Euan Ravi Raj Anil Amir Ali Mohammed Fatima Aisha Hassan Omar
+Yusuf Zara Sanjay Deepak Sunita Anjali Priya Albert
+Piotra Piotrowi Piotrem Pawła Pawłowi Pawłem Tomasza Tomaszowi Tomaszem
+Adama Adamowi Adamem Janowi Janem Andrzeja Krzysztofa Michała Michałowi
+Jakuba Łukasza Macieja Grzegorza Rafała Wojciecha Marcina Kamila Mateusza
+Dariusza Jacka Jerzego Józefa Stanisława Zbigniewa Anny Annę Anną Ewy Ewie
+Ewę Ewą Marii Marię Marią Katarzyny Katarzynę Agnieszki Agnieszkę Magdaleny
+Magdalenę Joanny Joannę Małgorzaty Małgorzatę Barbary Barbarę Doroty Dorotę
+Moniki Monikę Beaty Beatę Zofii Zofię
 """)
 
 # Lowercase surname particles: "Daan de Jong", "Ludwig van Beethoven".
@@ -95,13 +177,25 @@ _NOT_SURNAMES = _words("""
 AB AS ASA ApS Oy Oyj GmbH AG SA SAS SRL BV NV Ltd Inc LLC PLC Street Road
 Avenue Hospital Hotel Church Kirke Kyrka School Skola University January
 February March April May June July August September October November December
-Monday Tuesday Wednesday Thursday Friday Saturday Sunday
+Monday Tuesday Wednesday Thursday Friday Saturday Sunday Team Support Service
+Services Group Department Centre Center Station Airport
 """)
 
 _TITLES = _words("""
 Mr Mrs Ms Miss Dr Prof Sir Dame Herr Frau Fru Hr Mme Mlle Monsieur Madame M Sr
 Sra Srta Señor Señora Don Doña Sig Signor Signora Dott Pan Pani Dhr Mevr
-Mevrouw Meneer
+Mevrouw Meneer Herrn Fröken Frk Fräulein Mademoiselle Señorita Signorina
+Dottor Dottoressa Pana Panu Panią Panem Rouva Herra
+""")
+
+# Titles that also count in lowercase, as they are usually written mid-sentence
+# ("mevrouw Visser", "fru Berg", "pana Nowaka", "dott. Russo"). Matched on the
+# lowercased token; "don", "sir", "miss" and "m" are left out (English words).
+_LOWER_TITLES = _words("""
+fru herr herrn frau fröken frk hr mevrouw meneer mevr dhr madame monsieur
+mademoiselle mme mlle señor señora señorita sr sra srta signor signora
+signorina sig dott dottor dottoressa dr prof pan pani pana panu panią panem
+rouva herra
 """)
 
 # Token sequences after which a capitalised word is a name.
@@ -110,11 +204,42 @@ _NAME_CUES = (
     ("nimeni", "on"), ("ich", "heiße"), ("ich", "heisse"), ("mein", "name", "ist"),
     ("je", "m", "appelle"), ("mijn", "naam", "is"), ("ik", "heet"), ("me", "llamo"),
     ("mi", "nombre", "es"), ("mi", "chiamo"), ("nazywam", "się"),
+    ("my", "name", "s"), ("mitt", "namn", "är"), ("mitt", "navn", "er"),
+    ("mit", "navn", "er"), ("jeg", "heiter"), ("eg", "heiter"),
+    ("il", "mio", "nome", "è"), ("mam", "na", "imię"),
 )
 _NAME_CUE_HEADS = {cue[-1] for cue in _NAME_CUES}
 # Form labels followed by ":" and a capitalised word ("Namn: Lars ...").
 _NAME_LABELS = _words("""
-name namn navn nimi nom naam nombre nome nazwisko patient patienten
+name namn navn nimi nom naam nombre nome nazwisko patient patienten contact
+kontakt kontaktperson ansprechpartner ansprechpartnerin contactpersoon
+yhteyshenkilö contacto referente attn förnamn efternamn fornavn etternavn
+efternavn etunimi sukunimi vorname nachname prénom voornaam achternaam
+apellido apellidos cognome imię surname
+""")
+
+# Last word of an e-mail sign-off ("Med vänlig hälsning", "Kind regards"):
+# followed by a given name, or by two capitalised words. The English ones
+# also need a comma or a line break after them ("with regards to ...").
+_SIGN_OFFS = _words("""
+hälsningar hälsning mvh hilsen hilsener terveisin terveisiä grüßen grüße gruß
+grüssen cordialement amitiés groet groeten saludo saludos atentamente saluti
+cordialmente pozdrawiam pozdrowienia regards wishes sincerely
+""")
+_SIGN_OFFS_STRICT = _words("""
+regards wishes sincerely
+""")
+
+# A given name and surname next to one of these is part of a street name
+# ("Karl Johans gate", "avenue Victor Hugo", "Corso Vittorio Emanuele").
+# Matched on the lowercased token.
+_STREET_WORDS_AFTER = _words("""
+gate gata gatan gaten vei veien veg vegen vej gade allé alle straße strasse
+weg allee platz gasse vägen väg street road avenue lane st rd
+""")
+_STREET_WORDS_BEFORE = _words("""
+rue avenue boulevard bd place allée quai via viale corso piazza piazzale
+largo calle avenida plaza paseo carrer rua ul al ulica aleja plac
 """)
 
 
@@ -125,6 +250,28 @@ def _capitalised(tok: str) -> bool:
 def _surname_like(tok: str) -> bool:
     return (len(tok) >= 2 and _capitalised(tok) and tok not in _NOT_SURNAMES
             and not any(c.isdigit() for c in tok))
+
+
+def _in_street_name(text: str, toks: list[re.Match], i: int, k: int) -> bool:
+    """Whether the name at tokens i..k is part of a street name."""
+    if (k + 1 < len(toks) and text[toks[k].end():toks[k + 1].start()] == " "
+            and toks[k + 1].group().lower() in _STREET_WORDS_AFTER):
+        return True
+    return (i > 0 and text[toks[i - 1].end():toks[i].start()] in (" ", ". ")
+            and toks[i - 1].group().lower() in _STREET_WORDS_BEFORE)
+
+
+def _after_sign_off(s: str, low: str, toks: list[re.Match], i: int, sep) -> bool:
+    """A name right after the sign-off word at token i (separator s)."""
+    if s.strip() not in ("", ","):
+        return False
+    if not ("," in s or "\n" in s or (s == " " and low not in _SIGN_OFFS_STRICT)):
+        return False
+    first = toks[i + 1].group()
+    if first in _GIVEN_NAMES:
+        return True
+    return (i + 2 < len(toks) and sep(i + 1) == " "
+            and _surname_like(toks[i + 2].group()))
 
 
 def _has_rule_name(text: str, toks: list[re.Match]) -> bool:
@@ -148,14 +295,16 @@ def _has_rule_name(text: str, toks: list[re.Match]) -> bool:
                 for _ in range(2):
                     if k + 1 < n and toks[k].group() in _PARTICLES and sep(k) == " ":
                         k += 1
-                if _surname_like(toks[k].group()):
+                if _surname_like(toks[k].group()) and not _in_street_name(text, toks, i, k):
                     return True
         # The rest need a capitalised word right after this token.
         if i + 1 >= n or not _surname_like(toks[i + 1].group()):
             continue
-        if tok in _TITLES and sep(i) in (" ", ". "):
-            return True
         low = tok.lower()
+        if (tok in _TITLES or low in _LOWER_TITLES) and sep(i) in (" ", ". "):
+            return True
+        if low in _SIGN_OFFS and _after_sign_off(sep(i), low, toks, i, sep):
+            return True
         if low in _NAME_LABELS and sep(i).strip() == ":":
             return True
         if low in _NAME_CUE_HEADS and sep(i).strip() in ("", ","):
@@ -171,6 +320,9 @@ def _has_rule_name(text: str, toks: list[re.Match]) -> bool:
 
 _UP = "A-ZÀ-ÖØ-ÞĄĆČĘŁŃŚŠŹŻŽ"
 _NUM = r"\d{1,4}[a-zA-Z]?(?!\d)"
+# Postcodes of the benchmark's locales, with an optional country prefix:
+# SE "111 21", PL "00-590", NL "1015 CJ", NO/DK "0159", DE/FI/FR/ES/IT "50674".
+_POSTCODE = r"(?:[A-Z]{1,2}-)?(?:\d{3} \d{2}|\d{2}-\d{3}|\d{4} [A-Z]{2}|\d{4,5})(?!\d)"
 
 _ADDRESS_PATTERNS = (
     # Street name ending in a street word, then a number: "Storgatan 12",
@@ -179,32 +331,59 @@ _ADDRESS_PATTERNS = (
     re.compile(
         rf"(?<!\w)[{_UP}]\w*(?:gatan|gata|gate|gränd|vägen|väg|veien|vei|vegen|veg|"
         r"gade|vej|stræde|torv|katu|tie|kuja|polku|tori|straße|strasse|weg|allee|"
-        r"platz|gasse|ring|straat|laan|plein|gracht|kade|singel|dijk)"
+        r"platz|gasse|ring|straat|laan|plein|gracht|kade|singel|dijk|"
+        r"stigen|stig|backen|backe|torget|torg|gränden|leden|gaten|plass|bakken|"
+        r"plads|vænget|kaari|rinne|ranta|väylä|aukio|puisto|damm|ufer|chaussee|"
+        r"steig|pfad|steeg|dreef|str\.)"
         rf",? {_NUM}"
     ),
     # Street word as a separate word: "Kongens gate 5", "Lange Straße 3".
     re.compile(
         rf"(?<!\w)[{_UP}]\w* (?:gate|gata|vei|veg|vej|gade|allé|Straße|Strasse|Weg|"
-        rf"Allee|Platz|Gasse)\.?,? {_NUM}"
+        rf"Allee|Platz|Gasse|vägen|väg|gatan|gränd|torg|torget|stig|gaten|veien|"
+        rf"vegen|plass|bakken|stræde|plads|torv|Damm|Ufer)\.?,? {_NUM}"
+    ),
+    # Last part of a hyphenated street name: "Kaiser-Wilhelm-Straße 3".
+    re.compile(
+        rf"(?<=\w-)(?:Straße|Strasse|Str\.|Weg|Allee|Platz|Gasse|Ring|Damm|Ufer|"
+        rf"straat|laan|plein|weg|gade|vej|gatan|vägen|katu|tie)\.?,? {_NUM}"
     ),
     # Number, then a street word: "12 rue de la République", "4 avenue Foch".
     re.compile(
         rf"(?<![\w,.]){_NUM}(?: bis| ter)?,? (?:rue|avenue|av\.|boulevard|bd|place|"
-        rf"chemin|allée|impasse|quai|cours|route) (?:(?:de|du|des|la|le|d['’]|l['’]) ?)*[{_UP}]"
+        rf"chemin|allée|impasse|quai|cours|route|square|passage|voie|promenade|"
+        rf"esplanade|faubourg) (?:(?:de|du|des|la|le|d['’]|l['’]) ?)*[{_UP}]"
     ),
     # Street word, a capitalised name, then a number: "Calle Mayor 12",
     # "Via Roma, 3", "ul. Długa 5", "Avenida da Liberdade 10".
     re.compile(
         rf"(?<!\w)(?:Calle|C/|Carrer|Avenida|Avda\.|Plaza|Paseo|Camino|Ronda|Via|Viale|"
-        rf"Corso|Piazza|Piazzale|Largo|Vicolo|ul\.|Ul\.|ulica|al\.|Al\.|aleja|pl\.|os\.|Rua) "
-        rf"(?:(?:de|del|di|della|da|dos|la) )?[{_UP}][\w'’]*(?: [\w'’]+){{0,3}}?,? {_NUM}"
+        rf"Corso|Piazza|Piazzale|Largo|Vicolo|ul\.|Ul\.|ulica|al\.|Al\.|aleja|pl\.|os\.|Rua|"
+        rf"Rambla|Passeig|Travessera|Glorieta|Strada|Lungomare|Borgo|Salita|Plac|plac|"
+        rf"Aleja|Aleje|Ulica) "
+        rf"(?:(?:de|del|di|della|delle|dei|degli|dello|da|dos|das|do|la|los|las|el) ){{0,2}}[{_UP}][\w'’]*(?: [\w'’]+){{0,3}}?,? {_NUM}"
     ),
     # Number, one to three capitalised words, a street word: "10 High Street",
     # "221B Baker St".
     re.compile(
         rf"(?<![\w,.]){_NUM} (?:[{_UP}][\w'’]* ){{1,3}}(?:Street|St|Road|Rd|Avenue|Ave|"
         r"Lane|Ln|Drive|Dr|Way|Close|Court|Ct|Place|Pl|Square|Sq|Terrace|Crescent|"
-        r"Gardens|Grove|Hill|Row|Mews|Parade|Walk|Boulevard|Blvd)\b"
+        r"Gardens|Grove|Hill|Row|Mews|Parade|Walk|Boulevard|Blvd|Park|Rise|View|"
+        r"Green|Gate|Vale|Wharf|Quay|Yard|Fields|Meadows|Cottages|Wynd|Brae)\b"
+    ),
+    # Any capitalised street (with or without a street word) and a number,
+    # then a postcode and a capitalised town: "Strøget 2, 5000 Odense C",
+    # "Am Markt 5, 28195 Bremen", "Box 1234, 103 95 Stockholm". Up to three
+    # short parts may sit between the number and the postcode: "8B, 2 tr",
+    # "12 B 5", "15/17", "12, 2º B".
+    re.compile(
+        rf"(?<!\w)[{_UP}]\w*(?: [\w'’]+\.?){{0,3}} {_NUM}"
+        rf"(?:[ ,/.º°-]{{1,3}}[\wº°]{{1,5}}){{0,3}}, {_POSTCODE} [{_UP}]"
+    ),
+    # A PO box: "PO Box 123", "Postfach 10 12 34", "Postbus 1234".
+    re.compile(
+        r"(?<!\w)(?:PO Box|P\.O\. Box|Postfach|Postbus|Postboks|Postilokero|"
+        r"Apartado de Correos|Casella [Pp]ostale|Skrytka pocztowa) \d{1,6}(?!\d)"
     ),
     # UK postcode: "BS1 2AW", "SW1A 1AA".
     re.compile(r"(?<!\w)[A-Z]{1,2}\d[A-Z\d]? \d[ABD-HJLNP-UW-Z]{2}(?!\w)"),

@@ -26,6 +26,7 @@ type Rates = readonly number[];
 const generatedTables = generatedJson as unknown as {
   tokenPricing: Record<string, Rates>;
   longContextPricing: Record<string, { threshold: number; rates: Rates }>;
+  longContextTierPricing: Record<string, Record<string, Rates>>;
   audioPricing: Record<string, [number, number]>;
   serviceTierPricing: Record<string, Record<string, Rates>>;
   // USD per unit and per image, not per 1k.
@@ -73,6 +74,13 @@ const LONG_CONTEXT_PRICING = new Map<string, [number, Rates]>(
   [...catalogMap(generatedTables.longContextPricing).entries()].map(
     ([k, band]) => [k, [band.threshold, band.rates]]
   )
+);
+
+// Service-tier rates inside a long-context band, {tier: (input, output[,
+// cached])} per 1k, as pricing.py LONG_CONTEXT_TIER_PRICING (e.g. GPT-5.4
+// batch above 272k prompt tokens).
+const LONG_CONTEXT_TIER_PRICING = catalogMap(
+  generatedTables.longContextTierPricing
 );
 
 // Audio token rates (input_per_1k, output_per_1k) in USD.
@@ -310,11 +318,13 @@ export function estimateCost(
     rates
   );
 
-  // A model's own tier rates replace the standard ones; what the tier does
-  // not price is scaled by tier input / standard input. Else a multiplier.
-  const byTier = SERVICE_TIER_PRICING.get(key(vendor, model));
+  // A model's own tier rates (inside its long-context band when the prompt
+  // is above it) replace the standard ones; what the tier does not price is
+  // scaled by tier input / standard input. Else a multiplier.
+  const byTier = (
+    longContext ? LONG_CONTEXT_TIER_PRICING : SERVICE_TIER_PRICING
+  ).get(key(vendor, model));
   const tierRates =
-    !longContext &&
     pricingVendor === vendor &&
     byTier !== undefined &&
     typeof u.service_tier === 'string' &&
@@ -599,6 +609,7 @@ export const PRICE_TABLES = {
   SERVICE_TIER_MULTIPLIER,
   WEB_SEARCH_FEE,
   LONG_CONTEXT_PRICING,
+  LONG_CONTEXT_TIER_PRICING,
   AUDIO_PRICING,
   SERVICE_TIER_PRICING,
   PRICING_VENDOR_FALLBACK,

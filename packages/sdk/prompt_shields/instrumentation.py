@@ -108,6 +108,7 @@ from prompt_shields.providers import (
     ADAPTERS,
     AzureOpenAIAdapter,
     ProviderAdapter,
+    _cost,
     _field,
     _int,
     _str,
@@ -1769,6 +1770,8 @@ def _extract_responses(response: Any) -> dict:
             tool_calls.append(mcp)
     # Like Chat Completions, `input_tokens` includes cached tokens and
     # `output_tokens` includes reasoning tokens; the details are subsets.
+    # OpenAI-compatible routers report the billed cost as `usage.cost`
+    # (OpenRouter), as on Chat Completions.
     input_details = _field(usage, "input_tokens_details")
     output_details = _field(usage, "output_tokens_details")
     return {
@@ -1778,6 +1781,7 @@ def _extract_responses(response: Any) -> dict:
         "tokens_cache_write": None,
         "tokens_reasoning": _int(_field(output_details, "reasoning_tokens")),
         "service_tier": _str(getattr(response, "service_tier", None)),
+        "provider_cost": _cost(_field(usage, "cost")),
         "tool_calls_used": tool_calls or None,
         "served_model": getattr(response, "model", None),
     }

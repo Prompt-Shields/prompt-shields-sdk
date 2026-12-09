@@ -47,6 +47,7 @@ from collections.abc import Callable
 from typing import Any
 
 from prompt_shields.providers import (
+    FAST_SERVICE_TIER,
     BedrockAdapter,
     CohereAdapter,
     GeminiAdapter,
@@ -399,6 +400,11 @@ class StreamAccumulator:
                     "tokens_cache_write_1h", "web_search_requests",
                     "provider_cost"):
             if fields.get(key) is not None:
+                # Anthropic reports fast mode (`usage.speed`) on some events
+                # only; a later event's plain tier does not undo it.
+                if (key == "service_tier"
+                        and self.pricing_fields.get(key) == FAST_SERVICE_TIER):
+                    continue
                 self.pricing_fields[key] = fields[key]
 
     def _observe_anthropic_usage(self, usage: Any, final: bool = True) -> None:
