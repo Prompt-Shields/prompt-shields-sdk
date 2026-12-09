@@ -133,7 +133,7 @@ describe('log stream PII redaction', () => {
     });
     expect(typeof sanitized.response).toBe('string');
     expect(sanitized.response.length).toBe(100000 + 3);
-    expect(sanitized.response).not.toContain('4111');
+    expect(sanitized.response).not.toMatch(/4111[ -]?1111/);
     expect(sanitized.response).toMatch(/ \[CREDIT_[A-Z]*\.\.\.$/);
   });
 

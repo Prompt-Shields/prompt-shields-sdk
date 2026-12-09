@@ -611,6 +611,16 @@ learner = AutoLearner(
 router = ShieldsRouter(ps_api_key=..., providers=..., policy="route-policy.json", learner=learner)
 ```
 
+For use cases the snapshot has no data for, an optional cold-start prior helps:
+`ps-learn-prior` (`prompt_shields.learner_prior`) periodically retrains a RouteLLM-style
+matrix-factorisation router over all your tuples and writes a versioned `latest.json`; pass it
+with `AutoLearner(..., prior=load_prior(path))` and pick up new ones with
+`learner.refresh_prior(path)`. See [Cold-start prior](/guides/routing-learner#cold-start-prior).
+
+```bash
+ps-learn-prior --tuples tuples.jsonl --out-dir priors/ --min-interval-hours 20
+```
+
 ## PII Detection
 
 The SDK runs a local pattern-based scanner before sending telemetry:
