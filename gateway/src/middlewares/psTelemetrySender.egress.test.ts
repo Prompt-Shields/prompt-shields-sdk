@@ -2,11 +2,16 @@
  * PS fork (security): the collector telemetry sender's egress is SSRF-safe.
  * `PS_COLLECTOR_URL` must pass `isSafeUpstreamURL` (a refused URL is never
  * called; events drop as send_failed without retries), and sends never
- * follow a redirect.
+ * follow a redirect. A collector host that resolves to a link-local or
+ * metadata address is dropped at once, not retried (#377).
  */
 import { createServer, Server } from 'http';
 import { AddressInfo } from 'net';
 import { PSTelemetrySender } from './psTelemetrySender';
+import {
+  EgressRefusedError,
+  setEgressResolverForTests,
+} from '../utils/egressGuard';
 
 beforeAll(() => jest.spyOn(console, 'warn').mockImplementation(() => {}));
 
@@ -95,4 +100,65 @@ test('a redirect from the collector is not followed', async () => {
     close(redirecting);
     close(target);
   }
+});
+
+describe('a collector host resolving to a refused address (#377)', () => {
+  afterEach(() => setEgressResolverForTests(null));
+
+  const sender = (fetchImpl?: (u: string) => Promise<Response>) => {
+    const sleeps: number[] = [];
+    const s = new PSTelemetrySender({
+      url: 'http://collector.example:8000/ingest/events',
+      apiKey: 'k',
+      maxAttempts: 3,
+      ...(fetchImpl ? { fetch: fetchImpl as any } : {}),
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    return { s, sleeps };
+  };
+
+  test.each([
+    ['thrown directly (unpinned check)', new EgressRefusedError('x')],
+    [
+      'as the cause of a network error (pinned connection)',
+      new TypeError('fetch failed', { cause: new EgressRefusedError('x') }),
+    ],
+  ])('is dropped without retries when %s', async (_label, error) => {
+    let calls = 0;
+    const { s, sleeps } = sender(async () => {
+      calls++;
+      throw error;
+    });
+    await s.send({ a: 1 });
+    expect(calls).toBe(1);
+    expect(sleeps).toEqual([]);
+    expect(s.stats().dropped.send_failed).toBe(1);
+    expect(s.stats().sent).toBe(0);
+  });
+
+  test('the default fetch refuses a name resolving to metadata, once', async () => {
+    const resolver = jest.fn(async (_host: string) => [
+      { address: '169.254.169.254', family: 4 },
+    ]);
+    setEgressResolverForTests(resolver);
+    const { s, sleeps } = sender();
+    await s.send({ a: 1 });
+    expect(resolver).toHaveBeenCalledWith('collector.example');
+    expect(sleeps).toEqual([]);
+    expect(s.stats().dropped.send_failed).toBe(1);
+  });
+
+  test('other network errors are still retried', async () => {
+    let calls = 0;
+    const { s, sleeps } = sender(async () => {
+      calls++;
+      throw new TypeError('fetch failed');
+    });
+    await s.send({ a: 1 });
+    expect(calls).toBe(3);
+    expect(sleeps).toHaveLength(2);
+    expect(s.stats().dropped.send_failed).toBe(1);
+  });
 });
