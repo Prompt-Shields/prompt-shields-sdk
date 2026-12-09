@@ -8,8 +8,9 @@ A labelled benchmark and recall gate for the pattern PII detector in
 |---|---|
 | `generate.py` | Deterministic generator (seed 35). `--check` fails if either dataset is stale. |
 | `dataset.v1.jsonl` | 716 synthetic examples: 11 locales (se, no, dk, fi, de, fr, nl, es, it, pl, gb), 503 positive, 33 neutral, 209 hard negatives. |
-| `dataset.optin.v1.jsonl` | 141 hand-written held-out examples for the opt-in categories (#351): 102 positive, 39 hard negatives, the same 11 locales. |
-| `score.py` | Scorer for the SDK detector: per-category precision/recall/F1 plus recall by locale. `--gate` applies the thresholds, `--misses CAT` lists the misses and false positives. `--extended` scores the opt-in detector, `--holdout` scores it on the held-out set. |
+| `dataset.optin.v1.jsonl` | 141 hand-written examples for the opt-in categories (#351): 102 positive, 39 hard negatives, the same 11 locales. Held out when written; its name and address misses were used to tune the rules since. |
+| `dataset.optin.v2.jsonl` | 198 hand-written held-out examples for `person_name` and `postal_address` only: 143 positive, 55 hard negatives, 18 per locale. Written and frozen before the name and address rules were changed, never tuned on. |
+| `score.py` | Scorer for the SDK detector: per-category precision/recall/F1 plus recall by locale. `--gate` applies the thresholds, `--misses CAT` lists the misses and false positives. `--extended` scores the opt-in detector, `--holdout` scores it on the first held-out set, `--holdout2` on the second. |
 | `thresholds.json` | The recall gate: per category, or `category@locale`. The `opt_in` section gates the opt-in detector. |
 | `gen_extended_vectors.py` | Writes `schemas/pii-extended/vectors.v1.json` from the SDK's opt-in detector: its word lists, hand-written cases, and its output on both datasets. `--check` fails if the file is stale. |
 
@@ -108,47 +109,112 @@ list includes them. `dataset.optin.v1.jsonl` is a separate hand-written set
 with other names (some outside the given-name list, some inflected), streets
 and sentences, plus hard negatives (capitalised non-names, streets without a
 number, "diagnostics", "Rezept", "prescrizione"). The rules were not changed
-after it was first scored. Its numbers are the honest estimate. Only the four
-opt-in categories are scored on it.
+after it was first scored, until the recall work below, which used its
+`person_name` and `postal_address` misses. For those two categories it is now
+a tuning set, and `dataset.optin.v2.jsonl` is the held-out set.
+
+### Name and address recall (#351 follow-up)
+
+`dataset.optin.v2.jsonl` was written before the name and address rules
+changed, scored once, and frozen (its sha256 was recorded before any rule
+change). The rules were then tuned on the misses of `dataset.optin.v1.jsonl`
+and on general knowledge of each language, and scored on v2 once more at the
+end, without changes after that. It has 9 people and 6 addresses per locale,
+including names outside any list, inflected names, lowercase and abbreviated
+titles, sign-offs, surname-first forms, PO boxes and streets without a street
+word; and 5 hard negatives per locale (companies, sports clubs, products,
+streets without a number, platform and gate numbers). Only `person_name` and
+`postal_address` are labelled there.
+
+**Caveat:** the same author wrote v2 and the rules, and knew which kinds of
+phrasing v2 contains when choosing which rule families to add. Freezing the
+set before the change keeps the measurement from being fitted example by
+example, but not from that bias, so the v2 numbers are an upper bound. Expect
+lower recall on real prompts, mostly for names with no title, cue or sign-off
+whose given name is not in the list.
+
+What changed, in the SDK and the gateway port alike:
+
+- **Names:** about 1,100 given names (from about 300), covering the common
+  names of the 11 languages, plus common Polish inflected forms ("Piotra",
+  "Annę"); lowercase and inflected titles ("mevrouw Visser", "fru Berg",
+  "Herrn Schulz", "pana Nowaka", "dott. Russo"); e-mail sign-offs followed by
+  a given name or two capitalised words ("Med vänlig hälsning\nKarin",
+  "Kind regards, Quentin Blake"; the English ones need a comma or line break,
+  so "with regards to Microsoft Teams" is not a name); more cues ("mitt navn
+  er", "il mio nome è", "mam na imię") and form labels ("Kontaktperson:",
+  "Ansprechpartner:", "Vorname:"). A given name and surname next to a street
+  word are not a name ("Karl Johans gate", "avenue Victor Hugo"). "Team",
+  "Support", "Service", "Station" and a few similar words never count as a
+  surname. "Claude" is left out of the given names: "Claude Code" is common
+  in prompts.
+- **Addresses:** more street words (Swedish "-stigen", "-backen", "-torget";
+  Danish "-plads"; Finnish "-kaari", "-ranta"; German "-damm", "-ufer",
+  "-str."; Dutch "-steeg", "-dreef"), separate street words ("Södra vägen 7"),
+  hyphenated streets ("Kaiser-Wilhelm-Straße 3"), more Romance and Polish
+  forms ("Via dei Mille 8", "Rambla", "Plac"), more English street types
+  ("Park", "Rise", "Green"); any capitalised street with a number followed by
+  a postcode and a capitalised town ("Strøget 2, 5000 Odense C", "Am Markt 5,
+  28195 Bremen", "Box 1234, 103 95 Stockholm"); and PO boxes ("PO Box 123",
+  "Postfach 10 12 34", "Postbus 1234").
+
+Before and after, rule-based (`ner=None`):
+
+| set | category | recall before | precision before | recall after | precision after |
+|---|---|---:|---:|---:|---:|
+| v2 held-out (support 99 / 66) | person_name | 0.283 | 1.000 | **0.990** | **0.990** |
+| v2 held-out | postal_address | 0.758 | 1.000 | **1.000** | **1.000** |
+| v1 held-out, now tuning (48 / 22) | person_name | 0.688 | 0.971 | 1.000 | 1.000 |
+| v1 held-out, now tuning | postal_address | 0.818 | 1.000 | 1.000 | 1.000 |
+| dataset.v1 (104 / 22) | person_name | 1.000 | 1.000 | 1.000 | 1.000 |
+| dataset.v1 | postal_address | 1.000 | 1.000 | 1.000 | 1.000 |
+
+`health_data` and `financial_data` did not change on any set. v2 recall by
+locale, before → after (9 names and 6 addresses per locale):
+
+| category | de | dk | es | fi | fr | gb | it | nl | no | pl | se |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| person_name | 0.33 → 1.00 | 0.33 → 1.00 | 0.56 → 1.00 | 0.33 → 1.00 | 0.22 → 1.00 | 0.33 → 0.89 | 0.11 → 1.00 | 0.11 → 1.00 | 0.33 → 1.00 | 0.11 → 1.00 | 0.33 → 1.00 |
+| postal_address | 0.33 → 1.00 | 1.00 → 1.00 | 0.67 → 1.00 | 0.83 → 1.00 | 0.83 → 1.00 | 1.00 → 1.00 | 0.67 → 1.00 | 0.83 → 1.00 | 0.67 → 1.00 | 0.83 → 1.00 | 0.67 → 1.00 |
+
+What v2 still gets wrong: "Mr O'Brien" (the apostrophe splits the surname
+into "O" and "Brien") and one false positive, "Albert Heijn" (a supermarket
+named after its founder). The gates are the measured values rounded down:
+`min_recall_holdout_v2` is 0.98 for names and 1.00 for addresses, and
+`min_recall_holdout` for names and addresses is raised to 1.00. Both test
+suites also require precision of at least 0.95 for names and addresses on
+every set.
 
 ### Rule-based (`ner=None`), gated in CI
 
-| category | v1 recall (support) | v1 precision | held-out recall (support) | held-out precision | gate v1 / held-out |
-|---|---:|---:|---:|---:|---:|
-| person_name | 1.000 (104) | 1.000 | 0.688 (48) | 0.971 | 1.00 / 0.68 |
-| postal_address | 1.000 (22) | 1.000 | 0.818 (22) | 1.000 | 1.00 / 0.81 |
-| health_data | 0.955 (22) | 1.000 | 0.864 (22) | 0.950 | 0.95 / 0.86 |
-| financial_data | 1.000 (104) | 1.000 | 0.955 (22) | 1.000 | 1.00 / 0.95 |
+| category | v1 recall (support) | v1 precision | held-out v1 recall (support) | held-out v1 precision | held-out v2 recall (support) | held-out v2 precision | gate v1 / held-out v1 / v2 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| person_name | 1.000 (104) | 1.000 | 1.000 (48) | 1.000 | 0.990 (99) | 0.990 | 1.00 / 1.00 / 0.98 |
+| postal_address | 1.000 (22) | 1.000 | 1.000 (22) | 1.000 | 1.000 (66) | 1.000 | 1.00 / 1.00 / 1.00 |
+| health_data | 0.955 (22) | 1.000 | 0.864 (22) | 0.950 | - | - | 0.95 / 0.86 / - |
+| financial_data | 1.000 (104) | 1.000 | 0.955 (22) | 1.000 | - | - | 1.00 / 0.95 / - |
 
-Held-out recall by locale (support in brackets):
+Held-out v1 recall by locale (support in brackets):
 
 | category | de | dk | es | fi | fr | gb | it | nl | no | pl | se |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | financial_data | 1.000 (2) | 1.000 (2) | 1.000 (2) | 0.500 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) |
 | health_data | 0.500 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 0.500 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 0.500 (2) | 1.000 (2) |
-| person_name | 0.600 (5) | 0.750 (4) | 0.750 (4) | 0.750 (4) | 0.750 (4) | 0.400 (5) | 1.000 (4) | 0.750 (4) | 0.750 (4) | 0.500 (4) | 0.667 (6) |
-| postal_address | 0.500 (2) | 0.500 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 0.500 (2) | 1.000 (2) | 0.500 (2) |
+| person_name | 1.000 (5) | 1.000 (4) | 1.000 (4) | 1.000 (4) | 1.000 (4) | 1.000 (5) | 1.000 (4) | 1.000 (4) | 1.000 (4) | 1.000 (4) | 1.000 (6) |
+| postal_address | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) | 1.000 (2) |
 
 On v1 every locale is at 1.000 for the four categories, except `health_data@it` (0.500, 2 examples:
 "La pressione era alta" has no keyword, because "pressione" alone is too
 ambiguous). On v1 the default categories are unchanged, so the opt-in detector
-also passes the default gate. Per-locale support is small (2 to 6 examples),
+also passes the default gate. Per-locale support is small (2 to 9 examples),
 so locale numbers are indicative only and are not gated.
 
-What the held-out set misses:
+What held-out v1 still misses (health and financial; names and addresses
+were tuned on it, see above):
 
-- **Names:** given names outside the list (Gunnel, Torbjörn, Bjørg, Dorthe,
-  Pirkko, Katrin, Julien, Alberto, Harriet, Priya, Tom); inflected titles
-  and names ("Herrn Schulz", "Panią Kowalczyk", "Piotra Lewandowskiego");
-  lowercase titles ("mevrouw Visser"). One false positive: "Karl Johans gate"
-  (a street named after a king).
-- **Addresses:** streets without a street word ("Strøget 2", "Bryggen 3",
-  "Am Markt 5") and the Swedish separate-word form "Södra vägen 7".
 - **Health:** "Allergie ... festgestellt", "zwolnieniu lekarskim" (inflected),
   "off sick"; one false positive ("Kør en diagnose på printeren").
 - **Financial:** inflected Finnish "tilinumerosi".
-
-Fixing these needs a new held-out set to measure the fix honestly.
 
 ### spaCy NER (`ner="spacy"`, `xx_ent_wiki_sm` 3.8.0), measured once, not gated
 
@@ -192,6 +258,20 @@ overhead is under 10 ms; the port adds about 0.013 ms at p95 on benchmark
 prompts. `piiExtended.test.ts` asserts p95 under 10 ms and a 500 KB input under
 5 s, as loose guards against regressions.
 
+The name and address recall work was measured against the previous rules
+side by side, on the 1,055 prompts of all three sets, on a heavily loaded
+machine (median of 15 interleaved rounds, so only the ratio is meaningful):
+
+| detector | p50 before → after | p95 before → after |
+|---|---:|---:|
+| SDK opt-in, rules | 0.039 → 0.043 ms | 0.082 → 0.092 ms |
+| gateway opt-in | 0.0082 → 0.0090 ms | 0.026 → 0.030 ms |
+
+The gateway adds about 0.005 ms at p95, far under the 10 ms budget. On
+synthetic 250 KB inputs (capitalised words, hyphen chains, numbers, titles)
+the SDK stays within 0.8x to 1.6x of the previous rules and scales linearly;
+on a 530 KB mixed input the gateway took 479 ms against 603 ms before.
+
 ## Known gaps (not fixed here)
 
 - **Health and financial data outside English (default detector):** the default detector is keyword-based and English-only, so recall is 0.09 for health and 0.26 for financial. The opt-in detector covers 11 languages (see above).
@@ -200,4 +280,4 @@ prompts. `piiExtended.test.ts` asserts p95 under 10 ms and a 500 KB input under
 - **EU national IDs:** NL BSN, PL PESEL, ES DNI and FR NIR are not detected (`national_id` recall for those locales is 0).
 - **DK CPR false positives:** a hyphenated CPR only needs a valid date, so invoice numbers like `YYMMDD-NNNN` are flagged. SE, NO and FI IDs pass their checksum about 1 time in 10 by chance.
 - **IP addresses:** IPv6 is not detected, and dotted firmware versions are flagged as IPv4.
-- **Names and postal addresses:** only the opt-in detectors report them, with the gaps listed above. The gateway has a port of the rule-based one, but nothing in the gateway calls it yet.
+- **Names and postal addresses:** only the opt-in detectors report them, with the gaps listed above. Names need a known given name, a title, a cue or a sign-off; a bare surname or an unknown given name is missed, and companies named after people ("Albert Heijn") are reported. The gateway has a port of the rule-based one; its only caller is the opt-in extended PII telemetry signal (#436).

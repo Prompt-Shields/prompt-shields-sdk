@@ -35,12 +35,15 @@ HOLDOUT = score_mod.load_dataset(score_mod.OPTIN_DATASET)
 V1_METRICS = score_mod.score(V1, detect_pii_categories_extended)
 HOLDOUT_METRICS = score_mod.score(HOLDOUT, detect_pii_categories_extended,
                                   score_mod.OPTIN_CATEGORIES)
+HOLDOUT2 = score_mod.load_dataset(score_mod.OPTIN_V2_DATASET)
+HOLDOUT2_METRICS = score_mod.score(HOLDOUT2, detect_pii_categories_extended,
+                                   score_mod.OPTIN_V2_CATEGORIES)
 
 
 # --- opt-in only: the default detector is unchanged -----------------------------
 
 def test_default_detector_never_reports_opt_in_categories():
-    for rec in V1 + HOLDOUT:
+    for rec in V1 + HOLDOUT + HOLDOUT2:
         assert not set(detect_pii_categories(rec["text"])) & set(OPT_IN_CATEGORIES), rec["id"]
         assert not {c for _, _, c in find_pii_spans(rec["text"])} & set(OPT_IN_CATEGORIES)
 
@@ -88,6 +91,38 @@ def test_holdout_shape():
             r["locale"] for r in HOLDOUT}, cat
 
 
+@pytest.mark.parametrize("key", sorted(THRESHOLDS["opt_in"]["min_recall_holdout_v2"]))
+def test_opt_in_holdout2_recall_gate(key):
+    m = HOLDOUT2_METRICS.get(key)
+    assert m and m["recall"] is not None
+    assert m["recall"] + 1e-9 >= THRESHOLDS["opt_in"]["min_recall_holdout_v2"][key], \
+        score_mod.report(HOLDOUT2_METRICS, "extended, held-out v2", ())
+
+
+def test_holdout2_shape():
+    assert len(HOLDOUT2) >= 150
+    assert len({r["id"] for r in HOLDOUT2}) == len(HOLDOUT2)
+    assert not {r["id"] for r in HOLDOUT2} & {r["id"] for r in HOLDOUT}
+    assert not {r["text"] for r in HOLDOUT2} & {r["text"] for r in HOLDOUT + V1}
+    for r in HOLDOUT2:
+        assert set(r["labels"]) <= set(score_mod.OPTIN_V2_CATEGORIES)
+        assert bool(r["labels"]) == (r["kind"] == "positive")
+    locales = {r["locale"] for r in HOLDOUT2}
+    assert len(locales) == 11
+    for cat in score_mod.OPTIN_V2_CATEGORIES:
+        assert {r["locale"] for r in HOLDOUT2 if cat in r["labels"]} == locales, cat
+    for loc in locales:
+        assert any(r["locale"] == loc and not r["labels"] for r in HOLDOUT2), loc
+
+
+@pytest.mark.parametrize("cat", score_mod.OPTIN_V2_CATEGORIES)
+def test_name_and_address_precision_at_least_095(cat):
+    # #351: recall work on names and addresses must keep precision >= 0.95
+    # on every set (detection and telemetry signal, not a blocking gate).
+    for metrics in (V1_METRICS, HOLDOUT_METRICS, HOLDOUT2_METRICS):
+        assert metrics[cat]["precision"] >= 0.95, cat
+
+
 def test_holdout_precision_floor():
     # Not a gate value from security; guards against a rule change that buys
     # recall with false positives on the hard negatives.
@@ -106,6 +141,16 @@ def test_holdout_precision_floor():
     "My name is Oliver",
     "Jag heter Gunnel",
     "Namn: Torbjörn Ek",
+    "Neem contact op met mevrouw Visser",   # lowercase title
+    "Bitte wenden Sie sich an Herrn Schulz",  # inflected title
+    "Proszę zadzwonić do pana Nowaka",      # inflected lowercase title
+    "Si prega di contattare il dott. Russo",
+    "Wysłać do Piotra Lewandowskiego",      # inflected given name
+    "Mitt navn er Strand",
+    "Ansprechpartner: Bauer",
+    "Med vänlig hälsning\nKarin",
+    "Kind regards,\nQuentin Blake",
+    "Prosjektet ledes av Bjørg Nilsen",     # wider given-name list
 ])
 def test_person_name(text):
     assert "person_name" in detect_pii_categories_extended(text)
@@ -117,6 +162,13 @@ def test_person_name(text):
     "Anna AB levererar",          # company form
     "Erik Monday standup",        # weekday
     "Summarise the meeting",
+    "Kontoret ligger i Karl Johans gate 22",   # street named after a person
+    "L'avenue Victor Hugo est fermée",
+    "with regards Quentin Blake",              # English sign-off needs , or a line break
+    "Kind regards, Customer Service",
+    "Viele Grüße aus Berlin",
+    "the pan is hot",
+    "Ask Claude Code to fix the test",          # product, not a person
 ])
 def test_not_person_name(text):
     assert "person_name" not in detect_pii_categories_extended(text)
@@ -135,6 +187,15 @@ def test_not_person_name(text):
     "ul. Długa 5, 00-238 Warszawa",
     "10 High Street, Bristol",
     "Postcode SW1A 1AA",
+    "Södra vägen 7",                       # separate street word (sv)
+    "Kaiser-Wilhelm-Straße 3",             # hyphenated
+    "Goethestr. 7",
+    "Via dei Mille 8",
+    "Strøget 2, 5000 Odense C",            # no street word, postcode and town
+    "Am Markt 5, 28195 Bremen",
+    "Kungsgatan 8B, 2 tr, 411 19 Göteborg",
+    "PO Box 123",
+    "Postfach 10 12 34",
 ])
 def test_postal_address(text):
     assert "postal_address" in detect_pii_categories_extended(text)
@@ -146,6 +207,8 @@ def test_postal_address(text):
     "Room 12 in the main building",
     "Via the portal 3 times",          # "Via" not followed by a capitalised name
     "Firmware 4.2.1",
+    "Put it in Box 3.",
+    "Room 12, 4000 people",            # postcode-like number, no town
 ])
 def test_not_postal_address(text):
     assert "postal_address" not in detect_pii_categories_extended(text)

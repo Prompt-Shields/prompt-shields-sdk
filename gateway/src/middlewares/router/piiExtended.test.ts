@@ -15,10 +15,15 @@ import * as path from 'path';
 import {
   detectPiiCategoriesExtended,
   GIVEN_NAMES,
+  LOWER_TITLES,
   NAME_CUES,
   NAME_LABELS,
   NOT_SURNAMES,
   PARTICLES,
+  SIGN_OFFS,
+  SIGN_OFFS_STRICT,
+  STREET_WORDS_AFTER,
+  STREET_WORDS_BEFORE,
   TITLES,
   VOCABULARY,
 } from './piiExtended';
@@ -50,6 +55,7 @@ const load = (name: string): Example[] =>
 const DATASETS: Record<string, Example[]> = {
   'dataset.v1.jsonl': load('dataset.v1.jsonl'),
   'dataset.optin.v1.jsonl': load('dataset.optin.v1.jsonl'),
+  'dataset.optin.v2.jsonl': load('dataset.optin.v2.jsonl'),
 };
 const THRESHOLDS = JSON.parse(
   fs.readFileSync(path.join(BENCH, 'thresholds.json'), 'utf8')
@@ -71,6 +77,11 @@ describe('opt-in PII detector: parity with the SDK', () => {
     expect(sorted(TITLES)).toEqual(lex.titles);
     expect(NAME_CUES).toEqual(lex.name_cues);
     expect(sorted(NAME_LABELS)).toEqual(lex.name_labels);
+    expect(sorted(LOWER_TITLES)).toEqual(lex.lower_titles);
+    expect(sorted(SIGN_OFFS)).toEqual(lex.sign_offs);
+    expect(sorted(SIGN_OFFS_STRICT)).toEqual(lex.sign_offs_strict);
+    expect(sorted(STREET_WORDS_AFTER)).toEqual(lex.street_words_after);
+    expect(sorted(STREET_WORDS_BEFORE)).toEqual(lex.street_words_before);
     expect(Object.keys(VOCABULARY).sort()).toEqual(Object.keys(lex.vocabulary));
     for (const [cat, v] of Object.entries(VOCABULARY)) {
       expect({
@@ -198,13 +209,19 @@ function report(title: string, counts: Record<string, Counts>): string {
 describe('opt-in PII detector: recall gate (benchmarks/pii)', () => {
   const v1 = score(DATASETS['dataset.v1.jsonl']);
   const holdout = score(DATASETS['dataset.optin.v1.jsonl'], OPTIN_CATEGORIES);
+  const holdout2 = score(DATASETS['dataset.optin.v2.jsonl'], [
+    'person_name',
+    'postal_address',
+  ]);
 
   if (process.env.PS_PII_BENCH_REPORT) {
     // eslint-disable-next-line no-console
     console.log(
       report('gateway opt-in, dataset.v1', v1) +
         '\n\n' +
-        report('gateway opt-in, held-out dataset.optin.v1', holdout)
+        report('gateway opt-in, held-out dataset.optin.v1', holdout) +
+        '\n\n' +
+        report('gateway opt-in, held-out dataset.optin.v2', holdout2)
     );
   }
 
@@ -215,6 +232,13 @@ describe('opt-in PII detector: recall gate (benchmarks/pii)', () => {
 
   test('held-out set: opt-in gate', () => {
     expect(gate(holdout, THRESHOLDS.opt_in.min_recall_holdout)).toEqual([]);
+  });
+
+  test('second held-out set: names and addresses gate, precision >= 0.95', () => {
+    expect(gate(holdout2, THRESHOLDS.opt_in.min_recall_holdout_v2)).toEqual([]);
+    for (const cat of ['person_name', 'postal_address']) {
+      expect(precision(holdout2[cat])).toBeGreaterThanOrEqual(0.95);
+    }
   });
 });
 
