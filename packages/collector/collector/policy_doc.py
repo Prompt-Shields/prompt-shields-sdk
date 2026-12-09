@@ -89,8 +89,9 @@ Sections today:
     spend budgets (#29), each a budget.v1 budget
     (schemas/budget/budget.v1.schema.json): a USD (``limit_usd``) or token
     (``limit_tokens``) limit per scope (global, business_unit, use_case,
-    owner, team, project, user, service, model) and UTC day, ISO week or
-    month, mode warn / downgrade / block. The gateway replaces the budgets of
+    owner, team, project, user, service, model, or ``tag:<key>``: the value
+    of the call's cost tag ``<key>``) and UTC day, ISO week or month, mode
+    warn / downgrade / block. The gateway replaces the budgets of
     PS_BUDGETS / PS_BUDGETS_FILE with them; the counter namespace stays the
     gateway's (PS_BUDGET_NAMESPACE), so it is not part of the section. The
     collector checks every budget as the SDK and the gateway do. Like
@@ -107,7 +108,8 @@ Sections today:
 
         {"id": "eng-monthly",              # budget.v1 id token, unique
          "scope": "team",                  # global, team, project, service, model,
-                                           # use_case, business_unit or tag:<key>
+                                           # use_case, business_unit, owner, user
+                                           # or tag:<key>
          "subject": "platform",            # not with global; "*" for each value
          "window": "month",                # day, week or month (UTC)
          "limit_usd": 5000,                # or limit_tokens
@@ -115,7 +117,10 @@ Sections today:
 
     ``tag:<key>`` needs the key in the tenant's ``settings.cost_tag_keys``
     (only those tags are kept in the rollups); the job skips the alert and
-    reports why otherwise. ``include_budgets`` (default true) also reports
+    reports why otherwise. ``owner`` is the asset's owner as reported
+    (X-PS-Owner / the SDK's ``owner``); ``user`` is the user id as sent (the
+    gateway's OIDC subject hash, the SDK's ``ps_metadata.user_id``).
+    ``include_budgets`` (default true) also reports
     the crossings of the ``budgets`` sections' USD and token budgets (warn
     share and limit) from the same rollups. Tenant-scope policies only.
 ``guardrails`` v1
@@ -592,6 +597,7 @@ BUDGET_KEYS = frozenset({"id", "scope", "subject", "window", "limit_usd",
 BUDGET_TOKEN = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 BUDGET_SCOPES = ("global", "business_unit", "use_case", "owner", "team",
                  "project", "user", "service", "model")
+# Plus tag:<key> (budget_alert_tag_key): the value of the call's cost tag.
 BUDGET_WINDOWS = ("day", "week", "month")
 BUDGET_MODES = ("warn", "downgrade", "block")
 MAX_BUDGETS = 500
@@ -616,13 +622,17 @@ def _budget(where: str, b: Any, problems: list[str]) -> str | None:
         problems.append(f"{where}.id must match {BUDGET_TOKEN.pattern}")
         bid = None
     scope = b.get("scope")
-    if scope not in BUDGET_SCOPES:
-        problems.append(f"{where}.scope must be one of {list(BUDGET_SCOPES)}")
+    valid_scope = scope in BUDGET_SCOPES or budget_alert_tag_key(scope) is not None
+    if not valid_scope:
+        problems.append(
+            f"{where}.scope must be one of {list(BUDGET_SCOPES)} or tag:<key> "
+            "(a cost tag key: lower-case letters, digits and _.:/-, not starting with ps:)"
+        )
     subject = b.get("subject")
     if scope == "global":
         if subject is not None:
             problems.append(f"{where}: a global budget has no subject")
-    elif scope in BUDGET_SCOPES and not (isinstance(subject, str) and subject):
+    elif valid_scope and not (isinstance(subject, str) and subject):
         problems.append(f'{where}.subject is required for scope "{scope}" ("*" for each value)')
     if b.get("window") not in BUDGET_WINDOWS:
         problems.append(f"{where}.window must be one of {list(BUDGET_WINDOWS)}")
@@ -679,7 +689,7 @@ def _budgets_v1(at: str, body: dict, problems: list[str]) -> None:
 BUDGET_ALERT_KEYS = frozenset({"id", "scope", "subject", "window", "limit_usd",
                                "limit_tokens", "thresholds"})
 BUDGET_ALERT_SCOPES = ("global", "team", "project", "service", "model",
-                       "use_case", "business_unit")
+                       "use_case", "business_unit", "owner", "user")
 BUDGET_ALERT_TAG_PREFIX = "tag:"
 # collector/cost_attribution.py TAG_KEY_RE (not imported: no database here).
 COST_TAG_KEY = re.compile(r"^[a-z0-9][a-z0-9_.:/-]{0,62}\Z")

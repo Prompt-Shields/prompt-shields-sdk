@@ -10,7 +10,9 @@
       { "id": "finance-weekly", "scope": "business_unit", "subject": "finance", "window": "week", "limit_usd": 100, "mode": "block" },
       { "id": "ml-team-monthly", "scope": "owner", "subject": "ml-team@example.com", "window": "month", "limit_usd": 200, "mode": "downgrade" },
       { "id": "data-team-tokens-daily", "scope": "team", "subject": "data", "window": "day", "limit_tokens": 1000000, "mode": "block" },
-      { "id": "per-project-monthly", "scope": "project", "subject": "*", "window": "month", "limit_usd": 500, "mode": "warn" }
+      { "id": "per-project-monthly", "scope": "project", "subject": "*", "window": "month", "limit_usd": 500, "mode": "warn" },
+      { "id": "env-prod-daily", "scope": "tag:env", "subject": "prod", "window": "day", "limit_usd": 20, "mode": "block" },
+      { "id": "per-cost-center-monthly", "scope": "tag:cost-center", "subject": "*", "window": "month", "limit_usd": 100, "mode": "downgrade" }
     ]
   },
   "vectors": [
@@ -75,6 +77,20 @@
       "attributes": { "team": "data", "project": "chatbot" },
       "spent": { "org-monthly": 10, "data-team-tokens-daily": 800000, "per-project-monthly": 450 },
       "expected": { "matched": ["org-monthly", "data-team-tokens-daily", "per-project-monthly"], "state": "warn", "budget_id": "data-team-tokens-daily", "action": "none", "ceiling_usd": null }
+    },
+    {
+      "id": "tag-budget-blocks",
+      "description": "A tag:<key> budget matches the call's tag of that key (tags as parsed per vectors/tags.json).",
+      "attributes": { "use_case": "chat", "tags": { "env": "prod", "cost-center": "cc-42" } },
+      "spent": { "org-monthly": 10, "per-use-case-daily": 5, "env-prod-daily": 20, "per-cost-center-monthly": 70 },
+      "expected": { "matched": ["org-monthly", "per-use-case-daily", "env-prod-daily", "per-cost-center-monthly"], "state": "exceeded", "budget_id": "env-prod-daily", "action": "block", "ceiling_usd": 30 }
+    },
+    {
+      "id": "tag-other-value-or-missing-key",
+      "description": "Another value of the key, or no tag with that key, does not match; the wildcard needs the key.",
+      "attributes": { "tags": { "env": "staging" } },
+      "spent": { "org-monthly": 10 },
+      "expected": { "matched": ["org-monthly"], "state": "ok", "action": "none", "ceiling_usd": null }
     }
   ]
 }

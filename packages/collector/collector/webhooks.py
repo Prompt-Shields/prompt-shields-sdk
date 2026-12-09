@@ -46,6 +46,13 @@ Events
                   cost tag (the showback groups), sent once after the month
                   ends by the same job. Subscribe with `spend.digest`; the
                   partner needs `usage:read` (the showback's scope).
+  spend.team_digest
+                  the same month's spend of one team, per project and
+                  calling service, naming the team's owners (principal id,
+                  email, display name) so the receiver can send it to them;
+                  one event per team with spend, sent with `spend.digest`.
+                  Subscribe with `spend.team_digest`; the partner needs
+                  `usage:read`.
   cost.reconciliation_gap
                   the monthly cost reconciliation
                   (collector.cost_reconciliation) flagged a gap between the
@@ -172,6 +179,7 @@ CREDENTIAL_ALERTS_SCOPE = "credential-alerts:read"
 BUDGET_THRESHOLD_CROSSED = "budget.threshold_crossed"
 SPEND_DIGEST = "spend.digest"
 SPEND_DIGEST_SCOPE = "usage:read"
+SPEND_TEAM_DIGEST = "spend.team_digest"
 # Cost reconciliation gaps (#348, collector.cost_reconciliation). Not a
 # default either; the partner needs the scope that lists the rows.
 COST_RECONCILIATION_GAP = "cost.reconciliation_gap"
@@ -184,6 +192,7 @@ SUBSCRIBABLE_EVENT_TYPES: tuple[str, ...] = (
     COST_RECONCILIATION_GAP,
     BUDGET_THRESHOLD_CROSSED,
     SPEND_DIGEST,
+    SPEND_TEAM_DIGEST,
 )
 EventType = Literal[
     "asset.created",
@@ -196,6 +205,7 @@ EventType = Literal[
     "cost.reconciliation_gap",
     "budget.threshold_crossed",
     "spend.digest",
+    "spend.team_digest",
 ]
 
 # Scope a partner must hold to receive each event type. Asset events carry
@@ -215,6 +225,7 @@ EVENT_SCOPES: dict[str, str] = {
     COST_RECONCILIATION_GAP: COST_RECONCILIATION_SCOPE,
     BUDGET_THRESHOLD_CROSSED: SPEND_ALERTS_SCOPE,
     SPEND_DIGEST: SPEND_DIGEST_SCOPE,
+    SPEND_TEAM_DIGEST: SPEND_DIGEST_SCOPE,
 }
 
 
@@ -871,7 +882,7 @@ async def enqueue_tenant_event(
 ) -> int:
     """Queue one event that is not about an asset (``spend.anomaly``,
     ``cost.reconciliation_gap``, ``budget.threshold_crossed``,
-    ``spend.digest``) to every eligible
+    ``spend.digest``, ``spend.team_digest``) to every eligible
     subscription of the tenant that names it and whose partner holds the
     event's scope. Does not commit. Returns the number of deliveries queued.
     """
