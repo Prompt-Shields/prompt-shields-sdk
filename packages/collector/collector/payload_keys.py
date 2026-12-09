@@ -90,24 +90,8 @@ def _utcnow() -> datetime:
 
 def kek_configured() -> bool:
     """Whether the credential vault's KEK provider can wrap a new data key
-    (checked without calling it)."""
-    try:
-        provider = kms.active_provider()
-    except kms.KeyProviderNotConfigured:
-        return False
-    if isinstance(provider, kms.LocalKeyProvider):
-        try:
-            return bool(provider._ring())
-        except secret_keyring.KeyringNotConfigured:
-            return False
-    if isinstance(provider, kms.VaultTransitProvider):
-        return provider.key is not None and provider.addr is not None
-    if isinstance(
-        provider, (kms.AzureKeyVaultProvider, kms.AwsKmsProvider, kms.GcpKmsProvider)
-    ):
-        return provider.key is not None
-    configured = getattr(provider, "configured", None)
-    return bool(configured()) if callable(configured) else True
+    (checked without calling it). See kms.kek_configured."""
+    return kms.kek_configured()
 
 
 def legacy_keyring_ready() -> bool:
