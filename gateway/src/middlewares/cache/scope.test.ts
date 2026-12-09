@@ -415,3 +415,26 @@ describe('cache key is scoped to the caller', () => {
     ).toBe('HIT');
   });
 });
+
+describe('pseudonymisation in the cache scope (#350)', () => {
+  const base = {
+    provider: 'openai',
+    providerOption: { provider: 'openai', apiKey: 'sk-a' },
+    requestHeaders: {},
+    endpoint: 'chatComplete',
+    requestURL: 'https://api.openai.com/v1/chat/completions',
+  };
+  test('pseudonymised and plain calls, and categories, never share a scope', async () => {
+    const plain = await computeCacheScope(base);
+    const all = await computeCacheScope({ ...base, pseudonymisation: '*' });
+    const email = await computeCacheScope({
+      ...base,
+      pseudonymisation: 'email',
+    });
+    expect(new Set([plain, all, email]).size).toBe(3);
+    // Without it, the scope is what it was.
+    expect(
+      await computeCacheScope({ ...base, pseudonymisation: undefined })
+    ).toBe(plain);
+  });
+});

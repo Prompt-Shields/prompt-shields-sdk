@@ -131,6 +131,12 @@ export interface CacheScopeInput {
   endpoint?: string;
   requestURL?: string;
   forwardHeaders?: string[];
+  /**
+   * PS fork (#350): the pseudonymisation in force for the call
+   * (PSEUDONYMISATION_CACHE_SCOPE_KEY), so pseudonymised and plain calls
+   * never share entries. Absent: the scope is as before.
+   */
+  pseudonymisation?: string;
 }
 
 /**
@@ -146,6 +152,7 @@ export const computeCacheScope = async ({
   endpoint,
   requestURL,
   forwardHeaders,
+  pseudonymisation,
 }: CacheScopeInput): Promise<string> => {
   const ambientAws = ['assumedRole', 'serviceRole'].includes(
     providerOption?.awsAuthType
@@ -163,6 +170,7 @@ export const computeCacheScope = async ({
       // Always the full upstream URL: with no credentials (e.g. a keyless
       // self-hosted model) two custom hosts must not share entries.
       upstream: requestURL ?? '',
+      ...(pseudonymisation ? { pseudonymisation } : {}),
     })
   );
 };

@@ -377,19 +377,29 @@ async def test_one_policy_per_binding_and_unique_names(env):
     assert [p["name"] for p in listed] == ["team-eng"]
 
 
-async def test_pseudonymisation_only_in_the_tenant_policy(env):
-    """#350: gateways apply the tenant-wide section only, so a team or project
-    policy cannot carry it (nothing would enforce it)."""
+async def test_pseudonymisation_in_team_policies_only_turns_it_on(env):
+    """#350: a team or project policy may turn pseudonymisation on (it adds to
+    the tenant's), never off; the bundle marks such entries
+    `pseudonymisation_scoped` so gateways that cannot apply them refuse it."""
     c, boot = env["c"], env["boot"]
-    doc = {"schema": "ps-policy.v1", "sections": {"pseudonymisation": {"version": 1, "enabled": True}}}
+    on = {"schema": "ps-policy.v1", "sections": {"pseudonymisation": {"version": 1, "enabled": True}}}
+    off = {"schema": "ps-policy.v1", "sections": {"pseudonymisation": {"version": 1, "enabled": False}}}
     team = await _post(c, boot, "/teams", {"name": "eng"})
-    bad = {"name": "t", "scope": "team", "team_id": team["id"], "document": doc}
+    bad = {"name": "t", "scope": "team", "team_id": team["id"], "document": off}
     err = await _post(c, boot, "/policies", bad, 422)
-    assert "tenant" in str(err)
+    assert "only turn" in str(err)
     t = await _post(c, boot, "/policies", {"name": "t", "scope": "team", "team_id": team["id"]})
-    await _post(c, boot, f"/policies/{t['id']}/versions", {"document": doc}, 422)
+    await _post(c, boot, f"/policies/{t['id']}/versions", {"document": off}, 422)
     assert (await c.get(f"{A}/policies/{t['id']}/versions", headers=H(boot))).json()["data"] == []
-    await _post(c, boot, "/policies", {"name": "all", "scope": "tenant", "document": doc, "activate": True})
+    await _post(c, boot, f"/policies/{t['id']}/versions", {"document": on})
+    await _post(c, boot, f"/policies/{t['id']}/activate", {"version": 1}, 200)
+    await _post(c, boot, "/policies", {"name": "all", "scope": "tenant", "document": off, "activate": True})
+    key = await _policy_key(c, boot)
+    bundle = (await c.get("/api/v1/policy/effective", headers=H(key))).json()
+    assert "required" not in bundle["tenant"]
+    entry = bundle["teams"][team["id"]]
+    assert entry["sections"]["pseudonymisation"] == on["sections"]["pseudonymisation"]
+    assert entry["required"] == ["pseudonymisation", "pseudonymisation_scoped"]
 
 
 async def test_team_and_project_with_a_policy_cannot_be_deleted(env):
