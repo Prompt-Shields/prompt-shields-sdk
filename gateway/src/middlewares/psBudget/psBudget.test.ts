@@ -692,6 +692,59 @@ describe('downgrade', () => {
     expect(seen[0].budget.action).toBe('none');
   });
 
+  test('a config that overrides the model cannot undo a downgrade (#343)', async () => {
+    const store = install([team]);
+    await spend(store, key('use_case', 'rag'), 1);
+    const { app, seen } = makeApp({ policy: SOVEREIGN });
+    const res = await post(
+      app,
+      {
+        'x-ps-use-case': 'rag',
+        'x-portkey-config': JSON.stringify({
+          strategy: { mode: 'fallback' },
+          targets: [
+            { provider: 'openai', override_params: { model: 'eu-large' } },
+          ],
+        }),
+      },
+      body('eu-small')
+    );
+    expect(res.status).toBe(429);
+    expect(((await res.json()) as any).error.code).toBe(
+      'budget_downgrade_unavailable'
+    );
+    expect(seen).toHaveLength(0);
+  });
+
+  test('a model budget matches the model a config overrides to (#343)', async () => {
+    const store = install([
+      {
+        id: 'large',
+        scope: 'model',
+        subject: 'eu-large',
+        window: 'month',
+        limit_usd: 1,
+        mode: 'block',
+      },
+    ]);
+    await spend(store, key('model', 'eu-large'), 1);
+    const { app, seen } = makeApp({ policy: SOVEREIGN });
+    const config = JSON.stringify({
+      provider: 'openai',
+      api_key: 'sk',
+      override_params: { model: 'eu-large' },
+    });
+    const res = await post(
+      app,
+      { 'x-portkey-config': config },
+      body('eu-small')
+    );
+    expect(res.status).toBe(429);
+    expect(((await res.json()) as any).error.budget_id).toBe('large');
+    expect(seen).toHaveLength(0);
+    expect((await post(app, {}, body('eu-small'))).status).toBe(200);
+  });
+
   test('a budget with room left keeps the requested model', async () => {
     install([{ ...team, limit_usd: 100 }]);
     const { app, seen } = makeApp({ policy: SOVEREIGN });
