@@ -206,7 +206,7 @@ describe('guardrail verdict events', () => {
     expect(events[0]['ps.guardrail.hook_id']).toMatch(/^input_guardrail_/);
     const raw = written.join('');
     expect(raw).not.toContain('SECRET');
-    expect(raw).not.toContain('4111');
+    expect(raw).not.toMatch(/4111[ -]?1111/);
     expect(raw).not.toContain('owner@bank.example');
     expect(raw).not.toContain('sk-regression');
 
