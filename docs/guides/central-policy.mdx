@@ -226,7 +226,11 @@ What the gateway does with it:
   tenant setting, not a policy section, so it is changed with
   `PUT /api/v1/admin/payload-logging`, not with a policy version; a change
   still changes the bundle's ETag. The gateway posts payloads and sets
-  `x-ps-logging: full` from it.
+  `x-ps-logging: full` from it. Projects with a payload logging setting of
+  their own add a top-level `payload_logging_projects` object (project id
+  to setting, `{"mode": "off"}` for a project that logs nothing), applied
+  only to calls whose virtual key is bound to the project, never to a
+  project named in `X-PS-Project`.
 - Telemetry events carry `policy_version`: the effective version of the
   project, else the team, the call names in `X-PS-Project` / `X-PS-Team` when
   the bundle has an entry for it (`default@3+team-eu@2`), else the tenant's

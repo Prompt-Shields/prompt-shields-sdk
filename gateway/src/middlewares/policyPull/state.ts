@@ -30,8 +30,10 @@
  *     (../psGuardrails).
  * Also, outside the sections, the bundle's top-level `payload_logging`
  * (#352): the tenant's payload logging setting, present only while it is
- * not off (../psPayloadLogging). Malformed, it refuses the bundle like a bad
- * section.
+ * not off (../psPayloadLogging), and `payload_logging_projects`: projects'
+ * own settings, applied to calls whose credential binds them to the project
+ * (centralPayloadLoggingFor). Malformed, either refuses the bundle like a
+ * bad section.
  * A section the central policy does not have falls back to the local
  * setting. Team and project entries are validated (so a bad one never
  * becomes active later). Their `rate_limits`, `guardrails` and `budgets`
@@ -67,6 +69,7 @@ import { PriceBook, parsePricesSection } from './prices';
 import { parseRateLimitSection, RateLimitConfig } from '../psRateLimit/config';
 import {
   parsePayloadLoggingSetting,
+  parseProjectPayloadLogging,
   PayloadLoggingSetting,
 } from '../psPayloadLogging/config';
 
@@ -162,6 +165,11 @@ export interface CentralPolicy {
   rateLimits?: CentralRateLimits;
   /** The tenant's payload logging setting (#352), absent while off. */
   payloadLogging?: PayloadLoggingSetting;
+  /**
+   * Projects' own payload logging settings (#352), by project id; null for
+   * a project that logs nothing. Applied only to credential-bound projects.
+   */
+  projectPayloadLogging?: Record<string, PayloadLoggingSetting | null>;
   /** Team id -> its entry (name, effective version, budgets). */
   teamEntries?: Record<string, PolicyEntry>;
   /** Project id -> its entry (name, team, effective version, budgets). */
@@ -353,6 +361,23 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
       );
     }
   }
+  let projectPayloadLogging:
+    | Record<string, PayloadLoggingSetting | null>
+    | undefined;
+  if (
+    raw.payload_logging_projects !== undefined &&
+    raw.payload_logging_projects !== null
+  ) {
+    try {
+      projectPayloadLogging = parseProjectPayloadLogging(
+        raw.payload_logging_projects
+      );
+    } catch (err) {
+      throw new PolicyBundleError(
+        `$.payload_logging_projects: ${(err as Error).message}`
+      );
+    }
+  }
   return {
     version: raw.tenant.version ?? undefined,
     etag,
@@ -378,6 +403,9 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
       ? projectPseudonymisation
       : undefined,
     ...(payloadLogging ? { payloadLogging } : {}),
+    ...(projectPayloadLogging && Object.keys(projectPayloadLogging).length
+      ? { projectPayloadLogging }
+      : {}),
     ignored: tenant.ignored,
     teams,
     projects,
@@ -570,6 +598,24 @@ export function activePolicyVersion(): string | undefined {
 /** The tenant's payload logging setting (#352), if it is on. */
 export function centralPayloadLogging(): PayloadLoggingSetting | undefined {
   return active?.payloadLogging;
+}
+
+/**
+ * Whose payload logging setting applies to a call of `project` (#352):
+ * the project's own when the bundle has one (`scope` is the project id),
+ * else the tenant's (`scope` ''). `setting` is undefined while that one is
+ * off. Callers pass only a credential-bound project id (a virtual key's
+ * binding), never X-PS-Project: a project's setting may log more than the
+ * tenant's, so a caller who could name the project could widen logging.
+ */
+export function centralPayloadLoggingFor(project?: string): {
+  scope: string;
+  setting: PayloadLoggingSetting | undefined;
+} {
+  const own = active?.projectPayloadLogging;
+  if (project && own && Object.prototype.hasOwnProperty.call(own, project))
+    return { scope: project, setting: own[project] ?? undefined };
+  return { scope: '', setting: active?.payloadLogging };
 }
 
 /**

@@ -3397,6 +3397,54 @@ components:
           description: Payload retention in days; null or absent uses the default
       required: [mode]
 
+    PutProjectPayloadLoggingRequest:
+      type: object
+      additionalProperties: false
+      description: A project's own setting; retention stays the tenant's
+      properties:
+        mode:
+          $ref: '#/components/schemas/PayloadLoggingMode'
+        sample_rate:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 1
+        on_error_only:
+          type: boolean
+          default: false
+        routes:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            pattern: '^[\x21-\x7e]{1,256}$'
+          default: []
+      required: [mode]
+
+    ProjectPayloadLoggingSettings:
+      type: object
+      description: What a project's calls are logged under
+      properties:
+        project_id:
+          type: string
+          format: uuid
+        inherited:
+          type: boolean
+          description: True when the project has no setting of its own and the tenant's applies
+        mode:
+          $ref: '#/components/schemas/PayloadLoggingMode'
+        sample_rate:
+          type: number
+          minimum: 0
+          maximum: 1
+        on_error_only:
+          type: boolean
+        routes:
+          type: array
+          items:
+            type: string
+      required: [project_id, inherited, mode, sample_rate, on_error_only, routes]
+
     LegalHold:
       type: object
       properties:
@@ -3452,6 +3500,14 @@ components:
           type: integer
           minimum: 0
           description: The response's size when `response` is left out (null); otherwise measured from `response`
+        project_id:
+          type: string
+          format: uuid
+          description: The call's project (the gateway sends its virtual key's project, never a caller-declared one). Its own setting applies when it has one, but a setting that logs more than the tenant's applies only when the posting key also holds `virtual-keys:resolve` (the gateway's credential); for other keys only an equal or narrower project setting applies, else the tenant's. An id that is not one of the tenant's projects is ignored
+        refused_by:
+          type: string
+          enum: [guardrails, budget, rate_limit]
+          description: The gateway refused the call before it ran. Stored as a `metadata` row whatever the mode; content sent with it is discarded unread
       required: [call_id]
 
     PayloadIngestResult:
@@ -3473,7 +3529,12 @@ components:
           additionalProperties:
             type: integer
           description: Spans replaced per category (`email`, `card`, `iban`, `ssn`, `phone`, `ip_address`)
-      required: [call_id, stored, mode, reason, redactions]
+        project_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The project whose own setting applied (null when the tenant's did)
+      required: [call_id, stored, mode, reason, redactions, project_id]
 
     CallPayload:
       type: object
@@ -3503,13 +3564,23 @@ components:
           additionalProperties:
             type: integer
           description: Spans replaced per category, never the values
+        project_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The call's project, when the sender named one of the tenant's projects
+        refused_by:
+          type: string
+          nullable: true
+          enum: [guardrails, budget, rate_limit, null]
+          description: Set when the gateway refused the call before it ran (a `metadata` row, never with content)
         request:
           nullable: true
           description: The logged request (redacted in `redacted` mode); null in `metadata` mode
         response:
           nullable: true
           description: The logged response; null in `metadata` mode
-      required: [call_id, mode, received_at, route, status_code, error, request_bytes, response_bytes, redactions, request, response]
+      required: [call_id, mode, received_at, route, status_code, error, request_bytes, response_bytes, redactions, project_id, refused_by, request, response]
 
     EraseUserRequest:
       type: object
@@ -5991,6 +6062,10 @@ paths:
         tenant-salted hash. While the mode is `full` the response carries
         `x-ps-logging: full`. The tenant is the ingest key's. Counts against
         the tenant's `events` ingest limit, apart from `/ingest/events`.
+        With `project_id`, the project's own setting applies when it has
+        one; a setting wider than the tenant's only for a key that also
+        holds `virtual-keys:resolve` (the gateway's). With `refused_by` (a call the gateway refused before it ran),
+        only metadata is stored, whatever the mode.
       security:
         - TenantApiKey: []
       requestBody:
@@ -11722,6 +11797,105 @@ paths:
           description: '`redacted` or `full` with neither a credential vault KEK nor `PS_WEBHOOK_SECRET_KEYS` on the collector'
         '422':
           description: Invalid setting
+
+  /api/v1/admin/projects/{project_id}/payload-logging:
+    parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getProjectPayloadLogging
+      tags: [Admin]
+      summary: Get a project's payload logging setting
+      description: |
+        What the project's calls are logged under: its own setting, or the
+        tenant's (`inherited: true`). A call's project is the one bound to
+        its virtual key, never a caller-declared `X-PS-Project`.
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:privacy
+      responses:
+        '200':
+          description: The setting
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectPayloadLoggingSettings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: putProjectPayloadLogging
+      tags: [Admin]
+      summary: Set a project's own payload logging setting
+      description: |
+        Replaces the project's own setting, which then replaces the
+        tenant's for the project's calls (retention stays the tenant's).
+        The same rules as the tenant setting: `full` needs a tenant owner,
+        `redacted` and `full` need the credential vault KEK (or
+        `PS_WEBHOOK_SECRET_KEYS`), and every change writes a
+        `payload_logging.set` row (target `project`) to the audit trail.
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:privacy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PutProjectPayloadLoggingRequest'
+      responses:
+        '200':
+          description: The project's setting now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectPayloadLoggingSettings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: '`redacted` or `full` with neither a credential vault KEK nor `PS_WEBHOOK_SECRET_KEYS` on the collector'
+        '422':
+          description: Invalid setting
+    delete:
+      operationId: deleteProjectPayloadLogging
+      tags: [Admin]
+      summary: Remove a project's own payload logging setting
+      description: |
+        The project inherits the tenant's setting again. While the tenant
+        logs in `full`, only a tenant owner may remove a project setting
+        that logs less (it would turn full logging on for the project).
+        Audited as `payload_logging.set` (mode `inherit`) when the project
+        had a setting.
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:privacy
+      responses:
+        '200':
+          description: The project's setting now (inherited)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectPayloadLoggingSettings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/admin/legal-hold:
     get:

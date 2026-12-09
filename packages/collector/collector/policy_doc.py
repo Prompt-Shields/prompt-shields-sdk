@@ -194,6 +194,22 @@ ones the collector would drop. Gateways that predate it ignore the key.
 Being part of the bundle, a change of the setting changes the ETag; the
 collector still reads the setting on every ``/ingest/payloads`` request, so
 turning logging off stops writes at once whatever a gateway last pulled.
+
+``payload_logging_projects`` (only while a project has a setting of its
+own) maps project id to that project's setting, which replaces the
+tenant's for the project's calls; ``{"mode": "off"}`` for a project that
+logs nothing::
+
+    "payload_logging_projects": {"<project id>": {"mode": "full", ...,
+                                                   "sample_key": "<tenant id>"}}
+
+The gateway applies an entry only to a call whose project comes from its
+credential (a virtual key's binding), never from a caller's X-PS-Project
+header (which could otherwise pick a project that logs more), and posts
+that project id with the payload. The collector applies a project setting
+wider than the tenant's only for a posting key holding
+``virtual-keys:resolve`` (the gateway's), equal or narrower ones for any
+key (collector/payload_policy.py effective_config). Gateways that predate it ignore the key and use the tenant's.
 """
 
 from __future__ import annotations
@@ -1147,13 +1163,16 @@ def build_bundle(
     teams: Mapping[str, tuple[str, ActivePolicy | None]],
     projects: Mapping[str, tuple[str, str, ActivePolicy | None]],
     payload_logging: Mapping[str, Any] | None = None,
+    payload_logging_projects: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict:
     """The bundle: ``teams`` is team id -> (name, its active policy);
     ``projects`` is project id -> (name, team id, its active policy).
     Entries with nothing of their own (or, for a project, from its team)
     are left out. ``payload_logging`` (the tenant's setting for gateways,
     see the module docstring) is added only when given and not ``off``, so
-    the bundle of a tenant without payload logging is unchanged."""
+    the bundle of a tenant without payload logging is unchanged.
+    ``payload_logging_projects`` (project id -> the project's own setting)
+    is added only when a project has one."""
     out_teams: dict[str, dict] = {}
     for team_id, (name, policy) in teams.items():
         if policy is not None:
@@ -1176,6 +1195,10 @@ def build_bundle(
     }
     if payload_logging and payload_logging.get("mode", "off") != "off":
         out["payload_logging"] = dict(payload_logging)
+    if payload_logging_projects:
+        out["payload_logging_projects"] = {
+            k: dict(v) for k, v in sorted(payload_logging_projects.items())
+        }
     return out
 
 

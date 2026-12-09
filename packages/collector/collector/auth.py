@@ -180,4 +180,7 @@ async def resolve_tenant(request: Request, *scopes: str) -> UUID:
             db=db,
         )
         raise insufficient_scope(missing)
+    # What the key may do, for routes that trust some keys more (e.g.
+    # /ingest/payloads and a gateway's credential-bound project_id).
+    request.state.tenant_key_scopes = frozenset(candidate.scopes)
     return candidate.tenant_id

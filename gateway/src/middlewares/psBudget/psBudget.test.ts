@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { refusalOf } from '../psPayloadLogging/refused';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { budgetState, decide, matchBudgets, psBudget, Status } from './index';
@@ -366,6 +367,33 @@ describe('psBudget middleware', () => {
     expect(defaultRegistry.render()).toMatch(
       /ps_gateway_budget_decisions_total\{budget="support",state="exceeded",action="block"\} \d+/
     );
+  });
+
+  test('a blocked call is marked for payload logging (#352)', async () => {
+    const store = install([
+      {
+        id: 'support',
+        scope: 'use_case',
+        subject: 'support',
+        window: 'month',
+        limit_usd: 1,
+        mode: 'block',
+      },
+    ]);
+    await spend(store, key('use_case', 'support'), 1);
+    const marks: unknown[] = [];
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      await next();
+      marks.push(refusalOf(c));
+    });
+    app.use('*', psBudget({ now: () => NOW }));
+    app.post('/v1/chat/completions', (c) =>
+      c.json({ model: 'gpt-4o-mini', usage: USAGE })
+    );
+    expect((await post(app, { 'x-ps-use-case': 'support' })).status).toBe(429);
+    expect((await post(app, { 'x-ps-use-case': 'other' })).status).toBe(200);
+    expect(marks).toEqual(['budget', undefined]);
   });
 
   test('block: concurrent calls see each other through reservations', async () => {

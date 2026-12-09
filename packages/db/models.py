@@ -536,7 +536,14 @@ class Team(Base):
 
 
 class Project(Base):
-    """A project owned by a team (#338)."""
+    """A project owned by a team (#338).
+
+    ``payload_logging`` is the project's own payload logging setting
+    (#352; collector.payload_policy), which replaces the tenant's for the
+    project's calls; NULL inherits the tenant's. Set only through
+    ``PUT /api/v1/admin/projects/{id}/payload-logging`` (full logging needs
+    an owner, every change is audited).
+    """
 
     __tablename__ = "projects"
 
@@ -545,6 +552,7 @@ class Project(Base):
     team_id = Column(UUID(as_uuid=True), ForeignKey("teams.id"), nullable=False)
     name = Column(Text, nullable=False)
     description = Column(Text)
+    payload_logging = Column(JSONB)
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(TIMESTAMP(timezone=True))
 
@@ -1504,6 +1512,11 @@ class CallPayload(Base):
     ``redactions`` counts replaced spans per category, never values.
     ``user_id_hash`` is the end user's id hashed with the tenant's salt,
     as ``ai_usage_events.user_id_hash`` is, so erasure by user finds it.
+    ``project_id`` is the call's project (one of the tenant's, as the
+    gateway took it from the caller's virtual key) whose setting, or the
+    tenant's, applied. ``refused_by`` (``guardrails``, ``budget`` or
+    ``rate_limit``) marks a call the gateway refused before it ran: such a
+    row is always ``metadata`` (no content, whatever the mode).
     One row per (tenant, ``call_id``). Purged after the tenant's payload
     retention (default 30 days) unless the tenant is on legal hold.
     """
@@ -1526,9 +1539,16 @@ class CallPayload(Base):
     ciphertext = Column(Text)
     user_id_hash = Column(Text)
     object_key = Column(Text)
+    project_id = Column(UUID(as_uuid=True))
+    refused_by = Column(Text)
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "call_id", name="ux_call_payloads_call"),
+        CheckConstraint(
+            "refused_by IS NULL OR (refused_by IN ('guardrails', 'budget', 'rate_limit') "
+            "AND mode = 'metadata' AND ciphertext IS NULL AND object_key IS NULL)",
+            name="ck_call_payloads_refused_metadata",
+        ),
         Index("ix_call_payloads_tenant_received", "tenant_id", "received_at"),
         Index(
             "ix_call_payloads_tenant_user",

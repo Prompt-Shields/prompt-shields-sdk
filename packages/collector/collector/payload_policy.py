@@ -1,5 +1,7 @@
 """Payload logging policy (#352): the tenant's setting, payload retention
-and legal hold, read from ``tenants.settings``.
+and legal hold, read from ``tenants.settings``, and a project's own setting
+(``projects.payload_logging``), which replaces the tenant's for that
+project's calls.
 
 Kept apart from collector.payload_logging (routes, storage) so retention
 and erasure can use it without importing the API modules. See that module
@@ -15,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from db.models import Tenant
+from db.models import Project, Tenant
 from sqlalchemy import select
 
 from collector.config import settings
@@ -27,6 +29,9 @@ MAX_ROUTES = 50
 MIN_RETENTION_DAYS = 1
 MAX_RETENTION_DAYS = 36500
 ROUTE_RE = re.compile(r"[\x21-\x7e]{1,256}")
+# What refused a call before it ran (gateway guardrails, budgets, rate
+# limits): such calls are logged as metadata only, never with content.
+REFUSALS = ("guardrails", "budget", "rate_limit")
 
 
 @dataclass(frozen=True)
@@ -71,7 +76,27 @@ def config_from_settings(tenant_settings: Any) -> PayloadLoggingConfig:
     ``off``: a bad setting never turns logging on or widens it."""
     if not isinstance(tenant_settings, dict):
         return OFF
-    raw = tenant_settings.get(SETTINGS_KEY)
+    return parse_config(tenant_settings.get(SETTINGS_KEY))
+
+
+def project_config(raw: Any) -> PayloadLoggingConfig | None:
+    """A project's own setting (``projects.payload_logging``), or None when
+    it has none and inherits the tenant's. An invalid one is ``off`` (it
+    never widens logging). Retention stays the tenant's: a project setting
+    carries none."""
+    if raw is None:
+        return None
+    config = parse_config(raw)
+    return PayloadLoggingConfig(
+        mode=config.mode,
+        sample_rate=config.sample_rate,
+        on_error_only=config.on_error_only,
+        routes=config.routes,
+    )
+
+
+def parse_config(raw: Any) -> PayloadLoggingConfig:
+    """A stored setting object; anything invalid is ``off``."""
     if not isinstance(raw, dict) or raw.get("mode") not in MODES:
         return OFF
     rate = raw.get("sample_rate", 1.0)
@@ -147,3 +172,82 @@ async def held_tenant_ids(db) -> set[UUID]:
     """Tenants on legal hold: every purge skips them."""
     rows = (await db.execute(select(Tenant.id, Tenant.settings))).all()
     return {tid for tid, tenant_settings in rows if on_legal_hold(tenant_settings or {})}
+
+
+MODE_RANK = {mode: i for i, mode in enumerate(MODES)}
+
+
+def _route_covered(pattern: str, patterns: tuple[str, ...]) -> bool:
+    """Whether every route ``pattern`` matches is matched by ``patterns``."""
+    if not patterns:
+        return True
+    if pattern.endswith("*"):
+        prefix = pattern[:-1]
+        return any(p.endswith("*") and prefix.startswith(p[:-1]) for p in patterns)
+    return route_logged(pattern, patterns)
+
+
+def narrower_or_equal(project: PayloadLoggingConfig, tenant: PayloadLoggingConfig) -> bool:
+    """Whether ``project`` logs nothing ``tenant`` would not: no higher mode,
+    no larger sample (the same hash, so a subset), not dropping
+    ``on_error_only``, and only routes the tenant logs."""
+    if project.mode == "off":
+        return True
+    if tenant.mode == "off" or MODE_RANK[project.mode] > MODE_RANK[tenant.mode]:
+        return False
+    if project.sample_rate > tenant.sample_rate:
+        return False
+    if tenant.on_error_only and not project.on_error_only:
+        return False
+    if tenant.routes and not project.routes:
+        return False
+    return all(_route_covered(p, tenant.routes) for p in project.routes)
+
+
+@dataclass(frozen=True)
+class EffectiveConfig:
+    """The setting a call is logged under: its project's own, else the
+    tenant's. ``project_id`` is the call's project when it is one of the
+    tenant's (whether or not it has a setting of its own); ``from_project``
+    says whose setting applies; ``widening_refused`` that the project's own
+    setting logs more than the tenant's and the sender was not trusted to
+    apply it (the tenant's applied instead)."""
+
+    config: PayloadLoggingConfig
+    tenant_settings: dict
+    project_id: UUID | None = None
+    from_project: bool = False
+    widening_refused: bool = False
+
+
+async def effective_config(
+    db, tenant_id: UUID, project_id: UUID | None = None, *, trusted: bool = False
+) -> EffectiveConfig:
+    """Read now (no cache), so a change applies to the next call. A project
+    id that is not one of the tenant's is ignored (the tenant's setting
+    applies). A project setting that logs more than the tenant's
+    (narrower_or_equal) applies only when ``trusted``: the sender's key is
+    the gateway's (it holds ``virtual-keys:resolve``, so its project_id
+    comes from a virtual key's binding). Any other ingest key can name any
+    project, so for it the tenant's setting applies instead."""
+    tenant_settings = (
+        await db.execute(select(Tenant.settings).where(Tenant.id == tenant_id))
+    ).scalar_one_or_none() or {}
+    tenant_config = config_from_settings(tenant_settings)
+    if project_id is None:
+        return EffectiveConfig(tenant_config, tenant_settings)
+    row = (
+        await db.execute(
+            select(Project.id, Project.payload_logging).where(
+                Project.tenant_id == tenant_id, Project.id == project_id
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        return EffectiveConfig(tenant_config, tenant_settings)
+    own = project_config(row.payload_logging)
+    if own is None:
+        return EffectiveConfig(tenant_config, tenant_settings, row.id)
+    if not trusted and not narrower_or_equal(own, tenant_config):
+        return EffectiveConfig(tenant_config, tenant_settings, row.id, widening_refused=True)
+    return EffectiveConfig(own, tenant_settings, row.id, from_project=True)

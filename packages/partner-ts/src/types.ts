@@ -1607,6 +1607,13 @@ export interface CallPayload {
   responseBytes: number;
   /** Spans replaced per category (`email`, `card`, `ip_address`, ...), kept as sent. */
   redactions: Record<string, number>;
+  /** The call's project, when the sender named one of the tenant's projects. */
+  projectId: string | null;
+  /**
+   * Set when the gateway refused the call before it ran (`guardrails`,
+   * `budget` or `rate_limit`): a `metadata` row, never with content.
+   */
+  refusedBy: 'guardrails' | 'budget' | 'rate_limit' | null;
   /** The logged request, kept as sent (PII replaced in `redacted` mode); null in `metadata` mode. */
   request: unknown;
   /** The logged response; null in `metadata` mode. */

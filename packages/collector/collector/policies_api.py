@@ -669,21 +669,27 @@ async def effective_bundle(db: AsyncSession, tenant_id: UUID) -> dict:
             await db.execute(select(Team.id, Team.name).where(Team.tenant_id == tenant_id))
         ).all()
     }
+    project_rows = (
+        await db.execute(
+            select(
+                Project.id, Project.name, Project.team_id, Project.payload_logging
+            ).where(Project.tenant_id == tenant_id)
+        )
+    ).all()
     projects = {
-        str(p.id): (p.name, str(p.team_id), by_project.get(str(p.id)))
-        for p in (
-            await db.execute(
-                select(Project.id, Project.name, Project.team_id).where(
-                    Project.tenant_id == tenant_id
-                )
-            )
-        ).all()
+        str(p.id): (p.name, str(p.team_id), by_project.get(str(p.id))) for p in project_rows
     }
     tenant_settings = (
         await db.execute(select(Tenant.settings).where(Tenant.id == tenant_id))
     ).scalar_one_or_none()
     return policy_doc.build_bundle(
-        tenant, teams, projects, gateway_payload_logging(tenant_id, tenant_settings)
+        tenant,
+        teams,
+        projects,
+        gateway_payload_logging(tenant_id, tenant_settings),
+        gateway_project_payload_logging(
+            tenant_id, {str(p.id): p.payload_logging for p in project_rows}
+        ),
     )
 
 
@@ -694,6 +700,12 @@ def gateway_payload_logging(tenant_id: UUID, tenant_settings: Any) -> dict | Non
     config = payload_policy.config_from_settings(tenant_settings)
     if config.mode == "off":
         return None
+    return _gateway_setting(tenant_id, config)
+
+
+def _gateway_setting(tenant_id: UUID, config: payload_policy.PayloadLoggingConfig) -> dict:
+    if config.mode == "off":
+        return {"mode": "off"}
     return {
         "mode": config.mode,
         "sample_rate": config.sample_rate,
@@ -701,6 +713,23 @@ def gateway_payload_logging(tenant_id: UUID, tenant_settings: Any) -> dict | Non
         "routes": list(config.routes),
         "sample_key": str(tenant_id),
     }
+
+
+def gateway_project_payload_logging(
+    tenant_id: UUID, project_settings: dict[str, Any]
+) -> dict[str, dict] | None:
+    """Project id -> the project's own payload logging setting (#352), for
+    projects that have one (``{"mode": "off"}`` for a project that logs
+    nothing while the tenant does), or None when no project has one. The
+    gateway applies an entry only to calls whose project comes from the
+    caller's credential (a virtual key's binding), never from X-PS-Project.
+    """
+    out = {}
+    for project_id, raw in sorted(project_settings.items()):
+        config = payload_policy.project_config(raw)
+        if config is not None:
+            out[project_id] = _gateway_setting(tenant_id, config)
+    return out or None
 
 
 async def project_effective(

@@ -26,7 +26,10 @@ import { psPseudonymise } from './middlewares/psPseudonymise';
 import { psFeedbackHandler } from './middlewares/psFeedback';
 import { otelConfig, psOtel } from './middlewares/psOtel';
 import { psTraceContext } from './middlewares/psTraceContext';
-import { psPayloadLogging } from './middlewares/psPayloadLogging';
+import {
+  psPayloadLogging,
+  psPayloadLoggingStream,
+} from './middlewares/psPayloadLogging';
 
 // Handlers
 import { proxyHandler } from './handlers/proxyHandler';
@@ -120,9 +123,10 @@ if (runtime === 'node') {
 app.use('*', psTraceContext());
 
 // Payload logging (#352): `x-ps-logging: full` on every response while the
-// tenant's full payload logging is on, and the stream text ps-telemetry
-// posts for logged calls. A no-op unless the central policy (pull) carries
-// a payload_logging setting.
+// call's full payload logging is on (its virtual key's project's setting,
+// else the tenant's), and a metadata-only row for calls refused before they
+// ran (guardrails, budgets, rate limits). A no-op unless the central policy
+// (pull) carries a payload logging setting.
 app.use('*', psPayloadLogging());
 
 /**
@@ -170,6 +174,11 @@ app.use('*', psOidc());
 // guardrails and telemetry, which then see the key's attribution. Calls
 // without a virtual key pass through untouched.
 app.use('*', psVirtualKeys());
+
+// Payload logging (#352): before the call runs, with the key's project
+// known, asks the stream observer for the text of a streamed answer
+// ps-telemetry will post. A no-op while payload logging is off.
+app.use('*', psPayloadLoggingStream());
 
 // Reject oversized JSON bodies before anything parses them (opt-in via
 // MAX_JSON_PAYLOAD_SIZE_IN_MB). Ported from Portkey 2.0.0.
