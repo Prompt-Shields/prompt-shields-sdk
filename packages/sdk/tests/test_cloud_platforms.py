@@ -564,3 +564,67 @@ def test_langgraph_two_node_graph_reports_usage_per_node(recording):  # noqa: F8
     assert by_node["draft"]["vendor"] == "google-vertex-ai"
     assert by_node["draft"]["cost"] == pytest.approx(GLOBAL)
     assert all(e["framework"] == "langchain" for e in by_node.values())
+
+
+def test_langchain_handler_reports_the_models_cloud_platform(recording):  # noqa: F811
+    """A chat model the handler reports itself (no `instrument()` patch
+    captured its call) gets the platform fields from its configuration:
+    Vertex `location` / `project`, Bedrock `region_name`."""
+    pytest.importorskip("langchain_core")
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+    from prompt_shields.integrations.langchain import PromptShieldsCallbackHandler
+
+    class LocalPlatformModel(BaseChatModel):
+        provider: str
+        model: str
+        config: dict
+        tokens: tuple
+
+        @property
+        def _llm_type(self):
+            return "local-platform"
+
+        @property
+        def _identifying_params(self):
+            return dict(self.config)
+
+        def _get_ls_params(self, stop=None, **kwargs):
+            return {"ls_provider": self.provider, "ls_model_name": self.model,
+                    "ls_model_type": "chat"}
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            tin, tout, cached = self.tokens
+            message = AIMessage(content="ok", usage_metadata={
+                "input_tokens": tin, "output_tokens": tout,
+                "total_tokens": tin + tout,
+                "input_token_details": {"cache_read": cached}})
+            return ChatResult(generations=[ChatGeneration(message=message)])
+
+    vertex = LocalPlatformModel(
+        provider="google_vertexai", model="claude-sonnet-4-5@20250929",
+        config={"location": "europe-west1", "project": "ps-test-project"},
+        tokens=(1000, 2000, 0))
+    bedrock = LocalPlatformModel(
+        provider="amazon_bedrock",
+        model="eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+        config={"region_name": "eu-central-1"}, tokens=(1000, 500, 400))
+    prompt_shields.instrument(ps_api_key="ps_key")
+    handler = PromptShieldsCallbackHandler()
+    vertex.invoke("hi", config={"callbacks": [handler]})
+    bedrock.invoke("hi", config={"callbacks": [handler]})
+    on_vertex, on_bedrock = _events()
+    assert on_vertex["vendor"] == "google-vertex-ai"
+    assert on_vertex["model_family"] == "anthropic"
+    assert on_vertex["region"] == "europe-west1"
+    assert on_vertex["served_jurisdiction"] == "EEA"
+    assert on_vertex["cloud_project"] == "ps-test-project"
+    assert on_vertex["endpoint_scope"] == "regional"
+    assert on_vertex["cost"] == pytest.approx(REGIONAL)
+    assert on_bedrock["vendor"] == "bedrock"
+    assert on_bedrock["model_family"] == "anthropic"
+    assert on_bedrock["region"] == "eu-central-1"
+    assert on_bedrock["served_jurisdiction"] == "EEA"
+    assert on_bedrock["endpoint_scope"] == "regional"
+    assert on_bedrock["cost"] == pytest.approx(CACHED_REGIONAL)

@@ -52,6 +52,7 @@ from prompt_shields.integrations._common import (
     claim_outer_call,
     emit,
     flush_telemetry,
+    framework_platform,
     langgraph_tags,
     normalize_vendor,
     platform_vendor,
@@ -64,13 +65,14 @@ logger = logging.getLogger("prompt_shields.integrations.langchain")
 
 
 class _Run:
-    __slots__ = ("fc", "messages", "model", "start", "vendor")
+    __slots__ = ("fc", "messages", "model", "platform", "start", "vendor")
 
-    def __init__(self, fc, vendor, model, messages):
+    def __init__(self, fc, vendor, model, messages, platform=None):
         self.fc = fc
         self.vendor = vendor
         self.model = model
         self.messages = messages
+        self.platform = platform
         self.start = time.monotonic()
 
 
@@ -157,7 +159,7 @@ class PromptShieldsCallbackHandler(BaseCallbackHandler):
             ]
         except Exception:  # noqa: BLE001 - fail-open
             flat = []
-        self._start(run_id, parent_run_id, metadata, kwargs, flat)
+        self._start(run_id, parent_run_id, metadata, kwargs, flat, serialized)
 
     def on_llm_start(self, serialized, prompts, *, run_id, parent_run_id=None,
                      metadata=None, **kwargs):
@@ -166,9 +168,10 @@ class PromptShieldsCallbackHandler(BaseCallbackHandler):
                     if isinstance(p, str)]
         except Exception:  # noqa: BLE001 - fail-open
             flat = []
-        self._start(run_id, parent_run_id, metadata, kwargs, flat)
+        self._start(run_id, parent_run_id, metadata, kwargs, flat, serialized)
 
-    def _start(self, run_id, parent_run_id, metadata, kwargs, messages):
+    def _start(self, run_id, parent_run_id, metadata, kwargs, messages,
+               serialized=None):
         try:
             metadata = metadata or {}
             invocation = kwargs.get("invocation_params") or {}
@@ -191,9 +194,14 @@ class PromptShieldsCallbackHandler(BaseCallbackHandler):
                      or invocation.get("model_name"))
             vendor = normalize_vendor(metadata.get("ls_provider")
                                       or invocation.get("_type"))
-            run = self._runs[run_id] = _Run(
-                fc, platform_vendor(vendor, model), model, messages,
+            vendor = platform_vendor(vendor, model)
+            # Claude on Vertex AI / Bedrock (#388): region, project and
+            # pricing endpoint scope from the model's configuration.
+            platform = framework_platform(
+                vendor, model, invocation,
+                serialized.get("kwargs") if isinstance(serialized, dict) else None,
             )
+            run = self._runs[run_id] = _Run(fc, vendor, model, messages, platform)
             self._spans.start(run_id, parent_run_id, "chat", None,
                               vendor=run.vendor, model=run.model,
                               session_id=_session(metadata))
@@ -231,7 +239,7 @@ class PromptShieldsCallbackHandler(BaseCallbackHandler):
                                    messages=run.messages, latency_ms=latency_ms,
                                    adapter_fields=fields,
                                    sdk_span=self._spans.span_of(run_id),
-                                   flush=False)
+                                   flush=False, platform=run.platform)
             finally:
                 self._spans.end(
                     run_id, fields=fields,
