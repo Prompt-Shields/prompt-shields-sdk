@@ -125,7 +125,7 @@ def test_field_validation():
     def ev(**kw):
         return IngestEvent(vendor="v", **kw)
 
-    for mode in ("policy", "exploit", "explore"):
+    for mode in ("policy", "exploit", "explore", "prior"):
         assert ev(route_learner_mode=mode.upper()).route_learner_mode == mode
     for bad in ("", "auto", 1, True, ["explore"]):
         assert ev(route_learner_mode=bad).route_learner_mode is None, bad
@@ -256,4 +256,84 @@ async def test_migration_downgrade_and_upgrade(seeded_db):
     assert all(cols[f]["nullable"] for f in LEARNER_FIELDS)
 
     resp, _ = await _ingest([LEARNER_EVENT])
+    assert resp.status_code == 200, resp.text
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Cold-start prior (#34, migration 077)
+# ──────────────────────────────────────────────────────────────────────
+
+PRIOR_EVENT = {
+    **LEARNER_EVENT,
+    "route_reason": "heuristic:complex+learner-prior",
+    "route_learner_mode": "prior",
+    "route_propensity": 1.0,
+    "route_learner_prior": "lp1-0123456789abcdef",
+}
+
+
+@pytest.mark.asyncio
+async def test_prior_field_round_trip_and_summary(seeded_db):
+    no_snapshot = {k: v for k, v in PRIOR_EVENT.items() if k != "route_learner_version"}
+    bad = {**PRIOR_EVENT, "route_learner_prior": "lv1-0123456789abcdef"}
+    resp, loss = await _ingest([no_snapshot, bad, LEARNER_EVENT])
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["rejected"] == 0
+    events = await _events(seeded_db)
+    priors = sorted((e.route_learner_prior or "") for e in events)
+    assert priors == ["", "", "lp1-0123456789abcdef"]
+    stored = next(e for e in events if e.route_learner_prior)
+    assert stored.route_learner_mode == "prior" and stored.route_learner_version is None
+    (stats,) = loss["clients"]
+    assert stats["ignored_fields"] == {"route_learner_prior:invalid": 1}
+
+    body = await _summary(seeded_db)
+    assert body["learner_requests"] == 3
+    assert body["learner_explore_share"] == round(1 / 3, 4)
+
+
+def test_prior_field_validation():
+    def ev(**kw):
+        return IngestEvent(vendor="v", **kw)
+
+    assert ev(route_learner_mode="Prior").route_learner_mode == "prior"
+    assert ev(route_learner_prior="lp1-0123456789abcdef").route_learner_prior
+    for bad in ("lp1-0123456789ABCDEF", "lp1-0123", "lv1-0123456789abcdef", 7, ""):
+        assert ev(route_learner_prior=bad).route_learner_prior is None, bad
+
+
+def _load_prior_migration():
+    pytest.importorskip("alembic")
+    versions = Path(__file__).resolve().parents[2] / "db" / "alembic" / "versions"
+    (path,) = versions.glob("077_*.py")
+    spec = importlib.util.spec_from_file_location("migration_learner_prior", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.asyncio
+async def test_prior_migration_downgrade_and_upgrade(seeded_db):
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    m = _load_prior_migration()
+    assert "route_learner_prior" in AIUsageEvent.__table__.columns.keys()
+
+    def run(sync_conn, step):
+        ctx = MigrationContext.configure(sync_conn)
+        with Operations.context(ctx):
+            step()
+
+    async with seeded_db.begin() as conn:
+        await conn.run_sync(run, m.downgrade)
+        cols = await conn.run_sync(_columns, "ai_usage_events")
+    assert "route_learner_prior" not in cols
+    assert set(LEARNER_FIELDS) <= set(cols)
+
+    async with seeded_db.begin() as conn:
+        await conn.run_sync(run, m.upgrade)
+        cols = await conn.run_sync(_columns, "ai_usage_events")
+    assert cols["route_learner_prior"]["nullable"]
+    resp, _ = await _ingest([PRIOR_EVENT])
     assert resp.status_code == 200, resp.text

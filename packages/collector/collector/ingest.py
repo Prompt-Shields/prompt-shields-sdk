@@ -113,6 +113,8 @@ class IngestEvent(BaseModel):
     route_propensity: float | None = None
     route_learner_version: str | None = None
     route_learner_frozen: bool | None = None
+    # The cold-start prior (lp1-...) that decided the call, when it did.
+    route_learner_prior: str | None = None
     # Implicit outcome signals (#44): the SDK's (and gateway's) outcome
     # classes for the call. Known class names only, see _outcome_signals.
     outcome_signals: list[str] | None = None
@@ -393,6 +395,12 @@ class IngestEvent(BaseModel):
         value = _lenient_str(value, MAX_IDENTIFIER_LENGTH)
         return value if value is not None and LEARNER_VERSION_RE.fullmatch(value) else None
 
+    @field_validator("route_learner_prior", mode="before")
+    @classmethod
+    def _learner_prior(cls, value: Any) -> str | None:
+        value = _lenient_str(value, MAX_IDENTIFIER_LENGTH)
+        return value if value is not None and LEARNER_PRIOR_RE.fullmatch(value) else None
+
     @field_validator("route_propensity", mode="before")
     @classmethod
     def _propensity(cls, value: Any) -> float | None:
@@ -525,10 +533,12 @@ CACHE_STATUSES = frozenset(
 CACHE_HIT_STATUSES = ("hit", "semantic hit")
 # Routing learner auto mode (#34): prompt_shields.learner_auto.ChoiceMode.
 # Matched case-insensitively, stored lower-case.
-LEARNER_MODES = frozenset({"policy", "exploit", "explore"})
+LEARNER_MODES = frozenset({"policy", "exploit", "explore", "prior"})
 LEARNER_EXPLORE = "explore"
 # learner_version of a learner snapshot (collector/learner.py VERSION_RE).
 LEARNER_VERSION_RE = re.compile(r"lv1-[0-9a-f]{16}")
+# prior_version of a cold-start prior (prompt_shields.learner_prior).
+LEARNER_PRIOR_RE = re.compile(r"lp1-[0-9a-f]{16}")
 # cost_source of a response served from the gateway cache (psPricing.ts).
 COST_SOURCE_CACHE = "cache"
 
@@ -580,6 +590,8 @@ LEARNER_FIELDS = (
     "route_learner_version",
     "route_learner_frozen",
 )
+# The learner's cold-start prior (#34, migration 077), stored the same way.
+LEARNER_PRIOR_FIELDS = ("route_learner_prior",)
 
 # Gateway identity and trace fields (#334). user_id is stored as
 # user_id_hash (and user_id_raw if the tenant opted in; see
@@ -654,6 +666,7 @@ LENIENT_FIELDS = (
     + COST_EVAL_FIELDS
     + BUDGET_CACHE_FIELDS
     + LEARNER_FIELDS
+    + LEARNER_PRIOR_FIELDS
     + IDENTITY_TRACE_FIELDS
     + ATTRIBUTION_FIELDS
     + PLATFORM_FIELDS
@@ -994,6 +1007,7 @@ async def _store_events(db, tenant_id, events: list[IngestEvent]) -> int:
                 + COST_EVAL_FIELDS
                 + BUDGET_CACHE_FIELDS
                 + LEARNER_FIELDS
+                + LEARNER_PRIOR_FIELDS
                 + STORED_AS_SENT_IDENTITY_FIELDS
                 + PLATFORM_FIELDS
             },
