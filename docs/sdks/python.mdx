@@ -258,6 +258,14 @@ tenant lists `langgraph_node` in its `cost_tag_keys` (see
 [cost attribution](/guides/cost-attribution)). Tags your code sets on the call
 win. `demo/demo_langgraph.py` is a two-node example.
 
+A chat model that calls Claude through the Anthropic SDK's Vertex AI or
+Bedrock client (`ChatAnthropicVertex`, for instance) is reported once, by
+`instrument()`, with the platform fields above plus the node tag. A run the
+handler reports itself (Claude on Vertex AI, or any Bedrock model) gets
+`model_family`, `region`, `served_jurisdiction`, `cloud_project` and the
+pricing `endpoint_scope` from the region and project the model was configured
+with (`location` / `project`, `region_name`) when LangChain passes them on.
+
 ```python
 from prompt_shields.integrations.langchain import PromptShieldsCallbackHandler
 
