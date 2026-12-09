@@ -152,6 +152,63 @@ async def test_otel_and_sdk_events_share_one_asset(seeded_db):
 
 
 @pytest.mark.asyncio
+async def test_cloud_platform_attributes_are_stored(seeded_db):
+    """#388: where a Claude call on Vertex AI / Bedrock ran, as the SDK's
+    OTLP export sets it, is stored like /ingest/events stores it. A bad
+    value is stored as null, never the span; the resource's cloud.region
+    (where the app runs) is not the call's region."""
+    vertex = {
+        **GENAI,
+        "gen_ai.provider.name": "gcp.vertex_ai",
+        "gen_ai.request.model": "claude-sonnet-4-5@20250929",
+        "gen_ai.usage.input_tokens": 1,
+        "cloud.region": "europe-west1",
+        "cloud.provider": "gcp",
+        "ps.endpoint_scope": "regional",
+        "ps.model_family": "Anthropic",
+        "ps.cloud_project": "my-project",
+    }
+    bedrock = {
+        **GENAI,
+        "gen_ai.provider.name": "aws.bedrock",
+        "gen_ai.request.model": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "gen_ai.usage.input_tokens": 2,
+        "cloud.region": "us-east-1",
+        "ps.endpoint_scope": "global",
+        "ps.model_family": "anthropic",
+        "cloud.account.id": "123456789012",
+    }
+    bad = {
+        **GENAI,
+        "gen_ai.usage.input_tokens": 3,
+        "cloud.region": "eu west",
+        "ps.endpoint_scope": "local",
+        "ps.model_family": "not a family",
+        "ps.cloud_project": "a b",
+        "cloud.account.id": "x" * 200,
+    }
+    body = _payload(
+        _span(vertex), _span(bedrock), _span(bad), _span({**GENAI, "gen_ai.usage.input_tokens": 4}),
+        resource={"service.name": "hr-screener", "cloud.region": "ap-south-1"},
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        resp = await c.post(URL, content=json.dumps(body), headers=HEADERS)
+    assert resp.status_code == 200, resp.text
+
+    async with seeded_db.connect() as conn:
+        rows = (await conn.execute(text(
+            "select tokens_in, region, endpoint_scope, model_family, cloud_project, "
+            "cloud_account from ai_usage_events order by tokens_in"
+        ))).all()
+    assert [tuple(r) for r in rows] == [
+        (1, "europe-west1", "regional", "anthropic", "my-project", None),
+        (2, "us-east-1", "global", "anthropic", None, "123456789012"),
+        (3, None, None, None, None, None),
+        (4, None, None, None, None, None),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_out_of_range_numbers_do_not_drop_the_batch(seeded_db):
     """Values that do not fit the INTEGER usage columns (or are not finite)
     are stored as NULL instead of failing the INSERT for every span."""
