@@ -24,7 +24,10 @@ Backwards compatibility: rows stored before this were sealed with the
 ``PS_WEBHOOK_SECRET_KEYS`` keyring (collector.secret_keyring, ``"v2."``,
 ``wrapped_dek`` NULL) and keep opening. While no KEK is configured, new
 keys are still sealed that way (with a warning), so existing deployments
-keep working unchanged. Once a KEK is configured, a usage pull that opens
+keep working unchanged; a non-local KEK provider that is named but not
+usable never falls back (CredentialsNotConfigured, 503). The scheme of a
+row is read from its ciphertext prefix ("e1." / "v2."), not from
+``wrapped_dek``. Once a KEK is configured, a usage pull that opens
 a keyring-sealed row reseals it under the KEK, and ``migrate`` moves every
 row at once. ``PS_PROVIDER_CREDENTIALS_ALLOW_KEYRING=false`` then refuses
 the keyring for provider admin keys altogether. A keyring-sealed row under
@@ -87,6 +90,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from db.models import AIAsset, AIUsageEvent, ProviderCredential, ProviderKeyFingerprint
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from collector import audit_trail, kms, rls, secret_keyring
@@ -175,7 +179,30 @@ def _row_context(row: ProviderCredential) -> bytes:
 
 
 def is_envelope(row: ProviderCredential) -> bool:
-    return row.wrapped_dek is not None
+    """Whether the row is envelope-sealed, by its ciphertext prefix alone.
+
+    ``wrapped_dek`` is not consulted: an older collector rotating a row
+    after it was migrated writes a keyring ("v2.") ciphertext and leaves
+    a stale ``wrapped_dek`` / ``kek_ref`` behind. Such a row opens with the
+    keyring and the next reseal clears the stale columns."""
+    return row.secret_ciphertext.startswith(ENVELOPE_PREFIX)
+
+
+def _kek_or_keyring() -> bool:
+    """True: seal under the KEK. False: no KEK provider is configured at
+    all (the default ``local`` provider without PS_CREDENTIAL_KEK_KEYS),
+    so the keyring is used as before. Raises CredentialsNotConfigured when
+    a non-local provider is named but not usable: a misconfigured KMS
+    never falls back to the webhook keyring silently."""
+    if kms.kek_configured():
+        return True
+    name = settings.credential_kek_provider.strip().lower()
+    if name and name != kms.LOCAL:
+        raise CredentialsNotConfigured(
+            f"PS_CREDENTIAL_KEK_PROVIDER={name} is set but not configured; "
+            "provider admin keys are not sealed with the keyring instead"
+        )
+    return False
 
 
 def _keyring_allowed() -> None:
@@ -216,11 +243,13 @@ async def seal_credential(
     key_provider: kms.KeyProvider | None = None,
 ) -> Sealed:
     """Seal under a fresh data key wrapped by the active KEK, or, while no
-    KEK is configured (and ``key_provider`` is not given), with the
-    keyring. Raises CredentialsNotConfigured, kms.KeyProviderError or
+    KEK provider is configured at all (and ``key_provider`` is not given),
+    with the keyring. A named but unusable KEK provider raises
+    CredentialsNotConfigured instead of falling back. Raises
+    CredentialsNotConfigured, kms.KeyProviderError or
     kms.KeyProviderNotConfigured."""
     global _legacy_warned
-    if key_provider is None and not kms.kek_configured():
+    if key_provider is None and not _kek_or_keyring():
         sealed = Sealed(seal_legacy(key, tenant_id, provider, credential_id))
         if not _legacy_warned:
             _legacy_warned = True
@@ -271,14 +300,16 @@ async def open_credential(row: ProviderCredential) -> str:
     (keyring malformed or refused), kms.KeyProviderError /
     kms.KeyProviderNotConfigured (unwrap failed)."""
     if not is_envelope(row):
+        # Chosen by prefix: a keyring token with a stale wrapped_dek (see
+        # is_envelope) opens here too.
         if not row.secret_ciphertext.startswith(KEYRING_PREFIX):
             raise ValueError("unknown sealed key format")
         _keyring_allowed()
         return secret_keyring.unseal(
             row.secret_ciphertext, _binding(row.tenant_id, row.provider, row.id), _INFO
         )
-    if not row.secret_ciphertext.startswith(ENVELOPE_PREFIX):
-        raise ValueError("unknown sealed key format")
+    if row.wrapped_dek is None:
+        raise ValueError("envelope-sealed key has no data key")
     dek = await _unwrap_dek(row)
     try:
         raw = base64.urlsafe_b64decode(row.secret_ciphertext[len(ENVELOPE_PREFIX) :].encode())
@@ -305,8 +336,10 @@ def serialize_credential(row: ProviderCredential) -> dict:
         # Keyring-sealed rows: the PS_WEBHOOK_SECRET_KEYS key id. Envelope
         # rows: null, and kek_provider / kek_ref name the KEK.
         "key_id": _keyring_key_id(row),
-        "kek_provider": kms.ref_provider(row.kek_ref) if row.kek_ref else None,
-        "kek_ref": row.kek_ref,
+        "kek_provider": kms.ref_provider(row.kek_ref)
+        if row.kek_ref and is_envelope(row)
+        else None,
+        "kek_ref": row.kek_ref if is_envelope(row) else None,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "rotated_at": row.rotated_at.isoformat() if row.rotated_at else None,
     }
@@ -413,10 +446,11 @@ async def rekey_if_needed(db: AsyncSession, row: ProviderCredential, key: str) -
     True if it changed the row."""
     if is_envelope(row):
         return False
+    stale = row.wrapped_dek is not None or row.kek_ref is not None
     try:
-        if kms.kek_configured():
+        if _kek_or_keyring():
             sealed = await seal_credential(key, row.tenant_id, row.provider, row.id)
-        elif secret_keyring.token_key_id(row.secret_ciphertext) != (
+        elif stale or secret_keyring.token_key_id(row.secret_ciphertext) != (
             secret_keyring.active_keyring_id()
         ):
             sealed = Sealed(seal_legacy(key, row.tenant_id, row.provider, row.id))
@@ -430,7 +464,18 @@ async def rekey_if_needed(db: AsyncSession, row: ProviderCredential, key: str) -
             type(exc).__name__,
         )
         return False
-    return await _store_if_unchanged(db, row, sealed)
+    try:
+        # A savepoint, so a failed update leaves the pull's transaction usable.
+        async with db.begin_nested():
+            return await _store_if_unchanged(db, row, sealed)
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "provider credential %s/%s: not resealed (%s)",
+            row.tenant_id,
+            row.provider,
+            type(exc).__name__,
+        )
+        return False
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -440,16 +485,17 @@ async def rekey_if_needed(db: AsyncSession, row: ProviderCredential, key: str) -
 
 async def status(db: AsyncSession, tenant_id: UUID) -> dict:
     """Counts of the tenant's credentials per KEK, and keyring-sealed."""
+    envelope = ProviderCredential.secret_ciphertext.startswith(ENVELOPE_PREFIX)
     rows = (
         await db.execute(
-            select(ProviderCredential.kek_ref, func.count())
+            select(envelope, ProviderCredential.kek_ref, func.count())
             .where(ProviderCredential.tenant_id == tenant_id)
-            .group_by(ProviderCredential.kek_ref)
+            .group_by(envelope, ProviderCredential.kek_ref)
         )
     ).all()
     return {
-        "keyring": sum(n for ref, n in rows if ref is None),
-        "kek_refs": {ref: n for ref, n in rows if ref is not None},
+        "keyring": sum(n for env, _ref, n in rows if not env),
+        "kek_refs": {ref: n for env, ref, n in rows if env},
     }
 
 
@@ -491,7 +537,7 @@ async def migrate_tenant(
                 select(ProviderCredential)
                 .where(
                     ProviderCredential.tenant_id == tenant_id,
-                    ProviderCredential.wrapped_dek.is_(None),
+                    ProviderCredential.secret_ciphertext.startswith(KEYRING_PREFIX),
                 )
                 .order_by(ProviderCredential.provider)
             )
@@ -556,7 +602,7 @@ async def rewrap_tenant(
                 select(ProviderCredential)
                 .where(
                     ProviderCredential.tenant_id == tenant_id,
-                    ProviderCredential.wrapped_dek.is_not(None),
+                    ProviderCredential.secret_ciphertext.startswith(ENVELOPE_PREFIX),
                     ProviderCredential.kek_ref != target,
                 )
                 .order_by(ProviderCredential.provider)

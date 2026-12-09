@@ -193,8 +193,10 @@ class Settings(BaseSettings):
     # sealed under the same KEK once one is configured; before that, and
     # for rows stored earlier, under PS_WEBHOOK_SECRET_KEYS. False refuses
     # the keyring for provider admin keys altogether (neither sealing nor
-    # opening), so the webhook keyring no longer protects them: set it after
-    # `python -m collector.provider_credentials migrate --all-tenants`.
+    # opening), so the webhook keyring no longer protects them: recommended
+    # after `python -m collector.provider_credentials migrate --all-tenants`.
+    # A non-local PS_CREDENTIAL_KEK_PROVIDER that is not usable never falls
+    # back to the keyring (503 on store / rotate).
     provider_credentials_allow_keyring: bool = True
     # Azure Key Vault (or Managed HSM) key that wraps data keys:
     # https://<vault>.vault.azure.net/keys/<name>[/<version>] or a

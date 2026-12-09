@@ -389,6 +389,114 @@ async def test_kms_failure_on_store_is_503_without_the_key(seeded_db, monkeypatc
     assert await _rows(_admin(seeded_db)) == []
 
 
+async def test_keyring_rotation_by_an_older_release_with_stale_data_key_still_opens(
+    seeded_db,
+):
+    """KEK configured and rows migrated, then the collector rolled back to a
+    release without this change (no alembic downgrade): its rotate writes a
+    keyring ciphertext and leaves wrapped_dek / kek_ref behind. After rolling
+    forward the row opens with the keyring and the next pull reseals it."""
+    f = _admin(seeded_db)
+    tid = await _tenant(f)
+    async with f() as s:
+        row = await pc.create_credential(s, tid, "openai", ADMIN_KEY)
+        await s.commit()
+    assert row.secret_ciphertext.startswith("e1.")
+    async with f() as s:  # what the older release's rotate does
+        await s.execute(
+            update(ProviderCredential)
+            .where(ProviderCredential.id == row.id)
+            .values(secret_ciphertext=pc.seal_legacy(ADMIN_KEY_2, tid, "openai", row.id))
+        )
+        await s.commit()
+    (stale,) = await _rows(f)
+    assert stale.wrapped_dek and stale.kek_ref and stale.secret_ciphertext.startswith("v2.")
+    assert not pc.is_envelope(stale)
+    assert await pc.open_credential(stale) == ADMIN_KEY_2
+    out = pc.serialize_credential(stale)
+    assert out["key_id"] == "wk" and out["kek_ref"] is None and out["kek_provider"] is None
+    async with f() as s:
+        status = await pc.status(s, tid)
+    assert status == {"keyring": 1, "kek_refs": {}}
+
+    async with f() as s:
+        keys, _, errors = await pu.resolve_admin_keys(s, tid)
+        await s.commit()
+    assert keys["openai"].get_secret_value() == ADMIN_KEY_2 and not errors
+    (row,) = await _rows(f)
+    assert row.secret_ciphertext.startswith("e1.") and row.wrapped_dek != stale.wrapped_dek
+    assert await pc.open_credential(row) == ADMIN_KEY_2
+
+    # Without a KEK, the stale columns are cleared by a keyring reseal.
+    async with f() as s:
+        await s.execute(
+            update(ProviderCredential)
+            .where(ProviderCredential.id == row.id)
+            .values(secret_ciphertext=pc.seal_legacy(ADMIN_KEY, tid, "openai", row.id))
+        )
+        await s.commit()
+    settings.credential_kek_keys = ""
+    async with f() as s:
+        keys, _, errors = await pu.resolve_admin_keys(s, tid)
+        await s.commit()
+    assert keys["openai"].get_secret_value() == ADMIN_KEY and not errors
+    (row,) = await _rows(f)
+    assert row.secret_ciphertext.startswith("v2.") and row.wrapped_dek is None
+    assert row.kek_ref is None
+
+
+async def test_a_named_but_unusable_kms_never_falls_back_to_the_keyring(
+    seeded_db, monkeypatch
+):
+    f = _admin(seeded_db)
+    tid = await _tenant(f)
+    await _legacy_row(f, tid, "anthropic")
+    # aws-kms named, no key ARN: not configured.
+    monkeypatch.setattr(settings, "credential_kek_provider", "aws-kms")
+    monkeypatch.setattr(settings, "aws_kms_key_arn", "")
+    with pytest.raises(pc.CredentialsNotConfigured, match="aws-kms"):
+        await pc.seal_credential(ADMIN_KEY, tid, "openai", uuid.uuid4())
+    async with _client() as c:
+        r = await c.post(f"{BASE}/openai", headers=TENANT_KEY, json={"admin_key": ADMIN_KEY})
+        assert r.status_code == 503 and ADMIN_KEY not in r.text
+        r = await c.post(
+            f"{BASE}/anthropic/rotate", headers=TENANT_KEY, json={"admin_key": ADMIN_KEY_2}
+        )
+        assert r.status_code == 503
+    # The pull still uses the stored keyring key and leaves it as it was.
+    async with f() as s:
+        keys, _, errors = await pu.resolve_admin_keys(s, tid)
+        await s.commit()
+    assert keys["anthropic"].get_secret_value() == ADMIN_KEY and not errors
+    (row,) = await _rows(f)
+    assert row.secret_ciphertext.startswith("v2.wk.")
+    # No KEK provider at all (the default local one, no keys): keyring, as before.
+    monkeypatch.setattr(settings, "credential_kek_provider", "local")
+    monkeypatch.setattr(settings, "credential_kek_keys", "")
+    sealed = await pc.seal_credential(ADMIN_KEY, tid, "openai", uuid.uuid4())
+    assert sealed.secret_ciphertext.startswith("v2.wk.") and sealed.wrapped_dek is None
+
+
+async def test_a_database_error_in_the_reseal_does_not_fail_the_pull(seeded_db, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    f = _admin(seeded_db)
+    tid = await _tenant(f)
+    await _legacy_row(f, tid)
+
+    async def broken(*a, **kw):
+        raise OperationalError("UPDATE provider_credentials", {}, Exception("lock timeout"))
+
+    monkeypatch.setattr(pc, "_store_if_unchanged", broken)
+    async with f() as s:
+        keys, _, errors = await pu.resolve_admin_keys(s, tid)
+        await s.commit()
+    assert keys["openai"].get_secret_value() == ADMIN_KEY and not errors
+    (row,) = await _rows(f)
+    assert row.wrapped_dek is None
+    assert [u.outcome for u in await _audit(f, "provider_credential.use")] == ["success"]
+
+
 # ── rewrap ────────────────────────────────────────────────────────────
 
 
