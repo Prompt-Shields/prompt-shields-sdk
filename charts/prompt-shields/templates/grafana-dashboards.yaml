@@ -1,4 +1,4 @@
-{{- /* Grafana dashboards for the sidecar: files/dashboards/*.json (copies of deploy/grafana/dashboards). */ -}}
+{{- /* Grafana dashboards for the sidecar: files/dashboards/*.json (copies of deploy/grafana/dashboards), and the agent-traces dashboard's data source. */ -}}
 {{- if .Values.grafanaDashboards.enabled }}
 apiVersion: v1
 kind: ConfigMap
@@ -18,4 +18,45 @@ metadata:
   {{- end }}
 data:
   {{- (.Files.Glob "files/dashboards/*.json").AsConfig | nindent 2 }}
+{{- end }}
+{{- with .Values.grafanaDashboards.tracesDatasource }}
+{{- if .enabled }}
+{{- $url := .url | default (include "ps.collectorUrl" $) }}
+{{- if not $url }}
+{{- fail "grafanaDashboards.tracesDatasource.url: set it (the collector is not enabled in this release)" }}
+{{- end }}
+{{- if not .apiKey }}
+{{- fail "grafanaDashboards.tracesDatasource.apiKey: set a Partner API key with the traces:read scope" }}
+{{- end }}
+{{- /* Infinity data source for the "Agent traces" dashboard, for the Grafana datasource sidecar. */}}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "ps.fullname" $ }}-traces-datasource
+  {{- with (.namespace | default $.Values.grafanaDashboards.namespace) }}
+  namespace: {{ . }}
+  {{- end }}
+  labels:
+    {{- include "ps.labels" (dict "ctx" $ "component" "monitoring") | nindent 4 }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+type: Opaque
+stringData:
+  prompt-shields-traces-datasource.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: {{ .name | quote }}
+        uid: {{ .uid | quote }}
+        type: yesoreyeram-infinity-datasource
+        url: {{ $url | quote }}
+        editable: false
+        jsonData:
+          auth_method: bearerToken
+          allowedHosts:
+            - {{ $url | quote }}
+        secureJsonData:
+          bearerToken: {{ .apiKey | quote }}
+{{- end }}
 {{- end }}
