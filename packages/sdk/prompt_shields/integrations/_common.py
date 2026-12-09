@@ -5,7 +5,7 @@ import logging
 import re
 from typing import Any
 
-from prompt_shields import instrumentation, otlp
+from prompt_shields import cloud_platforms, instrumentation, otlp
 from prompt_shields.instrumentation import FrameworkCall, apply_framework_fields
 from prompt_shields.pricing import normalise_claude_model
 from prompt_shields.telemetry import build_atlas_event
@@ -79,6 +79,37 @@ def platform_vendor(vendor: str, model: Any) -> str:
     return vendor
 
 
+# Where a framework chat model names its cloud region and project (LangChain
+# `ChatAnthropicVertex(location=, project=)`, `ChatBedrock(region_name=)`).
+_REGION_KEYS = ("location", "region", "region_name", "aws_region")
+_PROJECT_KEYS = ("project", "project_id")
+
+
+def framework_platform(vendor: str, model: Any,
+                       *sources: Any) -> cloud_platforms.CloudPlatform | None:
+    """The cloud platform of a framework model call on Vertex AI or Bedrock
+    (#388), from the region / project its model was configured with (the
+    first of `sources`, dicts such as LangChain's serialized kwargs and
+    invocation params, that has one), or None for other vendors. Gives the
+    framework's event the same model_family, region, jurisdiction and
+    pricing endpoint scope as a call `instrument()` captures."""
+    if vendor not in (cloud_platforms.VERTEX_VENDOR,
+                      cloud_platforms.BOTO3_BEDROCK_VENDOR):
+        return None
+
+    def first(keys):
+        for source in sources:
+            if isinstance(source, dict):
+                for key in keys:
+                    value = source.get(key)
+                    if isinstance(value, str) and value:
+                        return value
+        return None
+
+    project = first(_PROJECT_KEYS) if vendor == cloud_platforms.VERTEX_VENDOR else None
+    return cloud_platforms.CloudPlatform(vendor, first(_REGION_KEYS), project)
+
+
 def text_of(content: Any) -> str:
     """Plain text of a message content: a string or a list of parts."""
     if isinstance(content, str):
@@ -115,18 +146,22 @@ def claim_outer_call(framework: str) -> FrameworkCall | None:
 def emit(fc: FrameworkCall, *, vendor: str, model: Any, messages: list,
          latency_ms: int, adapter_fields: dict,
          cost_fallback: Any = None, sdk_span: Any = otlp._CURRENT,
-         flush: bool = True) -> bool:
+         flush: bool = True,
+         platform: cloud_platforms.CloudPlatform | None = None) -> bool:
     """Build and send one event for a call `instrument()` did not capture.
 
     `cost_fallback` is the framework's own cost, used (with `cost_source`
     set to the framework name) only when the pricing table has no price.
     `sdk_span`: the call's SDK chat span, for the OTLP export (#386).
     `flush=False` only enqueues; call `flush_telemetry()` afterwards.
+    `platform`: the call's cloud platform (`framework_platform`), if any.
     Returns whether an event was enqueued.
     """
     state = instrumentation._state
     if state is None or fc.captured:
         return False
+    adapter_fields = cloud_platforms.with_endpoint_scope(
+        adapter_fields, platform, model)
     event = instrumentation.build_event(
         state, vendor=vendor, model=model, messages=messages,
         latency_ms=latency_ms, adapter_fields=adapter_fields,
@@ -135,6 +170,7 @@ def emit(fc: FrameworkCall, *, vendor: str, model: Any, messages: list,
             and not isinstance(cost_fallback, bool) and cost_fallback > 0:
         event["cost"] = float(cost_fallback)
         event["cost_source"] = fc.framework
+    cloud_platforms.apply_platform(event, platform, model)
     apply_framework_fields(event, fc)
     state.telemetry.enqueue(event)
     otlp.export_event(event, messages, sdk_span=sdk_span)
