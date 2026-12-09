@@ -302,13 +302,22 @@ export class Pseudonymisation {
     if (Array.isArray(response.content)) {
       for (const block of response.content) {
         if (!isObj(block)) continue;
-        if (block.type === 'text' && typeof block.text === 'string')
+        if (block.type === 'text' && typeof block.text === 'string') {
           block.text = this.restore(block.text);
-        else if (block.type === 'tool_use' && isObj(block.input))
+          // PS fork (#73): cited text quotes the (pseudonymised) answer.
+          if (Array.isArray(block.citations))
+            block.citations.forEach((c: Json) => this.restoreCitation(c));
+        } else if (block.type === 'tool_use' && isObj(block.input))
           block.input = jsonValue(block.input, (s) => this.restore(s));
       }
     }
     return response;
+  }
+
+  /** An Anthropic text citation's `cited_text`, restored in place. */
+  restoreCitation(citation: Json): void {
+    if (isObj(citation) && typeof citation.cited_text === 'string')
+      citation.cited_text = this.restore(citation.cited_text);
   }
 
   /** A Responses API `response` object, restored in place. */
