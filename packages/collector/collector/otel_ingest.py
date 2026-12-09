@@ -169,10 +169,20 @@ async def write_spans(db: AsyncSession, tenant_id: UUID, spans: list[GenAISpan])
             trace_id=span.trace_id,
             usage_source=span.usage_source,
             served_provider=_bounded_label(span.served_provider),
+            model_family=span.model_family,
+            cloud_project=span.cloud_project,
+            cloud_account=span.cloud_account,
+            region=span.region,
+            endpoint_scope=span.endpoint_scope,
         )
         db.add(usage_event)
         await record_event_flows(
-            db, tenant_id, asset, usage_event, calling_service=span.calling_service
+            db,
+            tenant_id,
+            asset,
+            usage_event,
+            region=span.region,
+            calling_service=span.calling_service,
         )
     await changes.enqueue(db, tenant_id)
     await db.commit()

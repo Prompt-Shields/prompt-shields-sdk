@@ -146,9 +146,25 @@ key still applies.
 
 **Web search.** Results carry the source URLs the provider returned
 (`include: ["web_search_call.action.sources"]`), with the URL as the title
-and an empty `encrypted_content`; text citations are not mapped. Past
+and an empty `encrypted_content`. `url_citation` annotations on the answer
+become `web_search_result_location` citations (empty `encrypted_index`):
+the text is split at the cited spans in a JSON answer, and each annotation
+is a `citations_delta` on its text block in a stream. Citations on past
+assistant text go back as `url_citation` annotations. Past
 `server_tool_use` / `web_search_tool_result` blocks in the history are not
 sent back (their findings are in the assistant text).
+
+**Documents, files and citations.** Base64 PDFs go as `input_file` data, URL
+PDFs as `input_file.file_url`, and the provider's own Files API ids as
+`file_id` (documents and images). An Anthropic Files API id (`file_011…`)
+only Anthropic can resolve, so it is a 400. Document citations
+(`char_location`, `page_location`, `content_block_location`) have no
+Responses equivalent: `citations.enabled` is not honoured and past document
+citations are dropped (their text is kept). The Chat Completions route
+refuses the same Anthropic ids, image file ids, and URL PDFs for OpenAI /
+Azure OpenAI (whose Chat Completions API takes PDFs only as data); on Gemini
+3 and later, a tool result's images and documents go inside the
+`functionResponse` (`parts`) rather than a user message after it.
 
 ## Adding a New Adapter
 
