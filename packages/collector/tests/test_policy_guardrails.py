@@ -67,7 +67,7 @@ def test_guardrails_is_no_longer_reserved():
         ({"version": 1, "rules": [rule(action="block")]}, "action must be"),
         (
             {"version": 1, "rules": [rule(check="injection", action="redact")]},
-            "action must be one of ['deny', 'log'] for injection",
+            "action must be one of ['deny', 'log', 'allow'] for injection",
         ),
         ({"version": 1, "rules": [rule(stages=[])]}, "stages must be"),
         ({"version": 1, "rules": [rule(stages=["input", "input"])]}, "stages must be"),
@@ -90,7 +90,7 @@ def test_guardrails_is_no_longer_reserved():
         ),
         (
             {"version": 1, "rules": [rule(check="secrets", action="pseudonymise")]},
-            "action must be one of ['deny', 'redact', 'log'] for secrets",
+            "action must be one of ['deny', 'redact', 'log', 'allow'] for secrets",
         ),
         ({"version": 1, "rules": [rule(models=["bad\nmodel"])]}, "models must be"),
         ({"version": 1, "rules": [rule(x=1)]}, "unknown keys ['x']"),
@@ -111,3 +111,22 @@ def test_secret_categories_are_checked():
     assert validate_document(doc(ok))
     bad = {"version": 1, "rules": [rule(check="secrets", action="redact", categories=["email"])]}
     assert any("categories must be" in p for p in problems(bad))
+
+
+def test_allow_is_an_action_of_every_check():
+    # An exception (#349): the gateway lets a finding it matches through
+    # the other rules of the same level only (docs/guides/guardrails.mdx).
+    section = {
+        "version": 1,
+        "rules": [
+            {"id": "redact-pii", "check": "pii", "action": "redact"},
+            {"id": "ok-email", "check": "pii", "categories": ["email"], "action": "allow"},
+            {"id": "ok-health", "check": "pii", "categories": ["health_data"], "action": "allow"},
+            {"id": "ok-jwt", "check": "secrets", "categories": ["jwt"], "action": "allow",
+             "stages": ["output"], "models": ["gpt-4o*"]},
+            {"id": "ok-inj", "check": "injection", "action": "allow"},
+        ],
+    }
+    assert validate_document(doc(section)) == doc(section)
+    for check in ("pii", "secrets", "injection"):
+        assert "allow" in policy_doc.GUARDRAIL_CHECKS[check]["actions"]

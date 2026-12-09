@@ -63,6 +63,19 @@ The SDK and gateway run a lightweight classifier on prompt input text to detect 
 | `financial_data` | Keyword + pattern matching |
 | `health_data` | Keyword matching |
 
+### Output PII
+
+The PII types of an `input` flow are found in the prompt. Those of an
+`output` flow come from the gateway's [output guardrails](/guides/guardrails):
+when its output rules find PII in a response (JSON or streamed), the
+gateway's telemetry event carries the categories as
+`detected_output_pii_types` (categories only, never values), and the
+collector adds them to the event's `output` flow. A call with output PII
+but no `output_destination` gets an `output` flow back to its caller (the
+calling service, as for its input flow), so a gateway-only deployment sees
+which assets return personal data. Flows without output rules keep
+`detected_pii_types: null` on their `output` side.
+
 <Warning>
   PII detection is best-effort. It identifies common patterns but may miss
   obfuscated or domain-specific sensitive data. Use it as a signal, not a

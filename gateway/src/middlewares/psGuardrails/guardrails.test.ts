@@ -4,6 +4,7 @@
  * output redaction.
  */
 import {
+  atLevel,
   combineSections,
   configModels,
   GuardrailsConfigError,
@@ -11,7 +12,7 @@ import {
   rulesFor,
 } from './config';
 import { detect, findInjection, findSecrets } from './detectors';
-import { evaluate, prepareStage, redact, Tally } from './scan';
+import { evaluate, governingRule, prepareStage, redact, Tally } from './scan';
 import { guardEventStream } from './stream';
 import {
   centralGuardrails,
@@ -24,6 +25,229 @@ import {
 
 const section = (rules: any[], extra: Record<string, any> = {}) =>
   parseGuardrailsSection({ version: 1, rules, ...extra }, 'default@1');
+
+describe('the allow action', () => {
+  const at = (level: string, rules: any[]) => atLevel(section(rules), level);
+  const outcome = (rules: any[], text: string) => {
+    const stage = prepareStage('input', rules);
+    return stage
+      ? evaluate(text, stage).map((h) => [h.category, h.action, h.rule.id])
+      : [];
+  };
+  const EMAIL_AND_PHONE = 'a@example.com and +46 70 123 45 67';
+
+  it('is accepted for every check, on both stages by default', () => {
+    const s = section([
+      { id: 'a', check: 'pii', action: 'allow', categories: ['health_data'] },
+      { id: 'b', check: 'secrets', action: 'allow', categories: ['jwt'] },
+      { id: 'c', check: 'injection', action: 'allow', stages: ['output'] },
+    ]);
+    expect(s.rules.map((r) => r.action)).toEqual(['allow', 'allow', 'allow']);
+    expect(s.rules[0].stages).toEqual(['input', 'output']);
+  });
+
+  it('exempts a finding from the other rules of its own level, whatever their action', () => {
+    for (const action of ['deny', 'redact', 'pseudonymise', 'log']) {
+      const rules = at('team:t', [
+        { id: 'all-pii', check: 'pii', action },
+        {
+          id: 'ok-email',
+          check: 'pii',
+          action: 'allow',
+          categories: ['email'],
+        },
+      ]).rules;
+      expect(outcome(rules, EMAIL_AND_PHONE)).toEqual([
+        ['phone', action, 'all-pii'],
+      ]);
+    }
+  });
+
+  it("never exempts a finding from another level's rules, in either direction", () => {
+    const tenant = at('tenant', [
+      {
+        id: 'tenant-redact',
+        check: 'pii',
+        categories: ['email'],
+        action: 'redact',
+      },
+      {
+        id: 'tenant-ok-phone',
+        check: 'pii',
+        categories: ['phone'],
+        action: 'allow',
+      },
+    ]);
+    const team = at('team:t', [
+      {
+        id: 'team-ok-email',
+        check: 'pii',
+        categories: ['email'],
+        action: 'allow',
+      },
+      {
+        id: 'team-log-phone',
+        check: 'pii',
+        categories: ['phone'],
+        action: 'log',
+      },
+    ]);
+    const rules = combineSections([tenant, team])!.rules;
+    // The team cannot allow what the tenant redacts; the tenant's
+    // exception does not lift the rule the team added.
+    expect(outcome(rules, EMAIL_AND_PHONE)).toEqual([
+      ['email', 'redact', 'tenant-redact'],
+      ['phone', 'log', 'team-log-phone'],
+    ]);
+  });
+
+  it('leaves the strictest of the rules a finding is not exempt from', () => {
+    const rules = combineSections([
+      at('tenant', [{ id: 'log-pii', check: 'pii', action: 'log' }]),
+      at('team:t', [
+        {
+          id: 'deny-email',
+          check: 'pii',
+          categories: ['email'],
+          action: 'deny',
+        },
+        {
+          id: 'ok-email',
+          check: 'pii',
+          categories: ['email'],
+          action: 'allow',
+        },
+      ]),
+      at('project:p', [
+        {
+          id: 'redact-email',
+          check: 'pii',
+          categories: ['email'],
+          action: 'redact',
+        },
+      ]),
+    ])!.rules;
+    // Team deny is lifted by the team's allow; tenant log and project
+    // redact remain, redact wins.
+    expect(governingRule(rules, 'pii', 'email')!.id).toBe('redact-email');
+  });
+
+  it('only scopes as far as its own checks, categories, stages and models', () => {
+    const rules = at('tenant', [
+      { id: 'deny-secrets', check: 'secrets', action: 'deny' },
+      { id: 'ok-pii', check: 'pii', action: 'allow' },
+      {
+        id: 'ok-jwt-mini',
+        check: 'secrets',
+        categories: ['jwt'],
+        action: 'allow',
+        models: ['gpt-4o-mini'],
+        stages: ['input'],
+      },
+    ]).rules;
+    expect(governingRule(rules, 'secrets', 'openai_key')!.id).toBe(
+      'deny-secrets'
+    );
+    expect(
+      governingRule(rulesFor(rules, 'input', ['gpt-4o-mini']), 'secrets', 'jwt')
+    ).toBeUndefined();
+    expect(
+      governingRule(rulesFor(rules, 'input', ['gpt-4o']), 'secrets', 'jwt')!.id
+    ).toBe('deny-secrets');
+    expect(
+      governingRule(
+        rulesFor(rules, 'output', ['gpt-4o-mini']),
+        'secrets',
+        'jwt'
+      )!.id
+    ).toBe('deny-secrets');
+  });
+
+  it('alone enforces nothing: no detectors run and nothing is reported', () => {
+    const rules = section([{ id: 'ok', check: 'pii', action: 'allow' }]).rules;
+    expect(prepareStage('input', rules)).toBeUndefined();
+    expect(outcome(rules, EMAIL_AND_PHONE)).toEqual([]);
+  });
+
+  it('merges a rule inherited at two levels, exempt only where both allow', () => {
+    const allow = {
+      id: 'ok',
+      check: 'pii',
+      action: 'allow',
+      categories: ['email'],
+    };
+    const deny = { id: 'deny', check: 'pii', action: 'deny' };
+    // A team that inherited the tenant's section: the same rules, once,
+    // with both levels.
+    const inherited = combineSections([
+      at('tenant', [deny, allow]),
+      at('team:t', [deny, allow]),
+    ])!;
+    expect(inherited.rules.map((r) => [r.id, r.levels])).toEqual([
+      ['deny', ['tenant', 'team:t']],
+      ['ok', ['tenant', 'team:t']],
+    ]);
+    expect(governingRule(inherited.rules, 'pii', 'email')).toBeUndefined();
+    expect(governingRule(inherited.rules, 'pii', 'phone')!.id).toBe('deny');
+    // The same deny at both levels, the exception only at the team's: the
+    // tenant's copy still applies.
+    const one = combineSections([
+      at('tenant', [deny]),
+      at('team:t', [deny, allow]),
+    ])!;
+    expect(one.rules).toHaveLength(2);
+    expect(governingRule(one.rules, 'pii', 'email')!.id).toBe('deny');
+  });
+
+  it("tags the bundle's sections with their level", () => {
+    setCentralPolicy(
+      parsePolicyBundle({
+        schema: 'ps-policy-bundle.v1',
+        tenant: {
+          version: 'default@1',
+          sections: {
+            guardrails: {
+              version: 1,
+              rules: [{ id: 'redact-pii', check: 'pii', action: 'redact' }],
+            },
+          },
+        },
+        teams: {
+          t1: {
+            name: 'eng',
+            version: 'default@1+eng@1',
+            sections: {
+              guardrails: {
+                version: 1,
+                rules: [
+                  {
+                    id: 'ok-email',
+                    check: 'pii',
+                    action: 'allow',
+                    categories: ['email'],
+                  },
+                  { id: 'deny-keys', check: 'secrets', action: 'deny' },
+                ],
+              },
+            },
+          },
+        },
+      })
+    );
+    try {
+      const rules = centralGuardrails('eng')!.rules;
+      expect(rules.map((r) => r.levels)).toEqual([
+        ['tenant'],
+        ['team:t1'],
+        ['team:t1'],
+      ]);
+      // The team's exception does not lift the tenant's redaction.
+      expect(governingRule(rules, 'pii', 'email')!.id).toBe('redact-pii');
+    } finally {
+      setCentralPolicy(undefined);
+    }
+  });
+});
 
 describe('the pseudonymise action', () => {
   it('is a pii action for input only, input by default', () => {

@@ -51,7 +51,18 @@ export interface PolicyGroup {
   rateLimit?: RateLimitRule;
   /** MCP servers and tools (see McpGroupPolicy). Undefined: every server. */
   mcp?: McpGroupPolicy;
+  /**
+   * The tenant team (id) the group maps its users to (#349): their calls
+   * get that team's guardrails and `route` section and are attributed to
+   * it, whatever X-PS-Team says (policyPull/credentialScope.ts). A virtual
+   * key's binding still wins. Lower-cased.
+   */
+  team?: string;
 }
+
+/** A team id (UUID), as the collector issues them. */
+export const TEAM_ID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Per-group MCP access, layered on each server's own tool policy: the group
@@ -251,6 +262,7 @@ export function parsePolicy(raw: unknown): OidcPolicy {
       'models',
       'rate_limit',
       'mcp',
+      'team',
     ]);
     for (const k of Object.keys(g))
       if (!groupKeys.has(k)) fail(`${where}: unknown key "${k}"`);
@@ -281,6 +293,11 @@ export function parsePolicy(raw: unknown): OidcPolicy {
       group.rateLimit = { requestsPerMinute: rpm, per };
     }
     if (g.mcp !== undefined) group.mcp = parseMcpGroupPolicy(where, g.mcp);
+    if (g.team !== undefined) {
+      if (typeof g.team !== 'string' || !TEAM_ID_RE.test(g.team))
+        fail(`${where}.team must be a team id (UUID)`);
+      group.team = g.team.toLowerCase();
+    }
     return group;
   });
   return { defaultAction, groups };

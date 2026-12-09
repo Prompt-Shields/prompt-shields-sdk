@@ -25,7 +25,10 @@ stages) applies only to virtual-key calls bound to that team or project
 (the project's, else the team's, else the tenant's): it replaces the
 tenant's whole, so a caller-declared header must not pick it. A team's or
 project's `access` section is not applied per call. Per-group access rules
-work through the tenant `access` section's identity-provider groups.
+work through the tenant `access` section's identity-provider groups, and an
+`access` group with a `team` (a team id) gives its OIDC users that team: its
+guardrails and `route` section, and its id in `X-PS-Team`, whatever the
+caller sends (see [Gateway OIDC](/guides/gateway-oidc)).
 </Note>
 
 ## The policy document
@@ -65,7 +68,7 @@ section has its own format version:
 | Section | Version | Body | Enforced by |
 |---|---|---|---|
 | `route` | 1 | `policy`: a [`route-policy.v1`](/guides/routing) document, the same as `PS_ROUTE_POLICY_FILE` | The gateway router: model groups, sensitivity levels and the fail-closed data policy |
-| `access` | 1 | `default` and `groups`, the [`PS_OIDC_POLICY`](/guides/gateway-oidc) format: providers, models, MCP servers and tools, and rate limits per identity-provider group | Gateway OIDC authentication (needs `PS_OIDC_ENABLED=true`) |
+| `access` | 1 | `default` and `groups`, the [`PS_OIDC_POLICY`](/guides/gateway-oidc) format: providers, models, MCP servers and tools, rate limits and the team (an id of this tenant, checked on save) per identity-provider group | Gateway OIDC authentication (needs `PS_OIDC_ENABLED=true`) |
 | `pseudonymisation` | 1 | `enabled` (required), `categories` (optional, default all) and `on_unsupported` (`refuse`, the default, or `passthrough`). Added up across tenant, team and project; `enabled: false` only in the tenant policy | Gateway [pseudonymisation](/guides/pseudonymisation#at-the-gateway) (replaces `PS_PSEUDONYMISE*`) |
 | `rate_limits` | 1 | `on_store_error` and `rules`, the [`PS_RATE_LIMITS`](/guides/gateway-rate-limits) format: requests, tokens, daily tokens and concurrency per tenant, virtual key, team, project or user | The gateway's rate limiter. A team's or project's `rate_limits` apply on top of the tenant's, never instead of them |
 | `budgets` | 1 | `budgets`: [`budget.v1`](https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/schemas/budget/README.md) budgets (USD or token limits per tenant, team, project, user, service, model, cost tag (`tag:<key>`, from `X-PS-Tags`) or attribution, per day, week or month, mode `warn`, `downgrade` or `block`), and optional `on_store_error` | Gateway spend budgets: the tenant's replaces the budgets of `PS_BUDGETS` / `PS_BUDGETS_FILE`; the counter namespace and store stay the gateway's (`PS_BUDGET_NAMESPACE`, `PS_BUDGET_REDIS_URL`). An empty `budgets` list turns budgets off. A team's or project's `budgets` apply on top of the tenant's, with counters of their own (see below) |
