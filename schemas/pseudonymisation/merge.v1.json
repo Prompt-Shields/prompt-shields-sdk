@@ -1,0 +1,73 @@
+{
+  "description": "How the pseudonymisation sections of the tenant, team and project policies add up (#350). Run by the collector (policy_doc.compile_effective, tests/test_policy_doc_pseudonymisation.py) and the gateway (psPseudonymise/config.ts combinePseudonymisation, scoped.test.ts). levels: most general first, null for a level without a section. effective: the collector's effective section (null: none).",
+  "vectors": [
+    {
+      "name": "tenant only",
+      "levels": [{"version": 1, "enabled": true, "categories": ["email"]}],
+      "effective": {"version": 1, "enabled": true, "categories": ["email"]}
+    },
+    {
+      "name": "team turns it on under a tenant that has it off",
+      "levels": [
+        {"version": 1, "enabled": false},
+        {"version": 1, "enabled": true, "categories": ["phone"]}
+      ],
+      "effective": {"version": 1, "enabled": true, "categories": ["phone"]}
+    },
+    {
+      "name": "no level on: the most general level stands",
+      "levels": [
+        {"version": 1, "enabled": false, "categories": ["email"]},
+        {"version": 1, "enabled": false, "on_unsupported": "passthrough"}
+      ],
+      "effective": {"version": 1, "enabled": false, "categories": ["email"]}
+    },
+    {
+      "name": "team turns it on without a tenant section",
+      "levels": [null, {"version": 1, "enabled": true}],
+      "effective": {"version": 1, "enabled": true}
+    },
+    {
+      "name": "categories add up in order",
+      "levels": [
+        {"version": 1, "enabled": true, "categories": ["email", "iban"]},
+        {"version": 1, "enabled": true, "categories": ["phone", "email"]}
+      ],
+      "effective": {"version": 1, "enabled": true, "categories": ["email", "iban", "phone"], "on_unsupported": "refuse"}
+    },
+    {
+      "name": "a level naming no categories means all",
+      "levels": [
+        {"version": 1, "enabled": true, "categories": ["email"]},
+        null,
+        {"version": 1, "enabled": true}
+      ],
+      "effective": {"version": 1, "enabled": true, "on_unsupported": "refuse"}
+    },
+    {
+      "name": "passthrough only when every enabled level says so",
+      "levels": [
+        {"version": 1, "enabled": true, "on_unsupported": "passthrough"},
+        {"version": 1, "enabled": true, "categories": ["ssn"]}
+      ],
+      "effective": {"version": 1, "enabled": true, "on_unsupported": "refuse"}
+    },
+    {
+      "name": "every level passthrough",
+      "levels": [
+        {"version": 1, "enabled": true, "categories": ["email"], "on_unsupported": "passthrough"},
+        {"version": 1, "enabled": true, "categories": ["ssn"], "on_unsupported": "passthrough"}
+      ],
+      "effective": {"version": 1, "enabled": true, "categories": ["email", "ssn"], "on_unsupported": "passthrough"}
+    },
+    {
+      "name": "three levels",
+      "levels": [
+        {"version": 1, "enabled": true, "categories": ["email"], "on_unsupported": "passthrough"},
+        {"version": 1, "enabled": true, "categories": ["phone"], "on_unsupported": "passthrough"},
+        {"version": 1, "enabled": true, "categories": ["credit_card"]}
+      ],
+      "effective": {"version": 1, "enabled": true, "categories": ["email", "phone", "credit_card"], "on_unsupported": "refuse"}
+    }
+  ]
+}

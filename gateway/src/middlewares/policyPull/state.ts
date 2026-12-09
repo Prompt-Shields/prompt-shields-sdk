@@ -42,8 +42,11 @@
  * call, #343), and only on top of the tenant's (a header can add limits,
  * guardrails or budgets, never remove one). Their `route` and `access`
  * sections are not: each replaces the tenant's whole, so a caller-declared
- * header could pick a laxer one. `pseudonymisation` and `prices` are
- * tenant-only (the collector refuses them in team and project policies).
+ * header could pick a laxer one. Their `pseudonymisation` sections (#350)
+ * add to the tenant's (combinePseudonymisation: they can turn it on or widen
+ * it, never off), for calls that name the team or project the same way
+ * (centralPseudonymisationFor). `prices` is tenant-only (the collector
+ * refuses it in team and project policies).
  * Telemetry's `policy_version` is the effective version of the most
  * specific team or project the call names (centralPolicyVersionFor).
  */
@@ -52,6 +55,7 @@ import { CentralBudgets, parseBudgetsSection } from '../psBudget/config';
 import { loadedRoutePolicy, parseRoutePolicyDoc } from '../router/policyDoc';
 import { RoutePolicy } from '../router/types';
 import {
+  combinePseudonymisation,
   parsePseudonymisationSection,
   PseudonymisationSettings,
 } from '../psPseudonymise/config';
@@ -80,6 +84,14 @@ export const ENFORCED_SECTIONS: Record<string, number[]> = {
   prices: [1],
   rate_limits: [1],
 };
+
+/**
+ * Names the collector may list in an effective policy's `required` that are
+ * not section names: `pseudonymisation_scoped` (#350), a team's or project's
+ * own `pseudonymisation` section, which this gateway applies
+ * (centralPseudonymisationFor). Older gateways refuse such a bundle.
+ */
+export const REQUIRED_CAPABILITIES = new Set(['pseudonymisation_scoped']);
 
 export class PolicyBundleError extends Error {
   constructor(message: string) {
@@ -143,6 +155,10 @@ export interface CentralPolicy {
   teamGuardrails?: Map<string, GuardrailsSection>;
   /** Project guardrails (its team's included) by project id and name. */
   projectGuardrails?: Map<string, GuardrailsSection>;
+  /** Team `pseudonymisation` sections (effective) by team id and name. */
+  teamPseudonymisation?: Map<string, PseudonymisationSettings>;
+  /** Project `pseudonymisation` sections (effective) by project id and name. */
+  projectPseudonymisation?: Map<string, PseudonymisationSettings>;
   prices?: PriceBook;
   /** `rate_limits` of the tenant, its teams and projects. */
   rateLimits?: CentralRateLimits;
@@ -208,7 +224,7 @@ function parseEffective(at: string, raw: unknown): ParsedSections {
     )
       throw new PolicyBundleError(`${at}.required must be an array of names`);
     const unknown = (raw.required as string[]).filter(
-      (r) => !ENFORCED_SECTIONS[r]
+      (r) => !ENFORCED_SECTIONS[r] && !REQUIRED_CAPABILITIES.has(r)
     );
     if (unknown.length)
       throw new PolicyBundleError(
@@ -269,6 +285,8 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
   let projects = 0;
   const teamGuardrails = new Map<string, GuardrailsSection>();
   const projectGuardrails = new Map<string, GuardrailsSection>();
+  const teamPseudonymisation = new Map<string, PseudonymisationSettings>();
+  const projectPseudonymisation = new Map<string, PseudonymisationSettings>();
   const rateLimits: CentralRateLimits = {
     ...(tenant.rateLimits ? { tenant: tenant.rateLimits } : {}),
     teams: {},
@@ -305,6 +323,19 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
           teamId: str((eff as any).team_id),
           ...layer,
         };
+      }
+      if (parsed.pseudonymisation) {
+        const index =
+          label === 'team' ? teamPseudonymisation : projectPseudonymisation;
+        const name = (eff as any).name;
+        for (const ref of typeof name === 'string' && name ? [id, name] : [id])
+          index.set(
+            ref,
+            combinePseudonymisation([
+              index.get(ref),
+              parsed.pseudonymisation,
+            ]) as PseudonymisationSettings
+          );
       }
       if (parsed.guardrails) {
         const index = label === 'team' ? teamGuardrails : projectGuardrails;
@@ -363,6 +394,12 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
     guardrails: tenant.guardrails,
     teamGuardrails: teamGuardrails.size ? teamGuardrails : undefined,
     projectGuardrails: projectGuardrails.size ? projectGuardrails : undefined,
+    teamPseudonymisation: teamPseudonymisation.size
+      ? teamPseudonymisation
+      : undefined,
+    projectPseudonymisation: projectPseudonymisation.size
+      ? projectPseudonymisation
+      : undefined,
     ...(payloadLogging ? { payloadLogging } : {}),
     ...(projectPayloadLogging && Object.keys(projectPayloadLogging).length
       ? { projectPayloadLogging }
@@ -461,6 +498,31 @@ export function centralPseudonymisation():
   | PseudonymisationSettings
   | undefined {
   return active?.pseudonymisation;
+}
+
+/**
+ * The pseudonymisation settings for a call (#350): `base` (the tenant's
+ * section, else the local settings), plus the effective sections of the
+ * team and project it names (by id or exact name, X-PS-Team / X-PS-Project,
+ * set from the key's binding on a virtual-key call), added up
+ * (combinePseudonymisation): naming a team can only turn pseudonymisation
+ * on or widen it, and naming none never drops the tenant's.
+ */
+export function centralPseudonymisationFor(
+  base: PseudonymisationSettings | undefined,
+  team?: string,
+  project?: string
+): PseudonymisationSettings | undefined {
+  if (
+    !active ||
+    (!active.teamPseudonymisation && !active.projectPseudonymisation)
+  )
+    return base;
+  return combinePseudonymisation([
+    base,
+    team ? active.teamPseudonymisation?.get(team) : undefined,
+    project ? active.projectPseudonymisation?.get(project) : undefined,
+  ]);
 }
 
 /**

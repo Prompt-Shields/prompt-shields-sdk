@@ -57,6 +57,10 @@ Sections today:
     all) are entity categories of the SDK's ``SPAN_CATEGORIES``;
     ``on_unsupported`` (default ``refuse``) says what happens to model calls
     the gateway cannot pseudonymise. Mirrors gateway psPseudonymise/config.ts.
+    Allowed at every level; a team's or project's section adds to the
+    tenant's (``merge_pseudonymisation``: on if any level turns it on, the
+    union of categories, ``refuse`` unless every enabled level says
+    ``passthrough``) and may not say ``enabled: false``.
 ``rate_limits`` v1 (#344)
     ``{"version": 1, "on_store_error": "open"|"closed", "rules": [...]}``:
     request and token rate limits, enforced by the gateway (the same format
@@ -163,7 +167,8 @@ telemetry. ``teams`` and ``projects`` list only those with an active policy
 of their own (or, for a project, whose team has one). The bundle's ETag is
 the SHA-256 of its canonical JSON. ``required`` (only when not empty) lists
 the sections a gateway must enforce to apply the bundle at all (see
-``REQUIRED_WHEN``).
+``REQUIRED_WHEN``), plus ``pseudonymisation_scoped`` in a team's or project's
+entry whose own policy turns pseudonymisation on (``SCOPED_PSEUDONYMISATION``).
 
 ``payload_logging`` (#352; only while the tenant's payload logging is not
 ``off``) is not a policy section: it is the tenant's payload logging setting
@@ -1024,14 +1029,55 @@ REQUIRED_WHEN: dict[str, Callable[[Any], bool]] = {
     "pseudonymisation": lambda body: isinstance(body, dict) and body.get("enabled") is True,
 }
 
+# Listed in a team's or project's ``required`` (#350) when a team or project
+# policy of its own carries a ``pseudonymisation`` section. Gateways that
+# apply only the tenant's section (#394, #412) do not know this name, so they
+# refuse the whole bundle (keeping their last good policy) instead of
+# accepting a team protection they would not enforce. Gateways since #350's
+# per-policy switch know it (policyPull/state.ts REQUIRED_CAPABILITIES).
+SCOPED_PSEUDONYMISATION = "pseudonymisation_scoped"
+
+
+def merge_pseudonymisation(base: Any, extra: Any) -> Any:
+    """``extra`` (a team's or project's ``pseudonymisation`` section) added
+    to ``base`` (the level above's), never taking anything away: on when
+    either is on; when both are, the union of their categories (all when
+    either names none) and ``refuse`` unless both say ``passthrough``.
+    Mirrors gateway psPseudonymise/config.ts combinePseudonymisation."""
+    on = [s for s in (base, extra) if _is_obj(s) and s.get("enabled") is True]
+    if not on:
+        # Nothing on: the more general level stands (as the gateway's
+        # combinePseudonymisation keeps its first level).
+        return base if base is not None else extra
+    if len(on) == 1:
+        return on[0]
+    out: dict[str, Any] = {"version": 1, "enabled": True}
+    if all("categories" in s for s in on):
+        cats: list[str] = []
+        for s in on:
+            cats += [c for c in s["categories"] if c not in cats]
+        out["categories"] = cats
+    passthrough = all(s.get("on_unsupported") == "passthrough" for s in on)
+    out["on_unsupported"] = "passthrough" if passthrough else "refuse"
+    return out
+
+
+# Sections that add up across levels instead of being replaced whole by a
+# more specific policy (compile_effective): a team or project
+# ``pseudonymisation`` section can turn pseudonymisation on or widen it, never
+# turn off or narrow the tenant's (the gateway combines them the same way).
+MERGED_SECTIONS: dict[str, Callable[[Any, Any], Any]] = {
+    "pseudonymisation": merge_pseudonymisation,
+}
+
 # Sections only a tenant-scope policy may carry; refused (422) in team and
-# project policies. `pseudonymisation`: the gateway applies it from the
-# tenant-wide policy only (not team or project policies yet), so a team never
-# believes it has a protection nothing enforces. `prices`: a negotiated
-# contract is the tenant's, and the gateway and collector read it from the
-# tenant policy only (why team prices stay out: collector/prices.py). The one check for both: `tenant_only_problems`.
-# `budget_alerts`: the collector reads it from the tenant policy only.
-TENANT_ONLY_SECTIONS = frozenset({"budget_alerts", "prices", "pseudonymisation"})
+# project policies. `prices`: a negotiated contract is the tenant's, and the
+# gateway and collector read it from the tenant policy only (why team prices
+# stay out: collector/prices.py).
+# `budget_alerts`: the collector reads it from the tenant policy only. The one
+# check for both (and for `pseudonymisation` in a team or project policy,
+# which may only turn it on): `tenant_only_problems`.
+TENANT_ONLY_SECTIONS = frozenset({"budget_alerts", "prices"})
 
 
 def tenant_only_problems(document: Mapping[str, Any] | None, scope: str | None) -> list[str]:
@@ -1042,25 +1088,42 @@ def tenant_only_problems(document: Mapping[str, Any] | None, scope: str | None) 
     sections = (document or {}).get("sections") or {}
     if not isinstance(sections, Mapping):
         return []
-    return [
+    problems = [
         f"$.sections.{name}: only a tenant-scope policy may carry this section "
         f"(applied tenant-wide only); set it in the tenant policy"
         for name in sorted(TENANT_ONLY_SECTIONS & set(sections))
     ]
+    pseudo = sections.get("pseudonymisation")
+    if _is_obj(pseudo) and pseudo.get("enabled") is False:
+        problems.append(
+            "$.sections.pseudonymisation: a team or project policy can only turn "
+            "pseudonymisation on (it never turns off the tenant's); leave the "
+            "section out to inherit the level above"
+        )
+    return problems
 
 
 def compile_effective(layers: Iterable[ActivePolicy | None]) -> dict:
     """The effective policy of ``layers`` (most general first, None for a
-    level without an active policy): sections replaced whole, later wins."""
+    level without an active policy; the first is the tenant's): sections
+    replaced whole, later wins, except ``MERGED_SECTIONS``, which add up."""
+    layers = list(layers)
     sections: dict[str, Any] = {}
     labels: list[str] = []
     for layer in layers:
         if layer is None:
             continue
-        sections.update(layer.sections)
+        for name, body in layer.sections.items():
+            merge = MERGED_SECTIONS.get(name)
+            sections[name] = merge(sections[name], body) if merge and name in sections else body
         labels.append(layer.label)
     out: dict[str, Any] = {"version": "+".join(labels) or None, "sections": sections}
     required = sorted(n for n, when in REQUIRED_WHEN.items() if n in sections and when(sections[n]))
+    if any(
+        layer is not None and REQUIRED_WHEN["pseudonymisation"](layer.sections.get("pseudonymisation"))
+        for layer in layers[1:]
+    ):
+        required = sorted([*required, SCOPED_PSEUDONYMISATION])
     if required:
         out["required"] = required
     return out

@@ -28,3 +28,13 @@ export interface PseudonymisedMark {
  * call even when the `pseudonymisation` section leaves it off.
  */
 export const GUARDRAIL_PSEUDONYMISE_KEY = 'psGuardrailPseudonymise';
+
+/**
+ * PSEUDONYMISATION_CACHE_SCOPE_KEY: set by psPseudonymise on every call it
+ * pseudonymises (or would, had it found a value) on a supported surface, to
+ * the categories in force (sorted, comma separated; `*` for all). The cache
+ * scope (cache/index.ts computeCacheScope) includes it, so pseudonymised
+ * and plain calls, and calls with different categories, never share cache
+ * entries, exact or semantic.
+ */
+export const PSEUDONYMISATION_CACHE_SCOPE_KEY = 'psPseudonymisationCacheScope';
