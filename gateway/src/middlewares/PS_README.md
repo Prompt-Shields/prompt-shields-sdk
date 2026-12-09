@@ -308,6 +308,18 @@ Estimates use per-family parameters: `o200k`, `cl100k`, `claude`, `gemini`
 - `PS_STREAM_INCLUDE_USAGE_HOSTS` — exact hostnames of custom hosts (e.g. a
   vLLM server) that accept the parameter; other custom hosts are left alone.
 
+Exact Claude input counts (opt-in, `psCountTokens.ts`): with
+`PS_ANTHROPIC_COUNT_TOKENS=true`, a streamed call to Anthropic (provider
+`anthropic`, no custom host) whose input count had to be estimated is counted
+by Anthropic's `POST /v1/messages/count_tokens`, with the call's own
+credential and version headers, after the client's stream has ended. The
+count times out after `PS_ANTHROPIC_COUNT_TOKENS_TIMEOUT_MS` (default 2000,
+at most 30000) and is not retried; on any failure the estimate stands.
+`usage_source` is then `counted` when every other count is the provider's,
+else still `estimated`. Budgets, rate limits, metrics and spans that wait for
+the stream summary wait for the count too (at most the timeout). Vertex AI
+and Bedrock Claude are not counted.
+
 Fire-and-forget and fail-open — never affects the response. Only POST traffic is
 reported. The original `psTelemetryMiddleware` (`beforeRequest`/`afterResponse`)
 is retained for non-Hono callers.

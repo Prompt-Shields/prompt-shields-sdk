@@ -21,7 +21,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from prompt_shields import cloud_platforms, otlp, tracing
+from prompt_shields import cloud_platforms, count_tokens, otlp, tracing
 from prompt_shields.budgets import (
     BudgetStore,
     budget_attributes,
@@ -553,6 +553,8 @@ class _CompletionsNamespace:
                 ps_metadata=ps_metadata, start=start,
                 hide_usage_chunk=hide_usage_chunk, event_hook=_event_hook,
                 call_id=call_id, lazy_start=_stream_lazy_start, span=span,
+                count_request=None if _stream_lazy_start else count_tokens.count_request(
+                    self._parent._vendor, model, messages, kwargs),
             ), call_id)
             if pseudo is not None:
                 stream = attach_call_id(pseudo.stream(stream), call_id)
@@ -602,12 +604,17 @@ class _CompletionsNamespace:
                      event_hook: Callable[[dict], None] | None = None,
                      call_id: str | None = None,
                      lazy_start: bool = False,
-                     span: tracing.ChatSpan | None = None) -> Any:
+                     span: tracing.ChatSpan | None = None,
+                     count_request: dict | None = None) -> Any:
         """Wrap a stream so one event is emitted when it ends. Fail-open.
 
         ``lazy_start`` (ShieldsRouter): an error before the first chunk is a
         failed request, as if ``create()`` had raised, so no event is
         emitted for it; the router may then fail over.
+
+        ``count_request`` (opt-in, #389): when the stream ends with an
+        estimated input count, Anthropic counts it exactly on a background
+        thread before the event is sent (``prompt_shields.count_tokens``).
         """
         failed_start = None
         if lazy_start:
@@ -642,14 +649,16 @@ class _CompletionsNamespace:
             self._send(event, messages, flush=flush)
 
         try:
+            accumulator = StreamAccumulator(
+                cloud_platforms.stream_vendor(self._parent._vendor),
+                messages,
+                model,
+            )
             return ShieldsStream(
                 response,
-                StreamAccumulator(
-                    cloud_platforms.stream_vendor(self._parent._vendor),
-                    messages,
-                    model,
-                ),
-                on_finish,
+                accumulator,
+                count_tokens.deferred(on_finish, accumulator,
+                                      self._parent._upstream, count_request),
                 start,
                 hide_usage_chunk=hide_usage_chunk,
                 on_failed_start=failed_start,

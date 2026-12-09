@@ -27,7 +27,9 @@ helpers as non-streamed responses (`prompt_shields.providers`).
 When usage is missing (truncated stream, gateway that drops it), tokens are
 estimated (`prompt_shields.usage_estimate`, the same algorithm as the
 gateway's) and the event carries `usage_source="estimated"` and
-`tokens_estimated=True`; otherwise `usage_source="provider"`. A stream cut
+`tokens_estimated=True`; otherwise `usage_source="provider"`. Opt-in, an
+estimated Claude input count is replaced by Anthropic's exact one
+(`prompt_shields.count_tokens`, `usage_source="counted"`). A stream cut
 before its final usage (closed early, failed, abandoned) reports the larger
 of the provider's partial output count and the estimate of the text read.
 
@@ -193,6 +195,9 @@ class StreamAccumulator:
         self._mcp_calls: list[dict] = []
         # Raw stop/finish reasons seen, for the outcome signals (#44).
         self.finish_reasons: list[Any] = []
+        # The counts the last `adapter_fields()` estimated ("tokens_in",
+        # "tokens_out"), for an exact recount (prompt_shields.count_tokens).
+        self.estimated_counts: frozenset = frozenset()
 
     def _text(self, text: Any) -> None:
         """Generated text: counted for the output-token estimate."""
@@ -454,14 +459,18 @@ class StreamAccumulator:
         if self.finish_reasons:
             fields["finish_reasons"] = list(self.finish_reasons)
         family = token_family(self.served_model or self._model, self._vendor)
+        estimated = set()
         if fields["tokens_in"] is None:
             fields["tokens_in"] = estimate_messages_tokens(self._messages, family)
             fields["tokens_estimated"] = True
+            estimated.add("tokens_in")
         if fields["tokens_out"] is None or (cut and not self._output_final):
             estimate = self._output.tokens(family)
             if fields["tokens_out"] is None or estimate > fields["tokens_out"]:
                 fields["tokens_out"] = estimate
                 fields["tokens_estimated"] = True
+                estimated.add("tokens_out")
+        self.estimated_counts = frozenset(estimated)
         fields["usage_source"] = (
             USAGE_SOURCE_ESTIMATED if fields.get("tokens_estimated")
             else USAGE_SOURCE_PROVIDER

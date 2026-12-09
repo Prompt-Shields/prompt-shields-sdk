@@ -24,6 +24,8 @@ import {
   estimateRequestTokens,
   tokenFamily,
 } from './psUsageEstimate';
+import { env } from 'hono/adapter';
+import { withExactInputCount } from './psCountTokens';
 import {
   AssembledStream,
   PAYLOAD_STREAM_TEXT_KEY,
@@ -34,9 +36,11 @@ import {
  * Where a stream's token counts came from (#389): `provider` when the
  * provider reported them, `estimated` when any of them is the gateway's
  * estimate (psUsageEstimate.ts) because the provider sent none, or the
- * stream was cut before its final usage.
+ * stream was cut before its final usage; `counted` when the input count came
+ * from Anthropic's token-counting endpoint (psCountTokens.ts, opt-in) and
+ * every other count from the provider.
  */
-export type UsageSource = 'provider' | 'estimated';
+export type UsageSource = 'provider' | 'estimated' | 'counted';
 
 export interface StreamSummary {
   tokens_in?: number;
@@ -57,6 +61,12 @@ export interface StreamSummary {
   refusal?: boolean;
   /** Where tokens_in / tokens_out came from (#389), once finalised. */
   usageSource?: UsageSource;
+  /** tokens_in is the gateway's estimate (finaliseUsage). */
+  inputEstimated?: boolean;
+  /** tokens_out is the gateway's estimate (finaliseUsage). */
+  outputEstimated?: boolean;
+  /** tokens_in came from Anthropic's token-counting endpoint (psCountTokens). */
+  inputCounted?: boolean;
   /**
    * The stream's final text (#352), only when payload logging asked for it
    * (PAYLOAD_STREAM_TEXT_KEY set before the stream was observed).
@@ -502,23 +512,33 @@ export function finaliseUsage(
     summary.model ?? served?.model ?? requestBody?.model,
     served?.provider
   );
-  let estimated = false;
   if (summary.tokens_in === undefined) {
     const est = estimateRequestTokens(requestBody, family);
     if (est !== undefined) {
       summary.tokens_in = est;
-      estimated = true;
+      summary.inputEstimated = true;
     }
   }
   if (!tracker.outputReported) {
     const est = tracker.outputTokens(family);
     if (summary.tokens_out === undefined || est > summary.tokens_out) {
       summary.tokens_out = est;
-      estimated = true;
+      summary.outputEstimated = true;
     }
   }
-  summary.usageSource = estimated ? 'estimated' : 'provider';
+  summary.usageSource =
+    summary.inputEstimated || summary.outputEstimated
+      ? 'estimated'
+      : 'provider';
   return summary;
+}
+
+function envOf(c: any): Record<string, unknown> | undefined {
+  try {
+    return env(c) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
 }
 
 async function requestJson(c: any): Promise<any> {
@@ -563,6 +583,9 @@ export function observeStream(c: any): Promise<StreamSummary> | undefined {
         .then((body) =>
           finaliseUsage(summary, tracker, body, servedTargetOf(c))
         )
+        // Opt-in (#389): Anthropic's exact input count in place of the
+        // estimate, after the client's stream has ended.
+        .then((s) => withExactInputCount(c, envOf(c), s))
         .catch(() => summary)
         .then(resolve, () => resolve(summary));
     },
