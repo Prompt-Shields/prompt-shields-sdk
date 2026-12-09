@@ -1,6 +1,6 @@
 ---
 title: Negotiated Prices and Cost Reconciliation
-description: Per-tenant contract prices applied by the gateway and collector, and a monthly check of reported usage against the provider's own usage reports (not invoices)
+description: Per-tenant contract prices applied by the gateway and collector, and a monthly check of reported usage and cost against the provider's own usage and cost reports
 ---
 
 # Negotiated Prices and Cost Reconciliation
@@ -10,13 +10,15 @@ catalog. If you have a contract with a provider (a discount, or your own
 per-token rates), put it in the `prices` section of your tenant's
 [central policy](/guides/central-policy). The gateway and the collector then
 report your negotiated cost, and a monthly reconciliation compares the usage
-the SDK and gateway reported with the usage the provider metered (a usage
-check, not an invoice check: see [below](#monthly-reconciliation)).
+the SDK and gateway reported with the usage the provider metered, and the
+cost they reported with what the provider's cost report bills (see
+[below](#monthly-reconciliation)).
 
 ## The `prices` section
 
 Only a **tenant-scope** policy may carry `prices` (a team or project policy
-with it is refused with 422): a contract belongs to the tenant.
+with it is refused with 422): a contract belongs to the tenant. See
+[why there are no team or project prices](#why-no-team-or-project-prices).
 
 ```json
 {
@@ -100,7 +102,8 @@ Events already purged from raw retention cannot be re-priced.
 
 ## Monthly reconciliation
 
-Run the [provider usage pull](/guides/discovery-sources) for the month, then:
+Run the [provider usage pull](/guides/discovery-sources) for the month (it
+also pulls the providers' cost reports), then:
 
 ```bash
 python -m collector.cost_reconciliation --all-tenants              # last month
@@ -126,13 +129,17 @@ off by default because it needs the provider usage pull (the
 `providerUsage` CronJob or the worker's interval); turn it on with
 `cronJobs.jobs.costReconciliation.enabled: true`.
 
-**This is a usage reconciliation, not an invoice reconciliation.** It
-compares metered usage with metered usage: the tokens the SDK and gateway
-reported against the tokens the provider's usage API reports, both priced at
-the same rates. It finds **usage gaps** (calls nobody reported, or reported
-calls the provider did not meter). It does not read the provider's invoice
-or cost report, so it cannot catch the provider charging a different price
-than your contract; check the invoice for that.
+Each row holds two comparisons:
+
+- **Usage** (`variance_pct`): the tokens the SDK and gateway reported against
+  the tokens the provider's usage API reports, both priced at the same rates.
+  It finds **usage gaps** (calls nobody reported, or reported calls the
+  provider did not meter), whatever the prices.
+- **Invoice** (`invoiced_cost_usd`, `invoice_variance_pct`, `invoice_flagged`):
+  the cost the SDK and gateway reported against what the provider's cost
+  report bills for the model. See [invoice reconciliation](#invoice-reconciliation).
+
+A row is `flagged` when either gap is over the threshold.
 
 For each provider (OpenAI, Anthropic) and model, it compares the tokens the
 SDK and gateway reported with the provider's usage report, both valued at the
@@ -155,6 +162,44 @@ Re-running a month replaces its rows: a provider and model that is still
 there keeps its row (same `id`), the others are deleted. It reads raw events,
 so run it before the month leaves raw retention.
 
+### Invoice reconciliation
+
+The provider usage pull also stores the providers' cost reports (OpenAI
+`GET /v1/organization/costs`, Anthropic `GET /v1/organizations/cost_report`,
+read with the same admin key): what each provider bills per day, project or
+workspace and line item. For each row, `invoiced_cost_usd` is the month's
+token line items for the model (OpenAI `"<model>, <token type>"` line items,
+Anthropic `tokens` rows; models matched without their date suffix, as for
+usage), and
+
+`invoice_variance_pct` = (`estimated_cost_usd` - `invoiced_cost_usd`) / `invoiced_cost_usd` x 100
+
+where `estimated_cost_usd` is the cost the events reported: your negotiated
+price where `prices` has one, else the list price, with cache discounts and
+service tiers. `invoice_flagged` is set when that gap is over the same
+`threshold_pct` and either side is at least `min_usd`. Reading both gaps
+together:
+
+| Usage gap | Invoice gap | Likely cause |
+|---|---|---|
+| no | no | Reported and billed agree |
+| no | yes | **Price gap**: the provider bills other prices than you track (a contract missing from `prices`, or not honoured) |
+| yes | yes | Usage nobody reported (or reported usage the provider did not bill) |
+
+A model only the cost report has (billed, nothing reported on either side)
+gets a row of its own, with an invoice gap of -100%. The run result's
+`invoices` gives, per provider, `status` (`ok`; `no_cost_data` when no cost
+report was pulled for the month, so its rows have no invoice side and never
+flag on it; `non_usd` when the report is in another currency, which is not
+converted, so it is not compared either), the month's total `invoiced_usd`
+and `unattributed_usd`, the part no model carries (tool calls, storage,
+fine-tuning training: reported, never flagged).
+
+Cost reports settle a day or two late; the CronJob runs on the 3rd of the
+month, after the daily pull has picked up the last days. Re-running a month
+after the provider corrects a bill updates the row and clears its flag
+when the gap closes.
+
 ### Gap alerts and acknowledgement
 
 When a row becomes flagged (it is new, or was not flagged on the previous
@@ -174,9 +219,29 @@ that unflags the row clears it, so a later gap on the same model is a new
 alert (a new event, to acknowledge again). List the open gaps with
 `?flagged=true&acknowledged=false`.
 
+## Why no team or project prices
+
+`prices` stays a tenant-only section, on purpose:
+
+- **The contract is the organisation's.** A provider bills one contract per
+  organisation, so the negotiated cost is the same whichever team made the
+  call. Different "prices" per team would be internal chargeback rates, and
+  the sum of team-priced costs would no longer match the provider's cost
+  report, breaking the invoice reconciliation above.
+- **The collector cannot bind an event to a team from credentials.** A
+  usage event's team is what the caller declared (the SDK's `ps_metadata`,
+  the gateway's `X-PS-Team`), resolved at ingest. Only the gateway, for
+  calls made with a virtual key, knows a team from the credential, and that
+  binding does not reach the collector: SDK events and gateway events would
+  be priced differently for the same team, and a caller could pick a cheaper
+  team's price by declaring it, under-reporting spend against budgets and
+  showback.
+
+For per-team chargeback, use showback by team and apply the rate outside
+the cost data. Team and project prices can be revisited if the collector
+gets a credential-bound team on events and a separate chargeback rate that
+leaves the contract cost untouched.
+
 ## Not done yet
 
-- Reconciliation against provider **cost** (invoice) reports, which would
-  catch price differences.
 - Budget pre-checks in the gateway still estimate at list price.
-- Team- and project-level prices.

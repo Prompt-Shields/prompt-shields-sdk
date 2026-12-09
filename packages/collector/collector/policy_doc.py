@@ -1056,7 +1056,8 @@ MERGED_SECTIONS: dict[str, Callable[[Any, Any], Any]] = {
 
 # Sections only a tenant-scope policy may carry; refused (422) in team and
 # project policies. `prices`: a negotiated contract is the tenant's, and the
-# gateway and collector read it from the tenant policy only.
+# gateway and collector read it from the tenant policy only (why team prices
+# stay out: collector/prices.py).
 # `budget_alerts`: the collector reads it from the tenant policy only. The one
 # check for both (and for `pseudonymisation` in a team or project policy,
 # which may only turn it on): `tenant_only_problems`.
