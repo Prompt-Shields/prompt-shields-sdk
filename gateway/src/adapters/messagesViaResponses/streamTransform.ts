@@ -7,7 +7,10 @@
  * done. A finished reasoning item's encrypted content becomes the thinking
  * block's `signature_delta` (or a `redacted_thinking` block when it had no
  * summary), and a finished `web_search_call` a `server_tool_use` +
- * `web_search_tool_result` pair. `response.completed` /
+ * `web_search_tool_result` pair. A `url_citation` annotation on output text
+ * becomes a `citations_delta` on that text block (the text has already
+ * streamed, so the block is not split as in the non-streaming answer).
+ * `response.completed` /
  * `response.incomplete` close the message with usage and the stop reason. A failed response or an `error` event becomes
  * an Anthropic `error` event, and so does an upstream that ends without a
  * terminal event, so the truncation stays visible to the client and to
@@ -20,6 +23,7 @@ import {
   reasoningBlock,
   responsesStopReason,
   webSearchBlocks,
+  webSearchCitation,
 } from './responseTransform';
 
 type BlockType = 'thinking' | 'text' | 'tool_use';
@@ -37,6 +41,8 @@ export interface ResponsesToMessagesStreamState {
     itemId: string;
     summaryIndex?: number;
     sentArgs?: boolean;
+    /** Text streamed into a text block, for the cited text of citations. */
+    text?: string;
   } | null;
   hasToolUse: boolean;
   /** Provider that issued the encrypted reasoning (bound into signatures) */
@@ -272,12 +278,39 @@ export function transformResponsesStreamChunk(
       if (!ev.delta) break;
       start(state, events);
       const block = blockFor(state, events, 'text', ev.item_id ?? '');
+      block.text = (block.text ?? '') + ev.delta;
       events.push(
         sse('content_block_delta', {
           index: block.index,
           delta: { type: 'text_delta', text: ev.delta },
         })
       );
+      break;
+    }
+
+    case 'response.output_text.annotation.added': {
+      const a = ev.annotation;
+      const block = state.open;
+      if (
+        block?.type !== 'text' ||
+        block.itemId !== (ev.item_id ?? block.itemId)
+      ) {
+        break;
+      }
+      const text = block.text ?? '';
+      const cited =
+        Number.isInteger(a?.start_index) && Number.isInteger(a?.end_index)
+          ? text.slice(a.start_index, a.end_index)
+          : '';
+      const citation = webSearchCitation(a, cited);
+      if (citation) {
+        events.push(
+          sse('content_block_delta', {
+            index: block.index,
+            delta: { type: 'citations_delta', citation },
+          })
+        );
+      }
       break;
     }
 
