@@ -154,6 +154,12 @@ class IngestEvent(BaseModel):
     # How many values the gateway pseudonymised in the request (#350): a
     # count, never the values. Lenient like the token counts.
     pseudonymised_entities: int | None = None
+    # The gateway's opt-in extended PII detector (#351,
+    # PS_TELEMETRY_PII_EXTENDED): {category: number of request text parts
+    # it was found in}. Category names and counts only; accepted and
+    # validated (so it is not reported as an ignored field), not stored yet,
+    # and never used to block (#35). Lenient: anything else drops the field.
+    detected_pii_extended: dict[str, int] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -357,6 +363,24 @@ class IngestEvent(BaseModel):
             out[key] = amount
         return out
 
+    @field_validator("detected_pii_extended", mode="before")
+    @classmethod
+    def _detected_pii_extended(cls, value: Any) -> dict[str, int] | None:
+        # {category: count}: short snake_case names and positive counts
+        # only, so no matched text can arrive here. Any other key or value
+        # drops the whole field (detected_pii_extended:invalid).
+        if not isinstance(value, dict) or not value or len(value) > MAX_PII_CATEGORIES:
+            return None
+        out = {}
+        for key, count in value.items():
+            if not isinstance(key, str) or not ERROR_CLASS_RE.fullmatch(key):
+                return None
+            count = _lenient_count(count)
+            if not count:
+                return None
+            out[key] = count
+        return out
+
     @field_validator("shadow_eval_score", mode="before")
     @classmethod
     def _shadow_eval_score(cls, value: Any) -> float | None:
@@ -499,6 +523,8 @@ MAX_FALLBACK_CHAIN = 32
 # reasoning, audio, web_search, ... with room to spare.
 MAX_COST_COMPONENTS = 32
 ERROR_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# detected_pii_extended (#351): the detector has about 40 categories.
+MAX_PII_CATEGORIES = 64
 # Outcome signal classes (#44), as packages/sdk/prompt_shields/outcome_signals.py
 # SIGNAL_CLASSES defines them (a test keeps the two in step). Version 1.
 OUTCOME_SIGNAL_CLASSES = (
