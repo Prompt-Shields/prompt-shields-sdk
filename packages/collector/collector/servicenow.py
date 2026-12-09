@@ -15,6 +15,10 @@ through the Identification and Reconciliation Engine (IRE) REST API,
   Vendor           ``provider_class`` CI               ``promptshields:provider:<v>``
                    (default ``cmdb_ci_service``)
   Asset -> vendor  ``cmdb_rel_ci`` "Depends on::Used by"
+  AI model         ``model_class`` CI (opt-in, e.g.    ``promptshields:model:<v>/<m>``
+                   ``cmdb_ci_ai_model_deployment``)    (hashed past 100 characters)
+  Asset -> model,  ``cmdb_rel_ci`` "Depends on::Used by"
+  model -> vendor
   Data flow peer   ``data_system_class`` CI (opt-in)   ``promptshields:system:<hash>``
   Data flow        ``cmdb_rel_ci`` "Sends data to::Receives data from"
   Business unit    ``business_unit_table`` record      source native key
@@ -63,7 +67,19 @@ outside the organisation, which covers the SaaS model APIs Prompt Shields
 mostly sees, and ``cmdb_ci_appl_ai_application`` (AI Application, under
 ``cmdb_ci_appl``) for AI the organisation hosts itself. An asset whose
 vendor is in ``self_hosted_vendors`` goes to ``self_hosted_asset_class``,
-every other asset to ``asset_class``.
+every other asset to ``asset_class``. (``cmdb_ci_ai_application``, the
+name some planning notes use, is not a ServiceNow class; the AI
+Application class is ``cmdb_ci_appl_ai_application``.)
+
+AI models are opt-in (``model_class``, default off): each distinct vendor
+and model becomes one CI, identified like the AI-BOM
+``machine-learning-model`` component, which the asset CI depends on and
+which depends on the vendor CI. AI Control Tower's AI inventory models a
+deployed model as a ``cmdb_ci_ai_model_deployment`` CI; its product
+models (``cmdb_ai_*_product_model``) and digital assets
+(``alm_ai_*_digital_asset``) are not CMDB classes IRE identifies and are
+left to AI Control Tower, which links assets to CIs itself
+(``cmdb_rel_asset_ci``).
 
 Every CI carries the AI-BOM (CycloneDX) ``bom-ref`` twice: as
 ``correlation_id`` (the CMDB field meant for an external system's id, and
@@ -288,6 +304,14 @@ class ServiceNowConnection(BaseModel):
     self_hosted_vendors: list[str] = list(DEFAULT_SELF_HOSTED_VENDORS)
     # None: push assets only, no vendor CIs or relations.
     provider_class: str | None = DEFAULT_PROVIDER_CLASS
+    # Opt-in: class for the AI models the assets call (one CI per distinct
+    # vendor and model, e.g. cmdb_ci_ai_model_deployment or a custom u_
+    # class, with an identification rule on correlation_id). None: models
+    # are not pushed.
+    model_class: str | None = None
+    # Extra subclasses the read-back accepts for a class sent, on top of
+    # KNOWN_SUBCLASSES (e.g. a custom u_ class extending the asset class).
+    known_subclasses: dict[str, list[str]] = {}
     # Opt-in: class for the systems the assets' data flows connect to
     # (needs ``data-flows:read`` on the partner key and an identification
     # rule on correlation_id). None: data flows are not read or pushed.
@@ -311,6 +335,7 @@ class ServiceNowConnection(BaseModel):
         "asset_class",
         "self_hosted_asset_class",
         "provider_class",
+        "model_class",
         "data_system_class",
         "business_unit_table",
         "business_unit_field",
@@ -320,6 +345,20 @@ class ServiceNowConnection(BaseModel):
         if v is not None and not _TABLE.match(v):
             raise ValueError("must be a table or field name, e.g. cmdb_ci_appl")
         return v
+
+    @field_validator("known_subclasses")
+    @classmethod
+    def _subclasses(cls, v: dict[str, list[str]]) -> dict[str, list[str]]:
+        for parent, children in v.items():
+            if not all(_TABLE.match(c) for c in [parent, *children]):
+                raise ValueError("known_subclasses: class names only, e.g. u_ai_app")
+        return v
+
+    def subclasses_of(self, cls: str) -> frozenset[str]:
+        """Classes the read-back accepts as a reclassification of ``cls``."""
+        return KNOWN_SUBCLASSES.get(cls, frozenset()) | frozenset(
+            self.known_subclasses.get(cls, ())
+        )
 
     @field_validator("self_hosted_vendors")
     @classmethod
@@ -414,6 +453,15 @@ def asset_ref(asset_id: str) -> str:
 def provider_ref(vendor: str) -> str:
     """Same as the AI-BOM ``bom-ref`` of the provider."""
     return f"{NS}:provider:{vendor}"
+
+
+def model_ref(vendor: str, model: str) -> str:
+    """Same as the AI-BOM ``bom-ref`` of the model, hashed when longer than
+    ``correlation_id`` (100 characters) holds."""
+    ref = f"{NS}:model:{vendor}/{model}"
+    if len(ref) <= MAX_KEY:
+        return ref
+    return f"{NS}:model:{hashlib.sha256(ref.encode()).hexdigest()[:32]}"
 
 
 def system_key(name: str) -> str:
@@ -537,6 +585,22 @@ def provider_item(vendor: str, conn: ServiceNowConnection) -> dict:
     }
 
 
+def model_item(vendor: str, model: str, conn: ServiceNowConnection) -> dict:
+    ref = model_ref(vendor, model)
+    return {
+        "className": conn.model_class,
+        "values": {
+            "name": _text(f"{vendor} {model}", MAX_NAME),
+            "short_description": _text(
+                f"AI model {model} of {vendor}, in use, reported by Prompt Shields.",
+                MAX_DESCRIPTION,
+            ),
+            "correlation_id": ref,
+        },
+        "sys_object_source_info": _source_info(conn.data_source, ref, None),
+    }
+
+
 def system_item(name: str, conn: ServiceNowConnection) -> dict:
     ref = system_ref(name)
     return {
@@ -612,6 +676,7 @@ class PayloadBuilder:
         self.relations: list[dict] = []
         self.assets = 0
         self.flows_skipped = 0
+        self.models = 0
         self._shared: dict[str, int] = {}
 
     def _shared_item(self, ref: str, make: Any) -> int:
@@ -628,12 +693,23 @@ class PayloadBuilder:
         self.items.append(asset_item(a, conn, flows))
         self.assets += 1
         asset_idx = len(self.items) - 1
+        vendor = str(a["vendor"])
+        vendor_idx = None
         if conn.provider_class is not None:
-            vendor = str(a["vendor"])
-            idx = self._shared_item(
+            vendor_idx = self._shared_item(
                 provider_ref(vendor), lambda: provider_item(vendor, conn)
             )
+            self._relate(asset_idx, vendor_idx, RELATION_TYPE)
+        model = _model(a)
+        if conn.model_class is not None and model is not None:
+            ref = model_ref(vendor, model)
+            new = ref not in self._shared
+            idx = self._shared_item(ref, lambda: model_item(vendor, model, conn))
             self._relate(asset_idx, idx, RELATION_TYPE)
+            if new:
+                self.models += 1
+                if vendor_idx is not None:
+                    self._relate(idx, vendor_idx, RELATION_TYPE)
         if conn.data_system_class is None or not flows:
             return
         systems, skipped = _asset_systems(flows)
@@ -651,6 +727,13 @@ class PayloadBuilder:
         return {"items": self.items, "relations": self.relations}
 
 
+def _model(a: dict) -> str | None:
+    """The asset's model name as the registry has it (so the identifier
+    matches the AI-BOM's); None when unset or blank."""
+    m = a.get("model")
+    return m if isinstance(m, str) and m.strip() else None
+
+
 def _pushable(a: dict) -> bool:
     return bool(a.get("id")) and bool(a.get("vendor"))
 
@@ -658,6 +741,8 @@ def _pushable(a: dict) -> bool:
 def _cost(flows: list[dict] | None, conn: ServiceNowConnection) -> int:
     """Upper bound of the items one asset adds to a payload."""
     n = 1 + (conn.provider_class is not None)
+    if conn.model_class is not None:
+        n += 1  # its model CI (an upper bound: the asset may have none)
     if conn.data_system_class is not None and flows:
         n += min(len(flows), MAX_SYSTEMS_PER_ASSET)
     if conn.business_unit_table is not None:
@@ -930,12 +1015,17 @@ class Expected:
                 self.returned[sys_id] = cls
 
 
-def class_status(sent: str, got: str) -> str:
+def class_status(
+    sent: str, got: str, subclasses: frozenset[str] | None = None
+) -> str:
     """``same``, ``subclass`` (``got`` is a known subclass of ``sent``:
-    IRE reclassified the CI) or ``other``."""
+    IRE reclassified the CI) or ``other``. ``subclasses`` replaces
+    ``KNOWN_SUBCLASSES[sent]`` (see `ServiceNowConnection.subclasses_of`)."""
     if got == sent:
         return "same"
-    return "subclass" if got in KNOWN_SUBCLASSES.get(sent, ()) else "other"
+    if subclasses is None:
+        subclasses = KNOWN_SUBCLASSES.get(sent, frozenset())
+    return "subclass" if got in subclasses else "other"
 
 
 def _class_label(cls: str) -> str:
@@ -1112,7 +1202,8 @@ class ServiceNowClient:
             # The row's class is what the CMDB holds; IRE's answer for the
             # same sys_id (when it named a class) must agree as well.
             classes = [got] + [c for c in (expected.returned[sys_id],) if c]
-            other = [c for c in classes if class_status(sent, c) == "other"]
+            known = self._conn.subclasses_of(sent)
+            other = [c for c in classes if class_status(sent, c, known) == "other"]
             if other:
                 missing.append(f"{ref} (class {_class_label(other[0])})")
                 continue
@@ -1244,7 +1335,7 @@ async def sync_servicenow(
         assets = read.assets
         by_ref = assets_by_ref(assets)
 
-        requests = items = relations = flows_skipped = 0
+        requests = items = relations = flows_skipped = models = 0
         operations: dict[str, int] = {}
         extras = {"business_units": 0, "risk_entries": 0}
         batches = build_payloads(assets, conn, read.flows)
@@ -1257,6 +1348,7 @@ async def sync_servicenow(
             items += len(payload["items"])
             relations += len(payload["relations"])
             flows_skipped += batch.flows_skipped
+            models += batch.models
             for k, n in added.items():
                 extras[k] += n
         if payloads and not dry_run:
@@ -1296,6 +1388,9 @@ async def sync_servicenow(
         "requests": requests,
         "operations": operations,
     }
+    if conn.model_class is not None:
+        # Distinct per request: a model shared across requests counts in each.
+        counts["models"] = models
     if conn.data_system_class is not None:
         counts["data_flows"] = sum(len(v) for v in read.flows.values())
         counts["data_flows_skipped"] = flows_skipped
@@ -1405,6 +1500,8 @@ async def status_endpoint(tenant_id: UUID, request: Request) -> dict:
         "asset_class": conn.asset_class if conn else None,
         "self_hosted_asset_class": conn.self_hosted_asset_class if conn else None,
         "provider_class": conn.provider_class if conn else None,
+        "model_class": conn.model_class if conn else None,
+        "known_subclasses": conn.known_subclasses if conn else None,
         "data_system_class": conn.data_system_class if conn else None,
         "business_unit_table": conn.business_unit_table if conn else None,
         "business_unit_field": conn.business_unit_field if conn else None,

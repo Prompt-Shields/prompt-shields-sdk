@@ -9,8 +9,8 @@ Connect Prompt Shields to ServiceNow to add AI assets to your CMDB.
 
 <Info>
   The built-in ServiceNow connector pushes AI assets and their vendors as
-  CIs, with an asset-to-vendor relationship, and optionally the systems
-  their data flows connect to, with data flow relationships, and business
+  CIs, with an asset-to-vendor relationship, and optionally the AI models
+  they call, the systems their data flows connect to, with data flow relationships, and business
   units and risk mappings when enabled per tenant. It has not
   yet been verified against a live ServiceNow instance (PDI); check the
   identification rules below in a sub-production instance before using it
@@ -55,6 +55,8 @@ integration that writes CIs.
 | AI Asset, self-hosted vendor | `self_hosted_asset_class` CI (default `cmdb_ci_appl_ai_application`) | `promptshields:asset:<asset id>` |
 | AI Vendor | `provider_class` CI (default `cmdb_ci_service`) | `promptshields:provider:<vendor>` |
 | Asset → Vendor | `cmdb_rel_ci`, type `Depends on::Used by` | |
+| AI model (opt-in) | `model_class` CI (e.g. `cmdb_ci_ai_model_deployment`) | `promptshields:model:<vendor>/<model>` |
+| Asset → AI model, AI model → Vendor | `cmdb_rel_ci`, type `Depends on::Used by` | |
 | Data flow system (opt-in) | `data_system_class` CI | `promptshields:system:<hash>` |
 | Data flow | `cmdb_rel_ci`, type `Sends data to::Receives data from` | |
 | Business unit (opt-in) | `business_unit_table` record (e.g. `cmn_department`), referenced from the asset CI's `business_unit_field` (default `department`) | `name`; source native key `promptshields:business-unit:<name>` |
@@ -78,6 +80,25 @@ every asset to `asset_class`. On an instance without the store application,
 point both at classes you have (for example a custom `u_` class, or
 `cmdb_ci_appl` with the identification rule below).
 
+<Note>
+  `cmdb_ci_ai_application` is not a ServiceNow class name, although it
+  appears in some planning notes; the AI Application class is
+  `cmdb_ci_appl_ai_application`. A sync with a class that does not exist
+  fails with an IRE error and keeps the cursor; a [dry run](#dry-run)
+  shows the classes a run would write.
+</Note>
+
+**AI Control Tower.** The AI inventory of AI Control Tower adds more AI
+tables. Of these, only the model deployment CI class
+(`cmdb_ci_ai_model_deployment`) is a CMDB class IRE identifies, and the
+connector can push to it, see [AI models](#ai-models-opt-in). The product
+models (`cmdb_ai_model_product_model`, `cmdb_ai_system_product_model`)
+and the digital assets (`alm_ai_model_digital_asset`, ...) are asset
+management records, not CIs. AI Control Tower creates those itself and
+links them to CIs (`cmdb_rel_asset_ci`), so the connector does not write
+them. These table names come from ServiceNow community material; the
+connector has not been checked against an AI Control Tower instance.
+
 Each CI carries its identifier as `correlation_id` and as the
 `source_native_key` of its `sys_object_source_info` (source name = the
 configured data source). The identifiers are the AI-BOM (CycloneDX)
@@ -96,6 +117,29 @@ model, business unit, owner, environment, region, classification,
 confidence and lifecycle (and, with data flows enabled, the number of
 flows and the PII types detected in them). Business units and risk
 mappings are opt-in, see below.
+
+### AI models (opt-in)
+
+Off by default. Set `model_class` to a CMDB class with the same
+independent identification rule on `correlation_id` as the other
+classes. That can be `cmdb_ci_ai_model_deployment` where your instance has
+it (AI Control Tower), or a custom `u_` class. Each run then sends:
+
+- one CI per distinct vendor and model, named `<vendor> <model>` and
+  identified by the AI-BOM `bom-ref` of the model,
+  `promptshields:model:<vendor>/<model>`. When that is longer than
+  `correlation_id` allows (100 characters), the identifier is
+  `promptshields:model:` plus the first 32 hex characters of its SHA-256.
+  Assets with no model get no model CI.
+- a `Depends on::Used by` relationship from each asset to its model, and
+  from the model to its vendor (when vendor CIs are pushed). The direct
+  asset → vendor relationship stays, so existing views and reports keep
+  working.
+
+The run result and `last_counts` gain `models`, the number of model CIs
+sent. A model that appears in several IRE requests is counted once for
+each request. No extra Partner API scope is needed: the model comes
+from the asset.
 
 ### Data flows
 
@@ -173,8 +217,8 @@ so it reaches ServiceNow on the asset's next change or the next full sync.
      `cmdb_ci_appl_ai_application` exist; or set `asset_class` /
      `self_hosted_asset_class` to classes you already have.
    - Give each class the connector writes (`cmdb_ci_function_ai`,
-     `cmdb_ci_appl_ai_application` and the vendor class, `cmdb_ci_service`
-     by default) an **independent identification rule with one identifier
+     `cmdb_ci_appl_ai_application`, the vendor class, `cmdb_ci_service`
+     by default, and the opt-in `model_class` and `data_system_class`) an **independent identification rule with one identifier
      entry on `correlation_id`** (CI Class Manager → class → Identification
      Rule → Add identifier entry, criterion attribute `correlation_id`,
      independent). This is required: the connector sends no hosting CI, and
@@ -226,7 +270,10 @@ auth; exactly one of the two is required. Optional per-tenant fields:
 `cmdb_ci_appl_ai_application`; `null` to use `asset_class` for every
 asset), `self_hosted_vendors` (JSON list, see above), `provider_class`
 (default `cmdb_ci_service`;
-`null` pushes assets only, without vendor CIs or relationships) and
+`null` pushes assets only, without vendor CIs or relationships),
+`model_class` (default `null`: off; see [AI models](#ai-models-opt-in)),
+`known_subclasses` (default `{}`; see
+[Read-back verification](#read-back-verification)) and
 `batch_size` (assets per IRE request, default 50, at most 100; a request
 also closes early once it reaches 500 CIs) and `data_system_class`
 (default `null`, see [Data flows](#data-flows)), `business_unit_table`
@@ -320,7 +367,11 @@ counts as found and is listed under `reclassified` (`<correlation_id>
 (<sent class> -> <class>)`, up to 20, with `reclassified_count`). Any
 other class fails the run, listed as `<correlation_id> (class <class>)`.
 The known subclasses are a fixed list in the connector
-(`KNOWN_SUBCLASSES`); custom classes have none.
+(`KNOWN_SUBCLASSES`). Custom classes have none unless you add them per
+tenant with `known_subclasses`, a JSON object that maps a class sent to
+the classes to accept for it, for example
+`{"cmdb_ci_function_ai": ["u_ai_function_ext"]}`. These entries add to the
+built-in list and do not replace it.
 
 Business unit records and risk key values are not read back. If any CI or
 relationship is missing, the run fails, the cursor stays where it was, and
