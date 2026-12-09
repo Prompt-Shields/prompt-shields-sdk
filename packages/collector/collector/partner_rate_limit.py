@@ -22,7 +22,7 @@ limit)``):
 
 Each limiter has a namespace (``partner``, ``ingest``, ``kong``, ``mcp``,
 ``feedback``, ``security_events``, ``otel_traces``, ``payloads``,
-``user_erasure``) so counters for different endpoints never share a bucket. Keys
+``user_erasure``, ``inference_credentials``, ``credential_kms``) so counters for different endpoints never share a bucket. Keys
 are hashed before they reach Redis, so no tenant id or user id is stored
 there in the clear. The minute window comes from the collector's clock;
 keep replica clocks in sync (NTP) as usual.
@@ -270,6 +270,8 @@ _SECURITY_EVENTS = _Lazy("security_events")
 _OTEL_TRACES = _Lazy("otel_traces")
 _PAYLOADS = _Lazy("payloads")
 _USER_ERASURE = _Lazy("user_erasure")
+_INFERENCE_CREDENTIALS = _Lazy("inference_credentials")
+_CREDENTIAL_KMS = _Lazy("credential_kms")
 
 
 def get_rate_limiter() -> RateLimiter:
@@ -320,3 +322,16 @@ def get_payload_rate_limiter() -> RateLimiter:
 # (PS_USER_ERASURE_RATE_LIMIT_PER_MINUTE).
 def get_user_erasure_rate_limiter() -> RateLimiter:
     return _USER_ERASURE()
+
+
+# Inference credential vault admin routes (#342): one per-tenant bucket for
+# every route (PS_INFERENCE_CREDENTIAL_RATE_LIMIT_PER_MINUTE).
+def get_inference_credential_rate_limiter() -> RateLimiter:
+    return _INFERENCE_CREDENTIALS()
+
+
+# Credential writes that call the KEK provider (#342): inference credential
+# create / rotate and provider admin key store / rotate share one per-tenant
+# bucket (PS_CREDENTIAL_KMS_RATE_LIMIT_PER_MINUTE).
+def get_credential_kms_rate_limiter() -> RateLimiter:
+    return _CREDENTIAL_KMS()
