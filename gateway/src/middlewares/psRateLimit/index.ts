@@ -53,6 +53,7 @@ import { Context, Next } from 'hono';
 import { env } from 'hono/adapter';
 import { isMcpProxyPath } from '../../mcp/paths';
 import { virtualKeyOfContext } from '../psVirtualKeys';
+import { configModels } from '../psGuardrails/config';
 import { RESPONSE_HEADER_KEYS } from '../../globals';
 import { oidcIdentityOf } from '../psOidc/identity';
 import { providerFromHeaders, usageTokens } from '../ps-telemetry';
@@ -137,7 +138,7 @@ export function isRateLimitedPath(path: string): boolean {
 }
 
 /** Batch creation: counted against a virtual key's own limits only. */
-export const BATCH_CREATE_PATH = '/v1/batches';
+export const BATCH_CREATE_PATH = /^\/v1\/batches\/?$/;
 
 /** Endpoints whose output is tokens (max_tokens counts in the estimate). */
 const GENERATIVE_PATHS = new Set([
@@ -378,7 +379,7 @@ export function psRateLimit(options: PsRateLimitOptions = {}) {
     // PS fork (#343): creating a batch counts against a virtual key's own
     // limits (one request; its tokens run later, at the provider), not
     // against the policy's rules, which meter model calls only.
-    const keyOnly = path === BATCH_CREATE_PATH && !!virtualKeyOfContext(c);
+    const keyOnly = BATCH_CREATE_PATH.test(path) && !!virtualKeyOfContext(c);
     if (!keyOnly && !isRateLimitedPath(path)) return next();
     const vars = env<Record<string, string | undefined>>(c);
     const headers = Object.fromEntries(c.req.raw.headers) as Record<
@@ -439,6 +440,9 @@ export function psRateLimit(options: PsRateLimitOptions = {}) {
         virtual_key: virtualKey?.startsWith('vk:') ? [virtualKey.slice(3)] : [],
       },
     };
+    const callModels = [
+      ...new Set([call.model, ...configModels(headers['x-portkey-config'])]),
+    ];
     const estimate = estimateTokens(path, body);
     const nowMs = now();
     const ns = sanitize(vars.PS_RATELIMIT_NAMESPACE);
@@ -448,7 +452,14 @@ export function psRateLimit(options: PsRateLimitOptions = {}) {
     let onStoreError: 'open' | 'closed' = 'open';
     for (const layer of layers) {
       for (const rule of layer.config.rules) {
-        const subject = ruleSubject(rule, call);
+        // A config's override_params.model (or Azure deployment) runs
+        // instead of the body's: a model rule matches any model the call
+        // may run.
+        let subject: string | undefined;
+        for (const model of callModels) {
+          subject = ruleSubject(rule, { ...call, model });
+          if (subject !== undefined) break;
+        }
         if (subject === undefined) continue;
         if (layer.config.onStoreError === 'closed') onStoreError = 'closed';
         const h = (await sha256(`${layer.origin}\n${subject}`)).slice(0, 24);

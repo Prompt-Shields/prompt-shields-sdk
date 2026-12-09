@@ -152,10 +152,19 @@ curl https://gateway.example.com/v1/chat/completions \
 Refused (400 `virtual_key_config_not_allowed`): a saved config id (only
 inline JSON), a custom host or any key naming a URL, host or endpoint
 (`custom_host`, `oauth_token_url`, `azure_foundry_url`, ...), credentials
-(`api_key`, upstream's `virtual_key`), hooks and guardrails
-(`before_request_hooks`, `input_guardrails`, ...; the gateway's own
-[guardrails](/guides/gateway-guardrails) still run), and provider options
-that are not plain names (letters, digits, `.`, `_`, `-`) or numbers.
+(`api_key`, upstream's `virtual_key`) and credential or ambient-auth
+options (any key naming a token, secret, access key, client id, tenant,
+`auth_type` or `auth_mode`, such as `azure_ad_token` or `aws_auth_type`),
+hooks and guardrails (`before_request_hooks`, `input_guardrails`, ...; the
+gateway's own [guardrails](/guides/gateway-guardrails) still run), and
+provider options that are not plain names (letters, digits, `.`, `_`, `-`)
+or numbers. `override_params` may only set `model`. To bound what one call
+can spend, a config has at most 10 targets in all (nested ones included),
+`retry.attempts` is at most 5, and `on_status_codes` (on a target, strategy
+or retry) may only list 4xx and 5xx codes. Rate-limit model rules and budgets also
+match, and estimate with, the models a config overrides to; a call whose
+budget would downgrade it while its config overrides the model is refused
+(429 `budget_downgrade_unavailable`).
 A provider the pool has no credential for: 403
 `virtual_key_provider_not_allowed`.
 
@@ -170,7 +179,8 @@ counted; policy rules still do not count batches). With `allowed_models`:
   be created with and checks the model of every line. A disallowed model, a
   line without one or a line that is not JSON: 403
   `virtual_key_model_not_allowed`, naming the line. A file it cannot read
-  (provider error, larger than `PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES`): 502
+  (provider error, larger than `PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES`, a
+  line longer than 10 MB): 502
   `virtual_key_batch_input_unverified`. Nothing is created in both cases.
 - **Bedrock, Vertex AI, Cohere:** the batch job runs the one model named in
   the request (`model`), which must be allowed (403 without one).

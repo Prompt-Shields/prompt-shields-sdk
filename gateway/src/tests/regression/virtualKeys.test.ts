@@ -29,6 +29,12 @@ import {
   resetRateLimitRuntime,
   setLocalRateLimits,
 } from '../../middlewares/psRateLimit/runtime';
+import { parseRateLimitSection } from '../../middlewares/psRateLimit/config';
+import { Hono } from 'hono';
+import {
+  batchInputDenied,
+  MAX_LINE_BYTES,
+} from '../../handlers/virtualKeyBatchInput';
 
 const VK = 'ps-vk-checkout-0123456789abcdefghijklmnopqrstuvwxyz';
 const OPENAI_1 = 'sk-proj-pool-one-0001';
@@ -927,5 +933,223 @@ describe('configs, realtime, batches and /v1/models (#343 remainder)', () => {
     upstream(/api\.openai\.com\/v1\/batches\/batch_1$/, batchOk);
     expect((await get('/v1/batches/batch_1', headers)).status).toBe(200);
     resetRateLimitRuntime();
+  });
+
+  describe('review fixes: overrides, fan-out, credentials, limits', () => {
+    const chatWith = (config: unknown, extra: Record<string, string> = {}) =>
+      post(app, '/v1/chat/completions', CHAT_BODY, {
+        authorization: `Bearer ${VK}`,
+        'x-portkey-config': JSON.stringify(config),
+        ...extra,
+      });
+
+    test('override_params cannot swap the batch input file (or anything but the model)', async () => {
+      virtualKeyCollector(() =>
+        json(resolution({ virtual_key: { allowed_models: ['gpt-4o-mini'] } }))
+      );
+      upstream(FILE, () => jsonl(['gpt-4o-mini']));
+      upstream(BATCHES, batchOk);
+      const res = await post(app, '/v1/batches', BATCH, {
+        authorization: `Bearer ${VK}`,
+        'x-portkey-config': JSON.stringify({
+          provider: 'openai',
+          override_params: { input_file_id: 'file-other' },
+        }),
+      });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as any).error.code).toBe(
+        'virtual_key_config_not_allowed'
+      );
+      for (const params of [{ max_tokens: 100000 }, { n: 50 }]) {
+        const r = await chatWith({
+          targets: [{ provider: 'openai', override_params: params }],
+          strategy: { mode: 'fallback' },
+        });
+        expect(r.status).toBe(400);
+      }
+      expect(upstreamCalls).toHaveLength(0);
+    });
+
+    test('a config cannot retry or fall back on success, retry without bound, or fan out', async () => {
+      virtualKeyCollector(() => json(resolution()));
+      upstream(CHAT, chatOk);
+      const many = Array.from({ length: 11 }, () => ({ provider: 'openai' }));
+      for (const config of [
+        { provider: 'openai', retry: { attempts: 3, on_status_codes: [200] } },
+        { provider: 'openai', retry: { attempts: 50 } },
+        {
+          strategy: { mode: 'fallback', on_status_codes: [200, 429] },
+          targets: [{ provider: 'openai' }, { provider: 'openai' }],
+        },
+        {
+          strategy: { mode: 'fallback' },
+          targets: [{ provider: 'openai', on_status_codes: [201] }],
+        },
+        { strategy: { mode: 'loadbalance' }, targets: many },
+        {
+          strategy: { mode: 'fallback' },
+          targets: Array.from({ length: 4 }, () => ({
+            strategy: { mode: 'fallback' },
+            targets: [{ provider: 'openai' }, { provider: 'openai' }],
+          })),
+        },
+      ]) {
+        const res = await chatWith(config);
+        expect([JSON.stringify(config).slice(0, 60), res.status]).toEqual([
+          JSON.stringify(config).slice(0, 60),
+          400,
+        ]);
+      }
+      expect(upstreamCalls).toHaveLength(0);
+      const ok = await chatWith({
+        provider: 'openai',
+        retry: { attempts: 5, on_status_codes: [429, 503] },
+      });
+      expect(ok.status).toBe(200);
+      expect(upstreamCalls).toHaveLength(1);
+    });
+
+    test('credential and ambient-auth options are refused', async () => {
+      virtualKeyCollector(() => json(resolution()));
+      for (const extra of [
+        { azure_ad_token: 'eyJabc' },
+        { aws_access_key_id: 'AKIAEXAMPLE' },
+        { aws_secret_access_key: 'secret' },
+        { azure_auth_mode: 'managed' },
+        { aws_auth_type: 'serviceRole' },
+        { openai_auth_type: 'workload' },
+        { azure_entra_client_id: 'abc' },
+        { azure_entra_tenant_id: 'abc' },
+      ]) {
+        const res = await chatWith({ provider: 'openai', ...extra });
+        expect([extra, res.status]).toEqual([extra, 400]);
+      }
+      expect(upstreamCalls).toHaveLength(0);
+    });
+
+    test('a model rate rule counts the model a config overrides to', async () => {
+      resetRateLimitRuntime();
+      setLocalRateLimits(
+        parseRateLimitSection({
+          version: 1,
+          rules: [
+            {
+              id: 'big-model',
+              scope: 'virtual_key',
+              match: { model: 'gpt-4.1' },
+              rpm: 1,
+            },
+          ],
+        })
+      );
+      virtualKeyCollector(() => json(resolution()));
+      upstream(CHAT, chatOk);
+      const config = {
+        strategy: { mode: 'fallback' },
+        targets: [
+          { provider: 'openai', override_params: { model: 'gpt-4.1' } },
+        ],
+      };
+      expect((await chatWith(config)).status).toBe(200);
+      const second = await chatWith(config);
+      expect(second.status).toBe(429);
+      expect(((await second.json()) as any).error.rule_id).toBe('big-model');
+      setLocalRateLimits(null);
+      resetRateLimitRuntime();
+    });
+
+    test("POST /v1/batches/ with a trailing slash counts against the key's rpm", async () => {
+      resetRateLimitRuntime();
+      setLocalRateLimits(null);
+      virtualKeyCollector(() =>
+        json(
+          resolution({
+            virtual_key: { id: 'vk-slash', rate_limits: { rpm: 1 } },
+          })
+        )
+      );
+      upstream(/api\.openai\.com\/v1\/batches\/?$/, batchOk);
+      const headers = {
+        authorization: `Bearer ${VK}`,
+        'x-portkey-provider': 'openai',
+      };
+      expect((await post(app, '/v1/batches', BATCH, headers)).status).toBe(200);
+      const second = await post(app, '/v1/batches/', BATCH, headers);
+      expect(second.status).toBe(429);
+      resetRateLimitRuntime();
+    });
+
+    test('the batch input check reads the file the request will really use', async () => {
+      upstream(FILE, () => jsonl(['gpt-4o-mini']));
+      upstream(/api\.openai\.com\/v1\/files\/file-other\/content$/, () =>
+        jsonl(['gpt-4o-mini', 'o3'])
+      );
+      const mini = new Hono().post('/v1/batches', async (c) => {
+        const refused = await batchInputDenied(
+          c,
+          {
+            provider: 'openai',
+            apiKey: 'sk-pool',
+            overrideParams: { input_file_id: 'file-other' } as any,
+          },
+          BATCH,
+          ['gpt-4o-mini']
+        );
+        return refused ?? c.text('ok');
+      });
+      const res = await mini.request('http://gw/v1/batches', {
+        method: 'POST',
+      });
+      expect(res.status).toBe(403);
+      expect(upstreamCalls.map((u) => u.url)).toEqual([
+        expect.stringContaining('/files/file-other/content'),
+      ]);
+    });
+
+    test('a batch input line longer than the cap fails closed; long files stream linearly', async () => {
+      virtualKeyCollector(() =>
+        json(resolution({ virtual_key: { allowed_models: ['gpt-4o-mini'] } }))
+      );
+      upstream(BATCHES, batchOk);
+      const headers = {
+        authorization: `Bearer ${VK}`,
+        'x-portkey-provider': 'openai',
+      };
+      const chunked = (parts: string[]) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              const enc = new TextEncoder();
+              for (const part of parts) controller.enqueue(enc.encode(part));
+              controller.close();
+            },
+          }),
+          { status: 200 }
+        );
+      const piece = 'x'.repeat(1024 * 1024);
+      upstream(FILE, () =>
+        chunked(
+          Array.from({ length: MAX_LINE_BYTES / piece.length + 1 }, () => piece)
+        )
+      );
+      const res = await post(app, '/v1/batches', BATCH, headers);
+      expect(res.status).toBe(502);
+      expect(((await res.json()) as any).error.code).toBe(
+        'virtual_key_batch_input_unverified'
+      );
+
+      // 20k lines split across many small chunks, one line spanning chunks.
+      const line = JSON.stringify({ body: { model: 'gpt-4o-mini' } }) + '\n';
+      const all = line.repeat(20000);
+      const parts: string[] = [];
+      for (let i = 0; i < all.length; i += 7001)
+        parts.push(all.slice(i, i + 7001));
+      upstreamCalls.length = 0;
+      upstream(FILE, () => chunked(parts));
+      const started = Date.now();
+      const ok = await post(app, '/v1/batches', BATCH, headers);
+      expect(ok.status).toBe(200);
+      expect(Date.now() - started).toBeLessThan(5000);
+    });
   });
 });

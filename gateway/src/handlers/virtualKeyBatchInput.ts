@@ -6,12 +6,15 @@
  * Before the batch is created, the input file is read from the provider
  * with the same pool credential the batch will be created with (the file
  * belongs to that credential's account; files never move between
- * accounts, and a provider's file content cannot change once uploaded), one
+ * accounts, and a provider's file content cannot change once uploaded; the
+ * file id is read from the body with the target's override_params applied,
+ * as it is sent), one
  * JSONL line at a time, and each line's `body.model` is checked. A line
  * without a model, a line that is not JSON, or a model the key may not call
  * refuses the batch (403 `virtual_key_model_not_allowed`). When the file
  * cannot be read (provider error, timeout, larger than
- * `PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES`, 200 MiB by default) the batch is
+ * `PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES`, 200 MiB by default, or a line
+ * longer than MAX_LINE_BYTES) the batch is
  * refused too (502 `virtual_key_batch_input_unverified`), without the
  * provider's body. The file content is never kept, logged or forwarded.
  */
@@ -29,6 +32,8 @@ import { modelAllowed } from '../middlewares/psVirtualKeys/pool';
 export const DEFAULT_BATCH_INPUT_MAX_BYTES = 200 * 1024 * 1024;
 const READ_TIMEOUT_MS = 60_000;
 const FILE_ID = /^[A-Za-z0-9._:-]{1,256}$/;
+/** The longest input file line read; a longer one refuses the batch (502). */
+export const MAX_LINE_BYTES = 10 * 1024 * 1024;
 
 class Unverified extends Error {}
 
@@ -56,7 +61,13 @@ export async function batchInputDenied(
   requestBody: unknown,
   allowed: string[]
 ): Promise<Response | undefined> {
-  const fileId = (requestBody as any)?.input_file_id;
+  // What goes upstream: the body with the target's override_params on top
+  // (RequestContext.params), so an override cannot swap the file checked.
+  const effective: Record<string, unknown> = {
+    ...((requestBody as Record<string, unknown>) ?? {}),
+    ...(providerOption.overrideParams ?? {}),
+  };
+  const fileId = effective.input_file_id;
   if (typeof fileId !== 'string' || !FILE_ID.test(fileId))
     return c.json(
       errorBody(
@@ -158,7 +169,17 @@ async function forEachLine(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let total = 0;
-  let pending = '';
+  // The unterminated tail is kept as chunks and joined once per line, and
+  // only new text is searched for a newline, so reading stays linear in the
+  // file size; a line longer than MAX_LINE_BYTES refuses the batch.
+  let tail: string[] = [];
+  let tailLength = 0;
+  const line = (end: string) => {
+    const text = tail.length ? tail.join('') + end : end;
+    tail = [];
+    tailLength = 0;
+    return text;
+  };
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -166,16 +187,25 @@ async function forEachLine(
       total += value.byteLength;
       if (total > limit)
         throw new Unverified(`input file larger than ${limit} bytes`);
-      pending += decoder.decode(value, { stream: true });
+      const text = decoder.decode(value, { stream: true });
+      let start = 0;
       let nl: number;
-      while ((nl = pending.indexOf('\n')) >= 0) {
-        const line = pending.slice(0, nl);
-        pending = pending.slice(nl + 1);
-        if (!visit(line)) return;
+      while ((nl = text.indexOf('\n', start)) >= 0) {
+        if (!visit(line(text.slice(start, nl)))) return;
+        start = nl + 1;
+      }
+      if (start < text.length) {
+        tail.push(text.slice(start));
+        tailLength += text.length - start;
+        // UTF-16 length bounds the line's size well enough for a cap.
+        if (tailLength > MAX_LINE_BYTES)
+          throw new Unverified(
+            `input file line longer than ${MAX_LINE_BYTES} characters`
+          );
       }
     }
-    pending += decoder.decode();
-    if (pending) visit(pending);
+    const last = line(decoder.decode());
+    if (last) visit(last);
   } finally {
     void reader.cancel().catch(() => undefined);
   }
