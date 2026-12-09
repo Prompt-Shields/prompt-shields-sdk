@@ -3,302 +3,1117 @@
  "version": 1,
  "lexicon": {
   "given_names": [
+   "Adam",
+   "Adama",
+   "Adamem",
+   "Adamowi",
+   "Adrián",
+   "Agata",
+   "Agathe",
    "Agnes",
+   "Agneta",
    "Agnieszka",
+   "Agnieszki",
+   "Agnieszkę",
+   "Agustín",
+   "Aila",
+   "Ainhoa",
    "Aino",
+   "Aisha",
+   "Aitor",
+   "Alain",
+   "Alan",
+   "Alba",
+   "Albert",
+   "Alberto",
    "Albin",
    "Alejandro",
    "Aleksandra",
+   "Aleksi",
+   "Alessandra",
    "Alessandro",
+   "Alessio",
    "Alexander",
+   "Alexandre",
+   "Alfie",
    "Alfred",
+   "Ali",
    "Alice",
+   "Alicia",
+   "Alicja",
+   "Alison",
+   "Allan",
    "Alma",
+   "Amanda",
    "Amelia",
+   "Amir",
+   "Amélie",
    "Ana",
    "Anders",
    "Andrea",
    "Andreas",
+   "Andrew",
+   "Andrzej",
+   "Andrzeja",
+   "Andrés",
+   "Ane",
+   "Angela",
+   "Angelika",
+   "Angelo",
+   "Anil",
+   "Anja",
+   "Anjali",
+   "Ann",
    "Anna",
    "Anne",
+   "Anneke",
+   "Annelies",
+   "Annette",
+   "Annika",
+   "Anny",
+   "Anną",
+   "Annę",
+   "Anouk",
+   "Anthony",
    "Antoine",
    "Anton",
+   "Antonella",
+   "Antoni",
+   "Antonia",
    "Antonio",
    "Antti",
+   "Aoife",
+   "Archie",
+   "Ari",
+   "Arild",
+   "Arja",
+   "Arjen",
+   "Arnaud",
    "Arne",
+   "Asbjørn",
+   "Asger",
+   "Asier",
    "Astrid",
+   "Aud",
+   "Aurélie",
+   "Ava",
    "Axel",
+   "Baptiste",
    "Barbara",
+   "Barbary",
+   "Barbarę",
+   "Barbro",
+   "Barry",
+   "Bart",
+   "Bartosz",
+   "Beata",
+   "Beatrice",
+   "Beatriz",
+   "Beaty",
+   "Beatę",
+   "Begoña",
    "Ben",
+   "Bengt",
+   "Benoît",
+   "Bent",
    "Bente",
+   "Berit",
+   "Bernard",
+   "Bernd",
+   "Bettina",
+   "Bianca",
+   "Birgit",
    "Birgitta",
+   "Birthe",
+   "Bjarne",
    "Björn",
+   "Bjørg",
    "Bjørn",
+   "Bo",
+   "Bodil",
+   "Bogdan",
+   "Borja",
+   "Bożena",
    "Bram",
+   "Brenda",
+   "Brian",
+   "Brigitte",
+   "Britt",
+   "Bruno",
+   "Callum",
+   "Camilla",
    "Camille",
    "Carl",
+   "Carla",
+   "Carlo",
    "Carlos",
    "Carmen",
+   "Carol",
+   "Caroline",
+   "Carsten",
+   "Caterina",
+   "Catherine",
+   "Cecilia",
+   "Celia",
    "Charlie",
    "Charlotte",
    "Chiara",
+   "Chloe",
    "Chloé",
+   "Christa",
    "Christian",
    "Christina",
+   "Christine",
+   "Christoph",
+   "Christophe",
+   "Christopher",
+   "Ciaran",
    "Claire",
+   "Clara",
+   "Claudia",
+   "Claudio",
+   "Clément",
+   "Coen",
+   "Colin",
+   "Craig",
+   "Cristian",
+   "Cristina",
+   "Cécile",
+   "Céline",
    "Daan",
+   "Damian",
+   "Dan",
    "Daniel",
+   "Daniela",
+   "Daniele",
+   "Danielle",
+   "Danny",
+   "Danuta",
+   "Daphne",
+   "Daria",
+   "Dario",
+   "Dariusz",
+   "Dariusza",
+   "Dave",
    "David",
    "Davide",
+   "Dawid",
+   "Deborah",
+   "Declan",
+   "Deepak",
+   "Denis",
+   "Dennis",
+   "Derek",
+   "Detlef",
+   "Didier",
    "Diego",
+   "Dieter",
+   "Dirk",
+   "Dolores",
+   "Dominique",
+   "Donna",
+   "Doris",
+   "Dorota",
+   "Doroty",
+   "Dorotę",
+   "Dorthe",
+   "Douglas",
+   "Dylan",
    "Ebba",
+   "Edoardo",
+   "Eduardo",
    "Edward",
+   "Edwin",
+   "Eetu",
    "Eeva",
+   "Eija",
+   "Eilidh",
    "Eino",
    "Eirik",
+   "Eivind",
+   "Elaine",
+   "Eleanor",
    "Elena",
+   "Eli",
    "Elias",
    "Elin",
    "Elina",
+   "Eline",
+   "Elisa",
+   "Elisabeth",
+   "Elke",
+   "Ellen",
+   "Els",
    "Elsa",
+   "Elżbieta",
+   "Emanuela",
+   "Emanuele",
+   "Emelie",
    "Emil",
+   "Emilia",
+   "Emilio",
    "Emily",
    "Emma",
+   "Emmanuel",
+   "Enrico",
+   "Enrique",
    "Erik",
+   "Erika",
+   "Erkki",
+   "Esa",
+   "Espen",
+   "Esperanza",
+   "Esther",
+   "Euan",
    "Eva",
+   "Evelien",
    "Even",
+   "Evie",
+   "Ewa",
+   "Ewan",
+   "Ewelina",
+   "Ewie",
+   "Ewy",
+   "Ewą",
+   "Ewę",
+   "Fabian",
+   "Fabien",
+   "Fabio",
+   "Fatima",
    "Federica",
+   "Federico",
    "Felix",
    "Femke",
    "Fenna",
+   "Fernando",
    "Filip",
+   "Filippo",
    "Finn",
+   "Fiona",
+   "Flemming",
+   "Fleur",
+   "Florian",
    "Francesca",
    "Francesco",
    "Francisco",
+   "Franciszek",
+   "Franco",
+   "Frank",
+   "François",
+   "Françoise",
+   "Freddie",
    "Frederik",
    "Fredrik",
    "Freja",
+   "Frida",
+   "Frode",
+   "Frédéric",
+   "Fátima",
+   "Gabriel",
+   "Gabriela",
+   "Gabriele",
+   "Gaia",
+   "Gareth",
+   "Gary",
+   "Gavin",
+   "Gaëlle",
+   "Geir",
+   "Gemma",
    "George",
+   "Gerard",
+   "Gerd",
+   "Gerhard",
+   "Gert",
+   "Giacomo",
+   "Gianluca",
+   "Gianni",
+   "Gijs",
+   "Gilles",
+   "Ginevra",
    "Giorgia",
+   "Giorgio",
+   "Giovanna",
    "Giovanni",
+   "Gisela",
+   "Gitte",
    "Giulia",
    "Giuseppe",
+   "Gloria",
+   "Gonzalo",
+   "Gordon",
    "Grace",
+   "Graham",
+   "Grażyna",
+   "Greta",
+   "Grethe",
+   "Gro",
+   "Grzegorz",
+   "Grzegorza",
+   "Guillaume",
+   "Guillermo",
+   "Gunilla",
+   "Gunn",
+   "Gunnar",
+   "Gunnel",
    "Gustav",
+   "Gérard",
+   "Göran",
+   "Gösta",
+   "Günter",
+   "Halina",
+   "Halvor",
+   "Hamish",
+   "Hampus",
    "Hanna",
    "Hannah",
+   "Hanne",
+   "Hanneke",
+   "Hannelore",
+   "Hannu",
    "Hans",
+   "Harri",
+   "Harriet",
    "Harry",
+   "Hartmut",
+   "Hassan",
+   "Hayley",
+   "Hege",
+   "Heidi",
+   "Heike",
    "Heikki",
+   "Heiko",
+   "Heinz",
+   "Helen",
    "Helena",
+   "Helga",
+   "Helge",
+   "Helle",
+   "Helmut",
+   "Helvi",
+   "Hendrik",
+   "Henk",
+   "Henning",
    "Henrik",
+   "Henry",
+   "Herbert",
+   "Hervé",
    "Hilde",
+   "Hilkka",
+   "Holger",
+   "Horst",
+   "Hubert",
    "Hugo",
+   "Håkon",
+   "Héctor",
+   "Hélène",
+   "Iain",
+   "Ian",
    "Ida",
+   "Ignacio",
+   "Igor",
+   "Iida",
+   "Iker",
+   "Ilaria",
+   "Ilkka",
+   "Ilse",
+   "Ineke",
+   "Inge",
    "Ingeborg",
+   "Ingela",
+   "Ingemar",
+   "Inger",
+   "Ingo",
    "Ingrid",
+   "Ingvar",
+   "Ingvild",
    "Inès",
+   "Irena",
+   "Irene",
+   "Irma",
    "Isabel",
+   "Isabelle",
    "Isak",
    "Isla",
+   "Ivo",
+   "Iván",
+   "Iwona",
+   "Jaana",
+   "Jaap",
+   "Jacek",
    "Jack",
+   "Jacka",
+   "Jacob",
+   "Jacqueline",
+   "Jacques",
+   "Jadwiga",
+   "Jaime",
    "Jakob",
    "Jakub",
+   "Jakuba",
    "James",
    "Jan",
+   "Jana",
+   "Jane",
+   "Janem",
+   "Janet",
+   "Janina",
+   "Janne",
+   "Janowi",
    "Jari",
+   "Jarmo",
+   "Jarosław",
+   "Jason",
    "Jasper",
    "Javier",
    "Jean",
    "Jeanne",
+   "Jelle",
+   "Jennifer",
+   "Jenny",
    "Jens",
+   "Jeroen",
+   "Jerzego",
+   "Jerzy",
    "Jesper",
+   "Jesse",
    "Jessica",
+   "Jette",
+   "Joakim",
    "Joanna",
+   "Joanne",
+   "Joanny",
+   "Joannę",
+   "Joaquín",
+   "Joep",
    "Johan",
    "Johanna",
+   "Johanne",
+   "Johannes",
    "John",
+   "Jolanda",
    "Jon",
    "Jonas",
+   "Jonathan",
+   "Joni",
    "Joost",
+   "Jordi",
    "Jorge",
+   "Joris",
+   "Jorma",
+   "Jorunn",
+   "Jos",
+   "Josefa",
    "Josefin",
+   "Joseph",
+   "Joshua",
+   "Jostein",
    "José",
+   "Jouni",
+   "Joël",
    "Juan",
+   "Judith",
    "Juha",
+   "Juhani",
    "Jukka",
+   "Jules",
    "Julia",
+   "Julie",
+   "Julien",
    "Juliette",
+   "Julio",
+   "Justyna",
+   "Jutta",
+   "Jytte",
+   "Jérôme",
+   "Józef",
+   "Józefa",
+   "Jörg",
+   "Jørgen",
    "Jürgen",
+   "Kaarina",
    "Kacper",
    "Kaisa",
+   "Kalevi",
    "Kalle",
+   "Kamil",
+   "Kamila",
+   "Karen",
    "Kari",
    "Karin",
    "Karl",
+   "Karolina",
    "Kasper",
    "Katarzyna",
+   "Katarzyny",
+   "Katarzynę",
+   "Kate",
    "Katharina",
+   "Katherine",
+   "Katrin",
+   "Kazimierz",
+   "Kees",
+   "Keith",
+   "Kelly",
+   "Kenneth",
+   "Kent",
    "Kerstin",
+   "Kevin",
+   "Kim",
+   "Kimmo",
+   "Kinga",
+   "Kirsi",
+   "Kirsten",
+   "Kirsty",
+   "Kjell",
+   "Kjersti",
    "Kjetil",
    "Klaus",
    "Knut",
+   "Koen",
+   "Kornelia",
+   "Kristiina",
+   "Kristin",
    "Kristina",
+   "Kristoffer",
+   "Krystyna",
    "Krzysztof",
+   "Krzysztofa",
+   "Kurt",
+   "Kåre",
+   "Laila",
    "Lars",
+   "Lasse",
    "Laura",
+   "Lauren",
+   "Laurence",
+   "Laurent",
+   "Lauri",
    "Lea",
+   "Leanne",
+   "Lee",
    "Leena",
+   "Leif",
+   "Leila",
    "Lena",
+   "Lene",
+   "Lennart",
    "Leon",
+   "Leonardo",
+   "Leonie",
+   "Leszek",
    "Lieke",
    "Liisa",
    "Lily",
+   "Linda",
    "Linnea",
+   "Linnéa",
+   "Lionel",
+   "Lis",
    "Lisa",
+   "Lisbeth",
    "Lise",
+   "Liv",
    "Lone",
+   "Lorena",
    "Lorenzo",
+   "Lothar",
    "Lotte",
    "Louis",
+   "Louise",
+   "Lourdes",
    "Luca",
    "Lucas",
+   "Lucia",
+   "Lucie",
+   "Lucy",
    "Lucía",
+   "Luigi",
    "Luis",
    "Luisa",
    "Lukas",
    "Luuk",
    "Léa",
+   "Léo",
+   "Maarit",
+   "Maarten",
    "Maartje",
+   "Maciej",
+   "Macieja",
    "Mads",
    "Magdalena",
+   "Magdaleny",
+   "Magdalenę",
    "Magne",
    "Magnus",
    "Maja",
+   "Malcolm",
+   "Malene",
    "Malin",
+   "Manfred",
    "Manon",
    "Manuel",
+   "Manuela",
    "Marc",
+   "Marcel",
+   "Marcello",
    "Marcin",
+   "Marcina",
    "Marco",
+   "Marcos",
+   "Marek",
+   "Margaret",
+   "Margareta",
    "Margaux",
+   "Margot",
+   "Mari",
    "Maria",
+   "Marianne",
    "Marie",
+   "Marieke",
+   "Marii",
+   "Marina",
+   "Marion",
    "Marit",
+   "Marius",
+   "Mariusz",
+   "Marią",
+   "Marię",
+   "Marja",
+   "Marjatta",
+   "Marjolein",
+   "Markku",
+   "Marko",
+   "Markus",
+   "Marloes",
    "Marta",
+   "Marte",
+   "Martijn",
    "Martin",
+   "Martina",
+   "Martine",
    "Mary",
    "María",
+   "Massimo",
+   "Mateusz",
+   "Mateusza",
+   "Mathias",
+   "Mathieu",
    "Mathilde",
    "Matilda",
    "Mats",
    "Matteo",
+   "Matthew",
+   "Matthias",
    "Matti",
+   "Mattia",
    "Mattias",
+   "Maurizio",
+   "Maxime",
    "Maximilian",
    "Małgorzata",
+   "Małgorzaty",
+   "Małgorzatę",
+   "Megan",
+   "Melanie",
+   "Merete",
+   "Merja",
    "Mette",
    "Mia",
    "Michael",
+   "Michaela",
+   "Michalina",
    "Michał",
+   "Michała",
+   "Michałowi",
+   "Michel",
+   "Michela",
+   "Michele",
+   "Michelle",
+   "Michiel",
+   "Michèle",
    "Miguel",
+   "Mika",
    "Mikael",
+   "Mikel",
    "Mikkel",
    "Mikko",
    "Mila",
+   "Milena",
    "Minna",
+   "Mirja",
+   "Mirjam",
+   "Mirko",
    "Moa",
+   "Mogens",
+   "Mohammed",
+   "Monica",
    "Monika",
+   "Moniki",
+   "Monikę",
+   "Monique",
+   "Montserrat",
+   "Morag",
+   "Moritz",
    "Morten",
+   "Märta",
+   "Mélanie",
+   "Mónica",
+   "Nadine",
+   "Nanna",
+   "Natalia",
+   "Natalie",
+   "Nathalie",
+   "Neil",
+   "Nerea",
+   "Niamh",
+   "Nicola",
    "Nicolas",
+   "Nicolò",
    "Niels",
+   "Nienke",
    "Niina",
+   "Niklas",
+   "Nikola",
    "Nils",
+   "Nina",
    "Noah",
+   "Noelia",
    "Noor",
    "Nora",
+   "Norbert",
+   "Noémie",
+   "Nuria",
+   "Núria",
    "Ola",
    "Ole",
    "Oliver",
    "Olivia",
+   "Olivier",
+   "Oliwia",
+   "Olle",
+   "Olli",
    "Olof",
+   "Omar",
    "Onni",
+   "Ornella",
    "Oskar",
+   "Otto",
+   "Ove",
+   "Owen",
+   "Paavo",
    "Pablo",
+   "Palle",
    "Paola",
+   "Paolo",
+   "Pascal",
+   "Pasi",
+   "Patricia",
+   "Patrick",
+   "Patrik",
+   "Patrizia",
+   "Patrycja",
    "Paul",
    "Paula",
+   "Pauline",
+   "Paweł",
+   "Pawła",
+   "Pawłem",
+   "Pawłowi",
+   "Pedro",
    "Pekka",
+   "Pentti",
    "Per",
+   "Pere",
    "Pernille",
+   "Pertti",
    "Peter",
+   "Petra",
+   "Petri",
+   "Petter",
+   "Philip",
+   "Philipp",
    "Philippe",
+   "Pia",
    "Pierre",
    "Pieter",
+   "Pietro",
+   "Pilar",
+   "Pim",
    "Piotr",
+   "Piotra",
+   "Piotrem",
+   "Piotrowi",
+   "Pirjo",
+   "Pirkko",
+   "Poppy",
    "Poul",
+   "Preben",
+   "Priya",
+   "Przemysław",
+   "Päivi",
+   "Rachel",
+   "Rafael",
+   "Rafał",
+   "Rafała",
+   "Raffaele",
+   "Ragnhild",
+   "Raija",
+   "Raili",
+   "Rainer",
+   "Raj",
+   "Ralf",
+   "Ramón",
+   "Randi",
    "Raquel",
    "Rasmus",
+   "Ravi",
+   "Raúl",
+   "Rebecca",
+   "Rebecka",
+   "Reidun",
+   "Reijo",
+   "Reinhard",
+   "Remco",
+   "Renata",
+   "Renate",
+   "Renske",
+   "René",
+   "Renée",
+   "Rhys",
+   "Ricardo",
+   "Riccardo",
+   "Richard",
    "Riikka",
+   "Riitta",
+   "Rik",
    "Rikke",
+   "Risto",
+   "Rita",
+   "Roar",
    "Robert",
    "Roberto",
+   "Robin",
+   "Rocco",
+   "Rocío",
+   "Rodrigo",
+   "Roger",
+   "Roland",
+   "Rolf",
+   "Romain",
+   "Roman",
+   "Rosa",
    "Ruben",
+   "Rubén",
    "Rune",
+   "Rut",
+   "Rutger",
+   "Ryan",
+   "Ryszard",
+   "Rémi",
    "Sabine",
+   "Sabrina",
+   "Salvatore",
+   "Samantha",
+   "Samuele",
+   "Sander",
+   "Sandra",
+   "Sandrine",
+   "Sanjay",
    "Sanna",
    "Sanne",
    "Sara",
    "Sarah",
+   "Sascha",
+   "Saskia",
    "Satu",
+   "Scott",
+   "Sean",
+   "Sebastian",
    "Sem",
+   "Seppo",
+   "Serena",
+   "Serge",
    "Sergio",
+   "Shaun",
    "Signe",
    "Sigrid",
+   "Sigurd",
    "Silje",
+   "Silke",
+   "Silvia",
+   "Simon",
+   "Simona",
    "Simone",
    "Sindre",
+   "Siobhan",
    "Siri",
+   "Sirpa",
+   "Sjoerd",
    "Sofia",
    "Solveig",
+   "Sonia",
    "Sophia",
    "Sophie",
+   "Stanisław",
+   "Stanisława",
+   "Steen",
    "Stefan",
+   "Stefania",
    "Stefanie",
+   "Stefano",
+   "Steinar",
+   "Stephen",
+   "Steven",
    "Stian",
+   "Stig",
+   "Stijn",
+   "Stuart",
+   "Stéphane",
+   "Sune",
+   "Sunita",
+   "Susan",
+   "Susana",
+   "Susanne",
+   "Svein",
    "Sven",
+   "Svend",
+   "Sverre",
+   "Sylvain",
+   "Sylvia",
+   "Sylvie",
+   "Sylwia",
    "Synne",
+   "Szymon",
+   "Sébastien",
    "Søren",
+   "Tadeusz",
+   "Tanja",
+   "Tapani",
+   "Tapio",
+   "Teemu",
+   "Teresa",
+   "Terhi",
+   "Terje",
    "Thea",
+   "Therese",
+   "Thierry",
    "Thijs",
    "Thomas",
    "Thorsten",
    "Théo",
+   "Tiina",
+   "Tijn",
    "Tim",
    "Timo",
+   "Tina",
+   "Tiziana",
+   "Tobias",
+   "Tom",
    "Tomasz",
+   "Tomasza",
+   "Tomaszem",
+   "Tomaszowi",
+   "Tommaso",
+   "Tomás",
+   "Toni",
+   "Tony",
    "Tor",
+   "Torben",
+   "Torbjörn",
+   "Tore",
+   "Torgeir",
+   "Torill",
+   "Torstein",
+   "Torsten",
+   "Torunn",
    "Tove",
+   "Tracey",
+   "Trevor",
    "Trine",
+   "Troels",
    "Trond",
+   "Tuija",
    "Tuomas",
    "Turid",
+   "Tuula",
    "Ulf",
+   "Ulla",
+   "Ulrich",
+   "Ulrik",
+   "Ulrika",
+   "Umberto",
+   "Unai",
+   "Unni",
+   "Ursula",
+   "Urszula",
+   "Ute",
    "Uwe",
    "Valentina",
+   "Valerio",
+   "Valérie",
+   "Veera",
    "Vegard",
+   "Veikko",
+   "Vera",
+   "Vesa",
+   "Vibeke",
+   "Vicente",
+   "Victor",
+   "Vidar",
+   "Viggo",
    "Viktor",
    "Ville",
+   "Vincent",
+   "Vincenzo",
+   "Vittoria",
+   "Vittorio",
+   "Volker",
+   "Véronique",
+   "Víctor",
+   "Walter",
+   "Wanda",
+   "Wayne",
+   "Wenche",
+   "Werner",
+   "Weronika",
+   "Wiesław",
+   "Wiktoria",
+   "Wilhelm",
    "Willem",
    "William",
    "Wilma",
+   "Wim",
    "Wojciech",
+   "Wojciecha",
    "Wolfgang",
+   "Wouter",
+   "Władysław",
+   "Xavier",
+   "Yann",
+   "Ylva",
+   "Yolanda",
+   "Yusuf",
+   "Yves",
+   "Yvonne",
+   "Zara",
+   "Zbigniew",
+   "Zbigniewa",
    "Zofia",
+   "Zofii",
+   "Zofię",
    "Zuzanna",
+   "Álvaro",
+   "Ángel",
+   "Åke",
+   "Åsa",
+   "Åse",
    "Élise",
-   "Øystein"
+   "Éric",
+   "Óscar",
+   "Øystein",
+   "Øyvind",
+   "Łukasz",
+   "Łukasza"
   ],
   "particles": [
    "af",
@@ -328,16 +1143,21 @@
    "AG",
    "AS",
    "ASA",
+   "Airport",
    "ApS",
    "April",
    "August",
    "Avenue",
    "BV",
+   "Center",
+   "Centre",
    "Church",
    "December",
+   "Department",
    "February",
    "Friday",
    "GmbH",
+   "Group",
    "Hospital",
    "Hotel",
    "Inc",
@@ -364,9 +1184,14 @@
    "Saturday",
    "School",
    "September",
+   "Service",
+   "Services",
    "Skola",
+   "Station",
    "Street",
    "Sunday",
+   "Support",
+   "Team",
    "Thursday",
    "Tuesday",
    "University",
@@ -377,14 +1202,22 @@
    "Dhr",
    "Don",
    "Dott",
+   "Dottor",
+   "Dottoressa",
    "Doña",
    "Dr",
    "Frau",
+   "Frk",
    "Fru",
+   "Fräulein",
+   "Fröken",
    "Herr",
+   "Herra",
+   "Herrn",
    "Hr",
    "M",
    "Madame",
+   "Mademoiselle",
    "Meneer",
    "Mevr",
    "Mevrouw",
@@ -396,13 +1229,20 @@
    "Mrs",
    "Ms",
    "Pan",
+   "Pana",
+   "Panem",
    "Pani",
+   "Panią",
+   "Panu",
    "Prof",
+   "Rouva",
    "Señor",
    "Señora",
+   "Señorita",
    "Sig",
    "Signor",
    "Signora",
+   "Signorina",
    "Sir",
    "Sr",
    "Sra",
@@ -473,10 +1313,69 @@
    [
     "nazywam",
     "się"
+   ],
+   [
+    "my",
+    "name",
+    "s"
+   ],
+   [
+    "mitt",
+    "namn",
+    "är"
+   ],
+   [
+    "mitt",
+    "navn",
+    "er"
+   ],
+   [
+    "mit",
+    "navn",
+    "er"
+   ],
+   [
+    "jeg",
+    "heiter"
+   ],
+   [
+    "eg",
+    "heiter"
+   ],
+   [
+    "il",
+    "mio",
+    "nome",
+    "è"
+   ],
+   [
+    "mam",
+    "na",
+    "imię"
    ]
   ],
   "name_labels": [
+   "achternaam",
+   "ansprechpartner",
+   "ansprechpartnerin",
+   "apellido",
+   "apellidos",
+   "attn",
+   "cognome",
+   "contact",
+   "contacto",
+   "contactpersoon",
+   "efternamn",
+   "efternavn",
+   "etternavn",
+   "etunimi",
+   "fornavn",
+   "förnamn",
+   "imię",
+   "kontakt",
+   "kontaktperson",
    "naam",
+   "nachname",
    "name",
    "namn",
    "navn",
@@ -486,7 +1385,141 @@
    "nombre",
    "nome",
    "patient",
-   "patienten"
+   "patienten",
+   "prénom",
+   "referente",
+   "sukunimi",
+   "surname",
+   "voornaam",
+   "vorname",
+   "yhteyshenkilö"
+  ],
+  "lower_titles": [
+   "dhr",
+   "dott",
+   "dottor",
+   "dottoressa",
+   "dr",
+   "frau",
+   "frk",
+   "fru",
+   "fröken",
+   "herr",
+   "herra",
+   "herrn",
+   "hr",
+   "madame",
+   "mademoiselle",
+   "meneer",
+   "mevr",
+   "mevrouw",
+   "mlle",
+   "mme",
+   "monsieur",
+   "pan",
+   "pana",
+   "panem",
+   "pani",
+   "panią",
+   "panu",
+   "prof",
+   "rouva",
+   "señor",
+   "señora",
+   "señorita",
+   "sig",
+   "signor",
+   "signora",
+   "signorina",
+   "sr",
+   "sra",
+   "srta"
+  ],
+  "sign_offs": [
+   "amitiés",
+   "atentamente",
+   "cordialement",
+   "cordialmente",
+   "groet",
+   "groeten",
+   "gruß",
+   "grüssen",
+   "grüße",
+   "grüßen",
+   "hilsen",
+   "hilsener",
+   "hälsning",
+   "hälsningar",
+   "mvh",
+   "pozdrawiam",
+   "pozdrowienia",
+   "regards",
+   "saludo",
+   "saludos",
+   "saluti",
+   "sincerely",
+   "terveisin",
+   "terveisiä",
+   "wishes"
+  ],
+  "sign_offs_strict": [
+   "regards",
+   "sincerely",
+   "wishes"
+  ],
+  "street_words_after": [
+   "alle",
+   "allee",
+   "allé",
+   "avenue",
+   "gade",
+   "gasse",
+   "gata",
+   "gatan",
+   "gate",
+   "gaten",
+   "lane",
+   "platz",
+   "rd",
+   "road",
+   "st",
+   "strasse",
+   "straße",
+   "street",
+   "veg",
+   "vegen",
+   "vei",
+   "veien",
+   "vej",
+   "väg",
+   "vägen",
+   "weg"
+  ],
+  "street_words_before": [
+   "al",
+   "aleja",
+   "allée",
+   "avenida",
+   "avenue",
+   "bd",
+   "boulevard",
+   "calle",
+   "carrer",
+   "corso",
+   "largo",
+   "paseo",
+   "piazza",
+   "piazzale",
+   "plac",
+   "place",
+   "plaza",
+   "quai",
+   "rua",
+   "rue",
+   "ul",
+   "ulica",
+   "via",
+   "viale"
   ],
   "vocabulary": {
    "financial_data": {
@@ -1134,6 +2167,190 @@
    "expected": [
     "postal_address"
    ]
+  },
+  {
+   "name": "title-lowercase",
+   "text": "Ring fru Berg i morgon.",
+   "options": {},
+   "expected": [
+    "person_name"
+   ]
+  },
+  {
+   "name": "title-lowercase-abbrev",
+   "text": "Chiedi al dott. Russo.",
+   "options": {},
+   "expected": [
+    "person_name"
+   ]
+  },
+  {
+   "name": "title-inflected",
+   "text": "Rozmawiałem z panią Nowak.",
+   "options": {},
+   "expected": [
+    "person_name"
+   ]
+  },
+  {
+   "name": "title-lowercase-next-lowercase",
+   "text": "the pan is hot",
+   "options": {},
+   "expected": []
+  },
+  {
+   "name": "inflected-given-pl",
+   "text": "Zapytaj Piotra Nowaka.",
+   "options": {},
+   "expected": [
+    "person_name"
+   ]
+  },
+  {
+   "name": "cue-new",
+   "text": "Mitt navn er Strand.",
+   "options": {},
+   "expected": [
+    "person_name"
+   ]
+  },
+  {
+   "name": "label-new",
+   "text": "Ansprechpartner: Bauer",
+   "options": {},
+   "expected": [
+    "person_name"
+   ]
+  },
+  {
+   "name": "sign-off-given",
+   "text": "Mvh\nKarin",
+   "options": {},
+   "expected": [
+    "person_name"
+   ]
+  },
+  {
+   "name": "sign-off-two-words",
+   "text": "Kind regards,\nQuentin Blake",
+   "options": {},
+   "expected": [
+    "person_name"
+   ]
+  },
+  {
+   "name": "sign-off-space",
+   "text": "Hilsen Quentin Blake",
+   "options": {},
+   "expected": [
+    "person_name"
+   ]
+  },
+  {
+   "name": "sign-off-strict-space",
+   "text": "with regards Quentin Blake",
+   "options": {},
+   "expected": []
+  },
+  {
+   "name": "sign-off-team",
+   "text": "Kind regards, Customer Service",
+   "options": {},
+   "expected": []
+  },
+  {
+   "name": "sign-off-lowercase",
+   "text": "Viele Grüße aus Berlin",
+   "options": {},
+   "expected": []
+  },
+  {
+   "name": "name-before-street-word",
+   "text": "Karl Johans gate er stengt.",
+   "options": {},
+   "expected": []
+  },
+  {
+   "name": "name-after-street-word",
+   "text": "L'avenue Victor Hugo est fermée.",
+   "options": {},
+   "expected": []
+  },
+  {
+   "name": "street-sv-separate",
+   "text": "Södra vägen 7",
+   "options": {},
+   "expected": [
+    "postal_address"
+   ]
+  },
+  {
+   "name": "street-hyphenated",
+   "text": "Kaiser-Wilhelm-Straße 3",
+   "options": {},
+   "expected": [
+    "postal_address"
+   ]
+  },
+  {
+   "name": "street-abbrev-str",
+   "text": "Goethestr. 7",
+   "options": {},
+   "expected": [
+    "postal_address"
+   ]
+  },
+  {
+   "name": "street-it-particles",
+   "text": "Via dei Mille 8",
+   "options": {},
+   "expected": [
+    "postal_address"
+   ]
+  },
+  {
+   "name": "street-no-street-word-postcode",
+   "text": "Strøget 2, 5000 Odense C",
+   "options": {},
+   "expected": [
+    "postal_address"
+   ]
+  },
+  {
+   "name": "street-parts-postcode",
+   "text": "Kungsgatan 8B, 2 tr, 411 19 Göteborg",
+   "options": {},
+   "expected": [
+    "postal_address"
+   ]
+  },
+  {
+   "name": "postcode-without-town",
+   "text": "Room 12, 4000 people",
+   "options": {},
+   "expected": []
+  },
+  {
+   "name": "po-box",
+   "text": "PO Box 123",
+   "options": {},
+   "expected": [
+    "postal_address"
+   ]
+  },
+  {
+   "name": "po-box-de",
+   "text": "Postfach 10 12 34",
+   "options": {},
+   "expected": [
+    "postal_address"
+   ]
+  },
+  {
+   "name": "box-alone",
+   "text": "Put it in Box 3.",
+   "options": {},
+   "expected": []
   },
   {
    "name": "mixed",
@@ -3291,8 +4508,12 @@
    "gb-lookalike-019": []
   },
   "dataset.optin.v1.jsonl": {
-   "se-optin-001": [],
-   "se-optin-002": [],
+   "se-optin-001": [
+    "person_name"
+   ],
+   "se-optin-002": [
+    "person_name"
+   ],
    "se-optin-003": [
     "person_name"
    ],
@@ -3303,7 +4524,8 @@
     "postal_address"
    ],
    "se-optin-006": [
-    "person_name"
+    "person_name",
+    "postal_address"
    ],
    "se-optin-007": [
     "health_data"
@@ -3322,7 +4544,9 @@
    "se-optin-012": [],
    "se-optin-013": [],
    "se-optin-014": [],
-   "no-optin-001": [],
+   "no-optin-001": [
+    "person_name"
+   ],
    "no-optin-002": [
     "person_name"
    ],
@@ -3330,11 +4554,11 @@
     "person_name"
    ],
    "no-optin-004": [
-    "person_name",
     "postal_address"
    ],
    "no-optin-005": [
-    "person_name"
+    "person_name",
+    "postal_address"
    ],
    "no-optin-006": [
     "health_data"
@@ -3354,7 +4578,9 @@
    "dk-optin-001": [
     "person_name"
    ],
-   "dk-optin-002": [],
+   "dk-optin-002": [
+    "person_name"
+   ],
    "dk-optin-003": [
     "person_name"
    ],
@@ -3362,7 +4588,8 @@
     "postal_address"
    ],
    "dk-optin-005": [
-    "person_name"
+    "person_name",
+    "postal_address"
    ],
    "dk-optin-006": [
     "health_data"
@@ -3381,7 +4608,9 @@
    "dk-optin-012": [
     "health_data"
    ],
-   "fi-optin-001": [],
+   "fi-optin-001": [
+    "person_name"
+   ],
    "fi-optin-002": [
     "person_name"
    ],
@@ -3408,8 +4637,12 @@
    "fi-optin-010": [],
    "fi-optin-011": [],
    "fi-optin-012": [],
-   "de-optin-001": [],
-   "de-optin-002": [],
+   "de-optin-001": [
+    "person_name"
+   ],
+   "de-optin-002": [
+    "person_name"
+   ],
    "de-optin-003": [
     "person_name"
    ],
@@ -3420,7 +4653,8 @@
     "postal_address"
    ],
    "de-optin-006": [
-    "person_name"
+    "person_name",
+    "postal_address"
    ],
    "de-optin-007": [
     "health_data"
@@ -3439,7 +4673,9 @@
    "fr-optin-001": [
     "person_name"
    ],
-   "fr-optin-002": [],
+   "fr-optin-002": [
+    "person_name"
+   ],
    "fr-optin-003": [
     "person_name"
    ],
@@ -3466,7 +4702,9 @@
    "fr-optin-011": [],
    "fr-optin-012": [],
    "fr-optin-013": [],
-   "nl-optin-001": [],
+   "nl-optin-001": [
+    "person_name"
+   ],
    "nl-optin-002": [
     "person_name"
    ],
@@ -3498,7 +4736,9 @@
    "es-optin-001": [
     "person_name"
    ],
-   "es-optin-002": [],
+   "es-optin-002": [
+    "person_name"
+   ],
    "es-optin-003": [
     "person_name"
    ],
@@ -3556,7 +4796,9 @@
    "it-optin-011": [],
    "it-optin-012": [],
    "it-optin-013": [],
-   "pl-optin-001": [],
+   "pl-optin-001": [
+    "person_name"
+   ],
    "pl-optin-002": [
     "person_name"
    ],
@@ -3567,6 +4809,7 @@
     "postal_address"
    ],
    "pl-optin-005": [
+    "person_name",
     "postal_address"
    ],
    "pl-optin-006": [
@@ -3585,15 +4828,20 @@
    "gb-optin-001": [
     "person_name"
    ],
-   "gb-optin-002": [],
+   "gb-optin-002": [
+    "person_name"
+   ],
    "gb-optin-003": [
     "person_name"
    ],
-   "gb-optin-004": [],
+   "gb-optin-004": [
+    "person_name"
+   ],
    "gb-optin-005": [
     "postal_address"
    ],
    "gb-optin-006": [
+    "person_name",
     "postal_address"
    ],
    "gb-optin-007": [
@@ -3611,6 +4859,514 @@
    "gb-optin-013": [],
    "gb-optin-014": [],
    "gb-optin-015": []
+  },
+  "dataset.optin.v2.jsonl": {
+   "se-optin2-001": [
+    "person_name"
+   ],
+   "se-optin2-002": [
+    "person_name"
+   ],
+   "se-optin2-003": [
+    "person_name"
+   ],
+   "se-optin2-004": [
+    "person_name"
+   ],
+   "se-optin2-005": [
+    "person_name"
+   ],
+   "se-optin2-006": [
+    "person_name"
+   ],
+   "se-optin2-007": [
+    "person_name"
+   ],
+   "se-optin2-008": [
+    "postal_address"
+   ],
+   "se-optin2-009": [
+    "postal_address"
+   ],
+   "se-optin2-010": [
+    "postal_address"
+   ],
+   "se-optin2-011": [
+    "postal_address"
+   ],
+   "se-optin2-012": [
+    "person_name",
+    "postal_address"
+   ],
+   "se-optin2-013": [
+    "person_name",
+    "postal_address"
+   ],
+   "se-optin2-014": [],
+   "se-optin2-015": [],
+   "se-optin2-016": [],
+   "se-optin2-017": [],
+   "se-optin2-018": [],
+   "no-optin2-001": [
+    "person_name"
+   ],
+   "no-optin2-002": [
+    "person_name"
+   ],
+   "no-optin2-003": [
+    "person_name"
+   ],
+   "no-optin2-004": [
+    "person_name"
+   ],
+   "no-optin2-005": [
+    "person_name"
+   ],
+   "no-optin2-006": [
+    "person_name"
+   ],
+   "no-optin2-007": [
+    "person_name"
+   ],
+   "no-optin2-008": [
+    "postal_address"
+   ],
+   "no-optin2-009": [
+    "postal_address"
+   ],
+   "no-optin2-010": [
+    "postal_address"
+   ],
+   "no-optin2-011": [
+    "postal_address"
+   ],
+   "no-optin2-012": [
+    "person_name",
+    "postal_address"
+   ],
+   "no-optin2-013": [
+    "person_name",
+    "postal_address"
+   ],
+   "no-optin2-014": [],
+   "no-optin2-015": [],
+   "no-optin2-016": [],
+   "no-optin2-017": [],
+   "no-optin2-018": [],
+   "dk-optin2-001": [
+    "person_name"
+   ],
+   "dk-optin2-002": [
+    "person_name"
+   ],
+   "dk-optin2-003": [
+    "person_name"
+   ],
+   "dk-optin2-004": [
+    "person_name"
+   ],
+   "dk-optin2-005": [
+    "person_name"
+   ],
+   "dk-optin2-006": [
+    "person_name"
+   ],
+   "dk-optin2-007": [
+    "person_name"
+   ],
+   "dk-optin2-008": [
+    "postal_address"
+   ],
+   "dk-optin2-009": [
+    "postal_address"
+   ],
+   "dk-optin2-010": [
+    "postal_address"
+   ],
+   "dk-optin2-011": [
+    "postal_address"
+   ],
+   "dk-optin2-012": [
+    "person_name",
+    "postal_address"
+   ],
+   "dk-optin2-013": [
+    "person_name",
+    "postal_address"
+   ],
+   "dk-optin2-014": [],
+   "dk-optin2-015": [],
+   "dk-optin2-016": [],
+   "dk-optin2-017": [],
+   "dk-optin2-018": [],
+   "fi-optin2-001": [
+    "person_name"
+   ],
+   "fi-optin2-002": [
+    "person_name"
+   ],
+   "fi-optin2-003": [
+    "person_name"
+   ],
+   "fi-optin2-004": [
+    "person_name"
+   ],
+   "fi-optin2-005": [
+    "person_name"
+   ],
+   "fi-optin2-006": [
+    "person_name"
+   ],
+   "fi-optin2-007": [
+    "person_name"
+   ],
+   "fi-optin2-008": [
+    "postal_address"
+   ],
+   "fi-optin2-009": [
+    "postal_address"
+   ],
+   "fi-optin2-010": [
+    "postal_address"
+   ],
+   "fi-optin2-011": [
+    "postal_address"
+   ],
+   "fi-optin2-012": [
+    "person_name",
+    "postal_address"
+   ],
+   "fi-optin2-013": [
+    "person_name",
+    "postal_address"
+   ],
+   "fi-optin2-014": [],
+   "fi-optin2-015": [],
+   "fi-optin2-016": [],
+   "fi-optin2-017": [],
+   "fi-optin2-018": [],
+   "de-optin2-001": [
+    "person_name"
+   ],
+   "de-optin2-002": [
+    "person_name"
+   ],
+   "de-optin2-003": [
+    "person_name"
+   ],
+   "de-optin2-004": [
+    "person_name"
+   ],
+   "de-optin2-005": [
+    "person_name"
+   ],
+   "de-optin2-006": [
+    "person_name"
+   ],
+   "de-optin2-007": [
+    "person_name"
+   ],
+   "de-optin2-008": [
+    "postal_address"
+   ],
+   "de-optin2-009": [
+    "postal_address"
+   ],
+   "de-optin2-010": [
+    "postal_address"
+   ],
+   "de-optin2-011": [
+    "postal_address"
+   ],
+   "de-optin2-012": [
+    "person_name",
+    "postal_address"
+   ],
+   "de-optin2-013": [
+    "person_name",
+    "postal_address"
+   ],
+   "de-optin2-014": [],
+   "de-optin2-015": [],
+   "de-optin2-016": [],
+   "de-optin2-017": [],
+   "de-optin2-018": [],
+   "fr-optin2-001": [
+    "person_name"
+   ],
+   "fr-optin2-002": [
+    "person_name"
+   ],
+   "fr-optin2-003": [
+    "person_name"
+   ],
+   "fr-optin2-004": [
+    "person_name"
+   ],
+   "fr-optin2-005": [
+    "person_name"
+   ],
+   "fr-optin2-006": [
+    "person_name"
+   ],
+   "fr-optin2-007": [
+    "person_name"
+   ],
+   "fr-optin2-008": [
+    "postal_address"
+   ],
+   "fr-optin2-009": [
+    "postal_address"
+   ],
+   "fr-optin2-010": [
+    "postal_address"
+   ],
+   "fr-optin2-011": [
+    "postal_address"
+   ],
+   "fr-optin2-012": [
+    "person_name",
+    "postal_address"
+   ],
+   "fr-optin2-013": [
+    "person_name",
+    "postal_address"
+   ],
+   "fr-optin2-014": [],
+   "fr-optin2-015": [],
+   "fr-optin2-016": [],
+   "fr-optin2-017": [],
+   "fr-optin2-018": [],
+   "nl-optin2-001": [
+    "person_name"
+   ],
+   "nl-optin2-002": [
+    "person_name"
+   ],
+   "nl-optin2-003": [
+    "person_name"
+   ],
+   "nl-optin2-004": [
+    "person_name"
+   ],
+   "nl-optin2-005": [
+    "person_name"
+   ],
+   "nl-optin2-006": [
+    "person_name"
+   ],
+   "nl-optin2-007": [
+    "person_name"
+   ],
+   "nl-optin2-008": [
+    "postal_address"
+   ],
+   "nl-optin2-009": [
+    "postal_address"
+   ],
+   "nl-optin2-010": [
+    "postal_address"
+   ],
+   "nl-optin2-011": [
+    "postal_address"
+   ],
+   "nl-optin2-012": [
+    "person_name",
+    "postal_address"
+   ],
+   "nl-optin2-013": [
+    "person_name",
+    "postal_address"
+   ],
+   "nl-optin2-014": [
+    "person_name"
+   ],
+   "nl-optin2-015": [],
+   "nl-optin2-016": [],
+   "nl-optin2-017": [],
+   "nl-optin2-018": [],
+   "es-optin2-001": [
+    "person_name"
+   ],
+   "es-optin2-002": [
+    "person_name"
+   ],
+   "es-optin2-003": [
+    "person_name"
+   ],
+   "es-optin2-004": [
+    "person_name"
+   ],
+   "es-optin2-005": [
+    "person_name"
+   ],
+   "es-optin2-006": [
+    "person_name"
+   ],
+   "es-optin2-007": [
+    "person_name"
+   ],
+   "es-optin2-008": [
+    "postal_address"
+   ],
+   "es-optin2-009": [
+    "postal_address"
+   ],
+   "es-optin2-010": [
+    "postal_address"
+   ],
+   "es-optin2-011": [
+    "postal_address"
+   ],
+   "es-optin2-012": [
+    "person_name",
+    "postal_address"
+   ],
+   "es-optin2-013": [
+    "person_name",
+    "postal_address"
+   ],
+   "es-optin2-014": [],
+   "es-optin2-015": [],
+   "es-optin2-016": [],
+   "es-optin2-017": [],
+   "es-optin2-018": [],
+   "it-optin2-001": [
+    "person_name"
+   ],
+   "it-optin2-002": [
+    "person_name"
+   ],
+   "it-optin2-003": [
+    "person_name"
+   ],
+   "it-optin2-004": [
+    "person_name"
+   ],
+   "it-optin2-005": [
+    "person_name"
+   ],
+   "it-optin2-006": [
+    "person_name"
+   ],
+   "it-optin2-007": [
+    "person_name"
+   ],
+   "it-optin2-008": [
+    "postal_address"
+   ],
+   "it-optin2-009": [
+    "postal_address"
+   ],
+   "it-optin2-010": [
+    "postal_address"
+   ],
+   "it-optin2-011": [
+    "postal_address"
+   ],
+   "it-optin2-012": [
+    "person_name",
+    "postal_address"
+   ],
+   "it-optin2-013": [
+    "person_name",
+    "postal_address"
+   ],
+   "it-optin2-014": [],
+   "it-optin2-015": [],
+   "it-optin2-016": [],
+   "it-optin2-017": [],
+   "it-optin2-018": [],
+   "pl-optin2-001": [
+    "person_name"
+   ],
+   "pl-optin2-002": [
+    "person_name"
+   ],
+   "pl-optin2-003": [
+    "person_name"
+   ],
+   "pl-optin2-004": [
+    "person_name"
+   ],
+   "pl-optin2-005": [
+    "person_name"
+   ],
+   "pl-optin2-006": [
+    "person_name"
+   ],
+   "pl-optin2-007": [
+    "person_name"
+   ],
+   "pl-optin2-008": [
+    "postal_address"
+   ],
+   "pl-optin2-009": [
+    "postal_address"
+   ],
+   "pl-optin2-010": [
+    "postal_address"
+   ],
+   "pl-optin2-011": [
+    "postal_address"
+   ],
+   "pl-optin2-012": [
+    "person_name",
+    "postal_address"
+   ],
+   "pl-optin2-013": [
+    "person_name",
+    "postal_address"
+   ],
+   "pl-optin2-014": [],
+   "pl-optin2-015": [],
+   "pl-optin2-016": [],
+   "pl-optin2-017": [],
+   "pl-optin2-018": [],
+   "gb-optin2-001": [],
+   "gb-optin2-002": [
+    "person_name"
+   ],
+   "gb-optin2-003": [
+    "person_name"
+   ],
+   "gb-optin2-004": [
+    "person_name"
+   ],
+   "gb-optin2-005": [
+    "person_name"
+   ],
+   "gb-optin2-006": [
+    "person_name"
+   ],
+   "gb-optin2-007": [
+    "person_name"
+   ],
+   "gb-optin2-008": [
+    "postal_address"
+   ],
+   "gb-optin2-009": [
+    "postal_address"
+   ],
+   "gb-optin2-010": [
+    "postal_address"
+   ],
+   "gb-optin2-011": [
+    "postal_address"
+   ],
+   "gb-optin2-012": [
+    "person_name",
+    "postal_address"
+   ],
+   "gb-optin2-013": [
+    "person_name",
+    "postal_address"
+   ],
+   "gb-optin2-014": [],
+   "gb-optin2-015": [],
+   "gb-optin2-016": [],
+   "gb-optin2-017": [],
+   "gb-optin2-018": []
   }
  }
 }
