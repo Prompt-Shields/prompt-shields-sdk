@@ -115,4 +115,28 @@ curl -H "Authorization: Bearer $TOKEN" \
   "https://collector.example.com/partner/v1/traces/4bf92f3577b34da6a3ce929d0e0e4736"
 ```
 
-The list filters on span start time (`since`, `until`; default the last 24 hours), `session_id`, `user_id_hash` (the salted hash) and `status` (`error`: at least one errored span), newest first, paged with `meta.next_cursor`. Each summary has the root span's name and service, start and end, duration, span and error counts and token totals (the SDK's and the gateway's span of one call are both counted). The TypeScript client has `client.traces.list()`, `listPage()` and `get()`.
+The list filters on span start time (`since`, `until`; default the last 24 hours), `session_id`, `user_id_hash` (the salted hash) and `status` (`error`: at least one errored span; `ok`: none; `all`: every trace), newest first, paged with `meta.next_cursor`. An empty filter (`session_id=`) is no filter. Each summary has the root span's name and service, start and end, duration, span and error counts and token totals (the SDK's and the gateway's span of one call are both counted). The TypeScript client has `client.traces.list()`, `listPage()` and `get()`.
+
+### Grafana
+
+`deploy/grafana/dashboards/prompt-shields-agent-traces.json` (UID `ps-agent-traces`, shipped by the Helm chart with the other dashboards) reads the two endpoints above:
+
+- **Traces:** count, errored traces, p95 duration and token totals for the time range, and a table of the newest 200 traces (start, trace id, root span and service, duration, span and error counts, tokens, session, user hash). The **Status**, **Session** and **User (hash)** boxes filter it on the collector.
+- **Trace waterfall:** click a trace id (or paste one into **Trace ID**) for its span tree in Grafana's traces visualization, parented across the app, the SDK and the gateway, errored spans marked; below it, a table of the trace's spans with operation, provider and models, tool, tokens and `error.type`.
+
+It uses the [Infinity](https://grafana.com/grafana/plugins/yesoreyeram-infinity-datasource/) data source plugin, which Grafana must have installed (kube-prometheus-stack: `grafana.plugins: [yesoreyeram-infinity-datasource]`). The data source points at the collector and sends a Partner API key with `traces:read` as its bearer token, so the dashboard shows that key's tenant and nothing else: the collector enforces the tenant (row-level security), not Grafana. Use one data source per tenant; the dashboard's **Collector (Infinity)** picker switches between them. The Helm chart provisions it for the Grafana datasource sidecar:
+
+```yaml
+grafanaDashboards:
+  enabled: true
+  tracesDatasource:
+    enabled: true
+    apiKey: $PS_TRACES_API_KEY   # Grafana reads it from its own env; or the key itself (stored in a Secret)
+    # url: defaults to the in-cluster collector Service
+networkPolicy:
+  collector:
+    extraIngressFrom:
+      - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}  # Grafana's namespace
+```
+
+Without the chart, add an Infinity data source with the collector's URL as its base URL, the URL under *Allowed hosts*, and *Bearer token* authentication with the key, then import the JSON. Every read is written to the partner audit log, like any Partner API call. Only metadata is shown: the collector never stores prompt, completion or tool text.

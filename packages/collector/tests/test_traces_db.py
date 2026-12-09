@@ -472,6 +472,32 @@ async def test_trace_api_scope_isolation_filters_and_paging(rls_db):  # noqa: F8
         assert r.status_code == 400
         r = await c.get("/partner/v1/traces", params={"status": "maybe"}, headers=h)
         assert r.status_code == 422
+        r = await c.get("/partner/v1/traces", params={"user_id_hash": "x"}, headers=h)
+        assert r.status_code == 422
+
+        # Empty filters are no filters (the Grafana trace dashboard sends
+        # `session_id=` etc. when its variables are empty).
+        r = await c.get(
+            "/partner/v1/traces",
+            params={"session_id": "", "user_id_hash": "", "status": ""},
+            headers=h,
+        )
+        assert r.status_code == 200, r.text
+        assert [t["trace_id"] for t in r.json()["data"]] == [OTHER_TRACE, TRACE]
+        r = await c.get(
+            "/partner/v1/traces", params={"session_id": "", "status": "ok"}, headers=h
+        )
+        assert [t["trace_id"] for t in r.json()["data"]] == [OTHER_TRACE]
+        r = await c.get("/partner/v1/traces", params={"status": "all"}, headers=h)
+        assert [t["trace_id"] for t in r.json()["data"]] == [OTHER_TRACE, TRACE]
+        # Tenant b's empty-filter list holds only its own trace.
+        r = await c.get(
+            "/partner/v1/traces",
+            params={"session_id": "", "user_id_hash": "", "status": ""},
+            headers=_head(PARTNER_KEY_B),
+        )
+        assert [t["trace_id"] for t in r.json()["data"]] == [TRACE]
+        assert r.json()["data"][0]["span_count"] == 2
 
 
 async def test_user_erasure_clears_user_fields_on_spans(rls_db):  # noqa: F811
