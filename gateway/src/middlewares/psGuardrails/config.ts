@@ -16,11 +16,27 @@
  * placeholder the answer gets back (psPseudonymise, #350) instead of a
  * redaction placeholder.
  *
+ * `allow` (every check) is an exception: a finding an `allow` rule matches
+ * (check, category, stage, model) is let through by the other rules of the
+ * same policy level (the tenant's section, a team's, a project's), whatever
+ * their action. It never exempts a finding from another level's rules
+ * (guardrails add up across levels, so a team cannot allow what the
+ * tenant's rules redact, nor the tenant what a team adds). Among the rules
+ * a finding is not exempt from, the strictest wins (ACTION_RANK). An
+ * allowed finding is not reported (no security event, not in telemetry).
+ *
  * docs/guides/guardrails.mdx is the user guide.
  */
 
 export type GuardrailCheck = 'pii' | 'secrets' | 'injection';
-export type GuardrailAction = 'deny' | 'redact' | 'pseudonymise' | 'log';
+export type GuardrailAction =
+  | 'deny'
+  | 'redact'
+  | 'pseudonymise'
+  | 'log'
+  | 'allow';
+/** What a finding can get: an `allow` rule never governs one. */
+export type ActingAction = Exclude<GuardrailAction, 'allow'>;
 export type GuardrailStageName = 'input' | 'output';
 
 /** PII categories with a value findPiiSpans can redact. */
@@ -57,13 +73,13 @@ const CHECKS: Record<
 > = {
   pii: {
     categories: [...PII_VALUE_CATEGORIES, ...PII_CONTEXT_CATEGORIES],
-    actions: ['deny', 'redact', 'pseudonymise', 'log'],
+    actions: ['deny', 'redact', 'pseudonymise', 'log', 'allow'],
   },
   secrets: {
     categories: SECRET_CATEGORIES,
-    actions: ['deny', 'redact', 'log'],
+    actions: ['deny', 'redact', 'log', 'allow'],
   },
-  injection: { categories: [], actions: ['deny', 'log'] },
+  injection: { categories: [], actions: ['deny', 'log', 'allow'] },
 };
 
 /** Categories a rule covers when it names none. */
@@ -90,9 +106,12 @@ const RULE_KEYS = new Set([
 /**
  * Stricter actions win when several rules match one finding: `pseudonymise`
  * (reversible: the provider gets a placeholder, the caller the value back)
- * gives way to `redact` (the value is gone) and `deny`.
+ * gives way to `redact` (the value is gone) and `deny`. `allow` is not
+ * ranked against them: it removes its own level's rules from the contest
+ * (see the header and scan.ts evaluate) and never acts itself.
  */
 export const ACTION_RANK: Record<GuardrailAction, number> = {
+  allow: -1,
   log: 0,
   pseudonymise: 1,
   redact: 2,
@@ -109,6 +128,14 @@ export interface GuardrailRule {
   models?: RegExp[];
   /** The policy version the rule came from (`default@3+team-eu@2`). */
   policyVersion?: string;
+  /**
+   * The policy levels the rule's section belongs to (`tenant`,
+   * `team:<id>`, `project:<id>`; several when the same rule came from
+   * more than one, combineSections): an `allow` rule exempts a finding
+   * from the rules of its own levels only. Undefined: rules without levels
+   * are one level.
+   */
+  levels?: string[];
   /** The rule's content, for dropping the same rule inherited twice. */
   key: string;
 }
@@ -325,11 +352,28 @@ export function configModels(header: string | undefined): string[] {
   return out.slice(0, 64);
 }
 
+/** `section` with every rule tagged as coming from policy level `level`. */
+export function atLevel(
+  section: GuardrailsSection,
+  level: string
+): GuardrailsSection {
+  return {
+    ...section,
+    rules: section.rules.map((r) => ({ ...r, levels: [level] })),
+  };
+}
+
+/** A rule's levels ('' for one without: those are one level). */
+export const levelsOf = (r: GuardrailRule): string[] =>
+  r.levels?.length ? r.levels : [''];
+
 /**
  * Several sections as one: every rule of each (guardrails add up across
  * tenant, team and project), a rule a team or project inherited from the
- * tenant once (the first, most general, kept), and the widest stream
- * window.
+ * tenant once (the first, most general, kept, with the levels of every
+ * copy: an `allow` exception reaches only its own level's rules, so the
+ * merged rule is exempt from a finding only where every level it came
+ * from allows it; scan.ts governingRule), and the widest stream window.
  */
 export function combineSections(
   sections: (GuardrailsSection | undefined)[]
@@ -337,13 +381,20 @@ export function combineSections(
   const present = sections.filter((s): s is GuardrailsSection => !!s);
   if (!present.length) return undefined;
   if (present.length === 1) return present[0];
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   const rules: GuardrailRule[] = [];
   for (const s of present)
     for (const r of s.rules) {
-      if (seen.has(r.key)) continue;
-      seen.add(r.key);
-      rules.push(r);
+      const at = seen.get(r.key);
+      if (at === undefined) {
+        seen.set(r.key, rules.length);
+        rules.push(r);
+        continue;
+      }
+      const kept = rules[at];
+      const levels = [...new Set([...levelsOf(kept), ...levelsOf(r)])];
+      if (levels.length !== levelsOf(kept).length)
+        rules[at] = { ...kept, levels };
     }
   return {
     rules,

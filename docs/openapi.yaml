@@ -413,7 +413,10 @@ components:
           type: array
           items:
             type: string
-          description: PII categories detected in this data flow
+          description: |
+            PII categories detected in this data flow: for an `input` flow
+            in the prompt, for an `output` flow in the response (the
+            gateway's output guardrails, `detected_output_pii_types`).
           example: ["name", "email", "phone"]
           nullable: true
       required:

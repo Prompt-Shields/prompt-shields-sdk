@@ -237,7 +237,7 @@
           {
             "name": "eng",
             "match": [
-              "\ufeff"
+              "﻿"
             ]
           }
         ]
@@ -573,6 +573,120 @@
                 }
               }
             }
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "team id",
+      "access": {
+        "default": "deny",
+        "groups": [
+          {
+            "name": "eng",
+            "match": [
+              "engineering"
+            ],
+            "team": "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "name": "team id in upper case",
+      "access": {
+        "default": "deny",
+        "groups": [
+          {
+            "name": "eng",
+            "match": [
+              "engineering"
+            ],
+            "team": "0193A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B"
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "name": "team name instead of an id",
+      "access": {
+        "default": "deny",
+        "groups": [
+          {
+            "name": "eng",
+            "match": [
+              "engineering"
+            ],
+            "team": "payments"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "team id with a trailing newline",
+      "access": {
+        "default": "deny",
+        "groups": [
+          {
+            "name": "eng",
+            "match": [
+              "engineering"
+            ],
+            "team": "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b\n"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "team empty",
+      "access": {
+        "default": "deny",
+        "groups": [
+          {
+            "name": "eng",
+            "match": [
+              "engineering"
+            ],
+            "team": ""
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "team null",
+      "access": {
+        "default": "deny",
+        "groups": [
+          {
+            "name": "eng",
+            "match": [
+              "engineering"
+            ],
+            "team": null
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "team as an array",
+      "access": {
+        "default": "deny",
+        "groups": [
+          {
+            "name": "eng",
+            "match": [
+              "engineering"
+            ],
+            "team": [
+              "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+            ]
           }
         ]
       },

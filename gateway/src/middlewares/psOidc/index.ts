@@ -40,7 +40,11 @@ import {
  *    can move the upstream host, see gatewayKeyAllowed, so a caller cannot
  *    send the gateway's key to a host of their choosing). `x-ps-auth-subject`
  *    (the subject hash) is set for the cache scope, so cached responses are
- *    per user; `x-ps-*` headers are never sent upstream.
+ *    per user; `x-ps-*` headers are never sent upstream. When the entry
+ *    maps its users to a team (`team`, #349), X-PS-Team is set to it and
+ *    X-PS-Project removed, so rate limits, budgets and telemetry attribute
+ *    the call to that team; guardrails and the `route` section take it
+ *    from the identity (policyPull/credentialScope.ts).
  * 4. The provider/model allowlist is enforced per target, on the provider and
  *    model actually called (after config, override_params and routing), by
  *    `oidcTargetDenied` in tryPost, before hooks, cache or upstream.
@@ -207,6 +211,13 @@ export function psOidc() {
       if (name.startsWith('x-ps-auth-')) headers.delete(name);
     headers.set(SUBJECT_HEADER, identity.subjectHash);
     if (identity.group) headers.set(GROUP_HEADER, identity.group.name);
+    // A group mapped to a team (#349): the team comes from the identity,
+    // not from the caller (policyPull/credentialScope.ts). A virtual key,
+    // resolved after this, replaces both with its own binding.
+    if (identity.group?.team) {
+      headers.set('x-ps-team', identity.group.team);
+      headers.delete('x-ps-project');
+    }
     const provider = headers.get('x-portkey-provider')?.trim().toLowerCase();
     const providerKey =
       provider && Object.hasOwn(config.providerKeys, provider)

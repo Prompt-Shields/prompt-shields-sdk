@@ -5,6 +5,10 @@ Each usage event yields one or more flows for its asset:
 * ``input``: every entry in ``data_sources`` (or, without any, the calling
   service) -> ``vendor/model[@region]``. These carry the PII categories seen.
 * ``output``: ``vendor/model[@region]`` -> ``output_destination``, when set.
+  These carry the PII categories the gateway's output guardrails found in
+  the response (``detected_output_pii_types``, #349; categories only). An
+  event with output PII and no ``output_destination`` gets an output flow
+  back to its caller (the calling service, as for its input flow).
 
 A flow is keyed on (tenant, asset, source, destination, direction). Per flow
 we keep the event count, first and last seen, the highest data
@@ -88,6 +92,7 @@ def build_flow_context(
     region: str | None = None,
     data_classification: str | None = None,
     calling_service: str | None = None,
+    output_pii_types: Iterable[str] | None = None,
 ) -> dict | None:
     """Normalised, bounded flow metadata for one event (None when empty)."""
     ctx: dict[str, Any] = {}
@@ -97,6 +102,9 @@ def build_flow_context(
     pii = _names(pii_types, MAX_PII_TYPES, lower=True)
     if pii:
         ctx["pii_types"] = sorted(pii)
+    output_pii = _names(output_pii_types, MAX_PII_TYPES, lower=True)
+    if output_pii:
+        ctx["output_pii_types"] = sorted(output_pii)
     for key, value in (
         ("output_destination", output_destination),
         ("region", region),
@@ -177,12 +185,13 @@ def flow_edges(
     model_node = destination_name(vendor, model, ctx.get("region"))
     classification = ctx.get("classification") or asset_classification
     pii = list(ctx.get("pii_types") or [])
-    sources = ctx.get("data_sources") or [
-        ctx.get("service") or asset_calling_service or UNKNOWN_SOURCE
-    ]
+    output_pii = list(ctx.get("output_pii_types") or [])
+    caller = ctx.get("service") or asset_calling_service or UNKNOWN_SOURCE
+    sources = ctx.get("data_sources") or [caller]
     edges = [(src, model_node, INPUT, classification, pii) for src in sources]
-    if ctx.get("output_destination"):
-        edges.append((model_node, ctx["output_destination"], OUTPUT, classification, []))
+    destination = ctx.get("output_destination") or (caller if output_pii else None)
+    if destination:
+        edges.append((model_node, destination, OUTPUT, classification, output_pii))
     return edges
 
 
@@ -280,6 +289,7 @@ async def record_event_flows(
     region: str | None = None,
     data_classification: str | None = None,
     calling_service: str | None = None,
+    output_pii_types: Iterable[str] | None = None,
 ) -> None:
     """Ingest hook: store the event's flow metadata and upsert its flows.
 
@@ -293,6 +303,7 @@ async def record_event_flows(
         region=region,
         data_classification=data_classification,
         calling_service=calling_service,
+        output_pii_types=output_pii_types,
     )
     ts = usage_event.timestamp or datetime.now(UTC)
     usage_event.timestamp = ts

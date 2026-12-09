@@ -41,7 +41,11 @@ Sections today:
     call which providers, models and MCP tools, with an optional per-group
     rate limit, by identity-provider group. Same format as the gateway's
     PS_OIDC_POLICY (docs/guides/gateway-oidc.mdx) and enforced by the gateway's
-    OIDC authentication, so it needs PS_OIDC_ENABLED there.
+    OIDC authentication, so it needs PS_OIDC_ENABLED there. A group's
+    optional ``team`` (a team id of the tenant, checked when the version is
+    saved) maps its users to that team: their calls get its guardrails and
+    ``route`` section and are attributed to it, whatever X-PS-Team says
+    (#349).
 ``prices`` v1
     ``{"version": 1, "currency": "USD", "overrides": [...]}``: the tenant's
     negotiated model prices (#348), effective-dated, per provider and model
@@ -128,7 +132,7 @@ Sections today:
     the gateway runs itself on every model call's input and output,
     whatever guardrails the caller sends (#349). Each rule is
     ``{"id", "check": "pii"|"secrets"|"injection", "action":
-    "deny"|"redact"|"pseudonymise"|"log", "stages": ["input", "output"],
+    "deny"|"redact"|"pseudonymise"|"log"|"allow", "stages": ["input", "output"],
     "categories": [...], "models": [...]}``; ``pseudonymise`` (pii only,
     input only, its default stage) replaces values with placeholders the
     answer gets back (gateway pseudonymisation, #350); ``stages`` otherwise
@@ -139,6 +143,9 @@ Sections today:
     the gateway applies the tenant's rules and those of the caller's team
     and project together, the strictest action winning, so a lower level
     can add rules but never drop the tenant's (docs/guides/guardrails.mdx).
+    ``allow`` is an exception: a finding it matches is let through by the
+    other rules of the same level only (the tenant's section, a team's or a
+    project's), never by another level's.
 
 Inheritance
 -----------
@@ -233,7 +240,13 @@ ROUTE_SCHEMA_VERSION = "route-policy.v1"
 # psOidc/config.ts parsePolicy / parseMcpGroupPolicy, mirrored (the shared
 # vectors in schemas/central-policy/access-v1.vectors.json keep them equal).
 ACCESS_GROUP_NAME = re.compile(r"^[A-Za-z0-9_.:-]{1,64}\Z")
-ACCESS_GROUP_KEYS = frozenset({"name", "match", "providers", "models", "rate_limit", "mcp"})
+ACCESS_GROUP_KEYS = frozenset(
+    {"name", "match", "providers", "models", "rate_limit", "mcp", "team"}
+)
+# A group's ``team`` (#349): a team id, as psOidc/config.ts TEAM_ID_RE.
+ACCESS_TEAM_ID = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z"
+)
 MCP_SERVER_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}\Z")
 MCP_TOOL_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,128}\Z")
 
@@ -368,6 +381,22 @@ def _access_v1(at: str, body: dict, problems: list[str]) -> None:
                 problems.append(f'{where}.rate_limit.per must be "user" or "group"')
         if "mcp" in g:
             _mcp(f"{where}.mcp", g["mcp"], problems)
+        if "team" in g and not (isinstance(g["team"], str) and ACCESS_TEAM_ID.match(g["team"])):
+            problems.append(f"{where}.team must be a team id (UUID)")
+
+
+def access_teams(document: Mapping[str, Any] | None) -> list[tuple[str, str]]:
+    """``(path, team id)`` of every ``access`` group that maps its users to
+    a team (#349), for the caller to check the teams exist in the tenant.
+    Only meaningful on a valid document."""
+    sections = (document or {}).get("sections") or {}
+    access = sections.get("access") if isinstance(sections, Mapping) else None
+    groups = access.get("groups") if isinstance(access, Mapping) else None
+    out: list[tuple[str, str]] = []
+    for i, g in enumerate(groups if isinstance(groups, list) else []):
+        if isinstance(g, Mapping) and isinstance(g.get("team"), str):
+            out.append((f"$.sections.access.groups[{i}].team", g["team"].lower()))
+    return out
 
 
 # prices v1 (#348).
@@ -806,10 +835,10 @@ SECRET_CATEGORIES = (
 GUARDRAIL_CHECKS: dict[str, dict[str, Any]] = {
     "pii": {
         "categories": PII_VALUE_CATEGORIES + PII_CONTEXT_CATEGORIES,
-        "actions": ("deny", "redact", "pseudonymise", "log"),
+        "actions": ("deny", "redact", "pseudonymise", "log", "allow"),
     },
-    "secrets": {"categories": SECRET_CATEGORIES, "actions": ("deny", "redact", "log")},
-    "injection": {"categories": (), "actions": ("deny", "log")},
+    "secrets": {"categories": SECRET_CATEGORIES, "actions": ("deny", "redact", "log", "allow")},
+    "injection": {"categories": (), "actions": ("deny", "log", "allow")},
 }
 STREAM_WINDOW_RANGE = (64, 4096)
 MODEL_PATTERN = re.compile(r"^[A-Za-z0-9_.:@/ +*-]{1,128}$")

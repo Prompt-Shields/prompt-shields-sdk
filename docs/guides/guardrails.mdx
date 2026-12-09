@@ -34,14 +34,15 @@ the request body or touch the response for them.
 |---|---|
 | `id` | 1-64 characters of `[a-z0-9_.-]`, unique in the section. Security events name it. |
 | `check` | `pii`, `secrets` or `injection` (below). |
-| `action` | `deny`, `redact`, `pseudonymise` or `log` (`pseudonymise`: `pii` only; `injection`: `deny` or `log`). |
+| `action` | `deny`, `redact`, `pseudonymise`, `log` or `allow` (`pseudonymise`: `pii` only; `injection`: `deny`, `log` or `allow`). |
 | `stages` | `input`, `output` or both (default both; `pseudonymise` is input only). |
 | `categories` | Which findings of the check the rule covers (default: every value category). |
 | `models` | Glob patterns (`gpt-4o*`, case-insensitive); default every model. |
 | `stream_window_chars` | 64-4096, default 256: how far streamed output is held back (below). |
 
 When several rules match one finding the strictest wins: `deny` over
-`redact` over `pseudonymise` over `log`.
+`redact` over `pseudonymise` over `log`. An `allow` rule is an exception to
+that (below).
 
 ### Checks
 
@@ -70,6 +71,40 @@ adversarial input).
 | `redact` | the finding is replaced by `[EMAIL]`, `[OPENAI_KEY]`, ... in the body the provider (and the router, telemetry, OTel and cache) see | replaced in the response | replaced in the events that carry it |
 | `pseudonymise` | the finding is replaced by a typed placeholder (`⟦EMAIL_1⟧`) the provider sees, and the caller gets the value back in the answer (below) | input only | input only |
 | `log` | security event only | security event only | security event only |
+| `allow` | an exception: the other rules of the same level let the finding through (below) | same | same |
+
+### Allow
+
+An `allow` rule lifts the other rules of **its own policy level** (the
+tenant's section, a team's, a project's) for the findings it matches: the
+same check and category, on its stages, for its models. For example a team
+that redacts PII except e-mail addresses:
+
+```json
+{"version": 1, "rules": [
+  {"id": "redact-pii", "check": "pii", "action": "redact"},
+  {"id": "keep-email", "check": "pii", "categories": ["email"], "action": "allow"}
+]}
+```
+
+Precedence, for one finding:
+
+1. Every rule that matches it is collected, at every level that applies to
+   the call (tenant, team, project; see [Which rules apply](#which-rules-apply)).
+2. A level with a matching `allow` rule drops its own other matching rules,
+   whatever their action (`deny` included).
+3. Of the rules left, the strictest wins: `deny` over `redact` over
+   `pseudonymise` over `log`. With none left the finding is let through and
+   not reported (no security event, not in telemetry's PII types).
+
+An `allow` never reaches another level's rules: a team cannot allow what the
+tenant's rules redact or deny, and the tenant's exception does not lift a
+rule a team adds. A rule a team inherited unchanged from the tenant counts
+at both levels, so it is lifted only where both have the exception. A
+section with only `allow` rules enforces nothing and scans nothing. Without
+an `allow` rule nothing changes: a finding no rule covers was already let
+through. Gateways older than this release refuse a bundle with an `allow`
+rule and keep their last good policy.
 
 ### Pseudonymise
 
@@ -114,7 +149,11 @@ tenant's rules, plus the rules of its team and project. A call made with a
 [virtual key](/guides/gateway-virtual-keys) gets the team and project the key
 is bound to, whatever `X-PS-Team` / `X-PS-Project` say (a key bound to no
 team gets the tenant's rules only), so a team's own rules apply even when
-the caller leaves the header out. Any other call gets the team and project it
+the caller leaves the header out. A caller authenticated with
+[OIDC](/guides/gateway-oidc) whose policy group maps to a team (`team` in
+the central `access` section or `PS_OIDC_POLICY`) gets that team, and no
+project, whatever the headers say (a virtual key's binding still wins). Any
+other call gets the team and project it
 names in `X-PS-Team` / `X-PS-Project` (an id or the exact name, as for
 [cost attribution](/guides/cost-attribution)). A team or project can add
 rules but never drop the tenant's, so naming another team, or none, never
@@ -123,8 +162,8 @@ policy.
 
 A team's sensitivity and data-policy stages are its `route` section (see
 [central policy](/guides/central-policy)): the gateway applies a team's or
-project's `route` to virtual-key calls bound to it, never to a team named
-in a header.
+project's `route` to virtual-key calls bound to it and to OIDC callers whose
+group maps to the team, never to a team named in a header.
 
 `models` patterns are matched against the body's `model`, every model in an
 `x-portkey-config` (`override_params.model`, Azure deployments) and the
@@ -162,8 +201,11 @@ input's PII categories are sent with the call's telemetry as
 response (JSON or the whole stream) as `detected_output_pii_types`;
 categories only. A streamed call's telemetry event is sent once the stream
 has been scanned to its end (at most 10 s after the call's event is ready
-otherwise, then without the field). The collector does not store
-`detected_output_pii_types` yet.
+otherwise, then without the field). The collector stores
+`detected_output_pii_types` on the call's flow metadata and the asset's
+output data flow (back to the calling service when the call names no
+`output_destination`), where input PII types are on input flows; see
+[data flows](/guides/data-flows).
 
 ## Not inspected
 
@@ -178,11 +220,3 @@ restrict them where that matters. Base64 attachments (PDFs, images, OpenAI
 request (two messages) is not joined. When a `models` rule depends on the
 router changing the model, input rules are chosen from the requested model;
 output rules also see the routed one.
-
-## Not done yet
-
-- A team taken from an SSO group mapping (OIDC calls still name their team
-  in `X-PS-Team`).
-- An `allow` action (a finding no rule covers is allowed; there is no
-  exception that lifts a tenant rule).
-- Storing `detected_output_pii_types` in the collector.

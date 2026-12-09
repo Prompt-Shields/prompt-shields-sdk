@@ -7,8 +7,10 @@
  * caller cannot remove or weaken them; guardrails the caller adds still
  * run on top. Which rules apply: the tenant's, plus those of the team and
  * project the call's credential binds it to (a virtual key's team and
- * project, policyPull/credentialScope.ts; the caller's headers are then
- * ignored), else that the call names in X-PS-Team / X-PS-Project
+ * project, else the team the tenant's OIDC `access` group maps the
+ * caller's identity-provider groups to; policyPull/credentialScope.ts; the
+ * caller's headers are then ignored), else that the call names in
+ * X-PS-Team / X-PS-Project
  * (policyPull/state.ts centralGuardrails), for the call's models
  * (config.ts rulesFor).
  *
@@ -26,6 +28,10 @@
  *           `deny` replaces a JSON response with a 446 error (a stream
  *           ends with an SSE error event), `redact` rewrites it, `log`
  *           records it.
+ *   `allow` (either stage) is an exception: the finding is let through by
+ *           the other rules of the same policy level (tenant, team or
+ *           project), never by another level's (config.ts, scan.ts
+ *           governingRule).
  *
  * Findings are recorded as security events (rule id, category, count and
  * the policy version, never content). The input's PII categories go to
@@ -256,7 +262,8 @@ export function psGuardrails(
           c.req.header('x-ps-team') || undefined,
           c.req.header('x-ps-project') || undefined
         );
-    if (!set || !set.rules.length) return next();
+    // Only `allow` exceptions: nothing to enforce.
+    if (!set || !set.rules.some((r) => r.action !== 'allow')) return next();
 
     const tally = new Tally();
     let body: any;
@@ -313,7 +320,9 @@ export function psGuardrails(
           c.get('psRoute')?.servedModel,
         ])
       );
-    if (set.rules.some((r) => r.stages.includes('output'))) {
+    if (
+      set.rules.some((r) => r.action !== 'allow' && r.stages.includes('output'))
+    ) {
       const scrub: OutputScrub = (obj) => {
         const stage = outputStage();
         if (!stage || !obj || typeof obj !== 'object') return false;

@@ -190,6 +190,28 @@ def _validated(document: dict) -> dict:
         raise _problem(422, "Unprocessable Entity", e.problems) from None
 
 
+async def _access_team_problems(db: AsyncSession, tenant_id: UUID, document: dict) -> list[str]:
+    """An ``access`` group's ``team`` (#349) must be a team of this tenant:
+    the gateway would otherwise map the group's users to a team with no
+    policy, silently (a team deleted later has the same effect; see
+    docs/guides/gateway-oidc.mdx)."""
+    refs = policy_doc.access_teams(document)
+    if not refs:
+        return []
+    known = {
+        str(t)
+        for t in (
+            await db.execute(
+                select(Team.id).where(
+                    Team.tenant_id == tenant_id,
+                    Team.id.in_({UUID(team) for _, team in refs}),
+                )
+            )
+        ).scalars()
+    }
+    return [f"{path}: no team {team} in this tenant" for path, team in refs if team not in known]
+
+
 async def _add_version(
     request: Request,
     db: AsyncSession,
@@ -199,6 +221,7 @@ async def _add_version(
     comment: str | None,
 ) -> PolicyVersion:
     problems = policy_doc.tenant_only_problems(document, policy.scope)
+    problems += await _access_team_problems(db, principal.tenant_id, document)
     if problems:
         raise _problem(422, "Unprocessable Entity", problems)
     current = (

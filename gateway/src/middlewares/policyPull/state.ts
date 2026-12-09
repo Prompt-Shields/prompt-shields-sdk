@@ -60,6 +60,7 @@ import {
   PseudonymisationSettings,
 } from '../psPseudonymise/config';
 import {
+  atLevel,
   combineSections,
   GuardrailsSection,
   parseGuardrailsSection,
@@ -339,14 +340,13 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
       }
       if (parsed.guardrails) {
         const index = label === 'team' ? teamGuardrails : projectGuardrails;
+        // `allow` exceptions apply within their own level (config.ts).
+        const own = atLevel(parsed.guardrails, `${label}:${id}`);
         const name = (eff as any).name;
         for (const ref of typeof name === 'string' && name ? [id, name] : [id])
           index.set(
             ref,
-            combineSections([
-              index.get(ref),
-              parsed.guardrails,
-            ]) as GuardrailsSection
+            combineSections([index.get(ref), own]) as GuardrailsSection
           );
       }
     }
@@ -391,7 +391,9 @@ export function parsePolicyBundle(raw: unknown, etag?: string): CentralPolicy {
     rateLimits,
     teamEntries,
     projectEntries,
-    guardrails: tenant.guardrails,
+    guardrails: tenant.guardrails
+      ? atLevel(tenant.guardrails, 'tenant')
+      : undefined,
     teamGuardrails: teamGuardrails.size ? teamGuardrails : undefined,
     projectGuardrails: projectGuardrails.size ? projectGuardrails : undefined,
     teamPseudonymisation: teamPseudonymisation.size
@@ -566,7 +568,8 @@ export function activeRoutePolicy(): RoutePolicy | undefined {
  * An entry's sections are already effective (project > team > tenant), so
  * an entry without `route` means no level has one.
  *
- * Callers pass only credential-bound ids (psVirtualKeys' binding), never
+ * Callers pass only credential-bound ids (psVirtualKeys' binding, or the
+ * team an OIDC policy group maps to; credentialScope.ts), never
  * X-PS-Team / X-PS-Project: a team's `route` replaces the tenant's whole,
  * so a caller who could name the team could pick a laxer data policy.
  */
