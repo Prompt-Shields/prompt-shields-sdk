@@ -287,3 +287,72 @@ describe('psPseudonymise with team and project sections', () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe('the opt-in header with team sections', () => {
+  test('naming a team never narrows the caller opt-in', async () => {
+    // Tenant off with categories (the opt-in uses them), team on for phone.
+    setCentralPolicy(
+      parsePolicyBundle(
+        bundle(
+          { version: 1, enabled: false, categories: ['email'] },
+          section({ categories: ['phone'] })
+        )
+      )
+    );
+    const { app, seen } = appWith();
+    // Opted in, no team: the tenant's categories.
+    await call(app, { 'x-ps-pseudonymise': 'true' });
+    expect(seen.raw).not.toContain(EMAIL);
+    expect(seen.raw).toContain(PHONE);
+    // Team only: the team's.
+    await call(app, { 'x-ps-team': 'eng' });
+    expect(seen.raw).toContain(EMAIL);
+    expect(seen.raw).not.toContain(PHONE);
+    // Both: the union, never the team's alone.
+    await call(app, { 'x-ps-team': 'eng', 'x-ps-pseudonymise': 'true' });
+    expect(seen.raw).not.toContain(EMAIL);
+    expect(seen.raw).not.toContain(PHONE);
+  });
+
+  test("a team's passthrough does not relax the opt-in's refuse", async () => {
+    setCentralPolicy(
+      parsePolicyBundle(
+        bundle(undefined, section({ on_unsupported: 'passthrough' }))
+      )
+    );
+    const { app } = appWith();
+    const res = await app.request('/v1/images/generations', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-ps-team': 'eng',
+        'x-ps-pseudonymise': 'true',
+      },
+      body: JSON.stringify({ prompt: `draw ${EMAIL}` }),
+    });
+    expect(res.status).toBe(400);
+  });
+});
+
+describe('cache scope', () => {
+  test('pseudonymised calls get their own scope, by categories', async () => {
+    const { PSEUDONYMISATION_CACHE_SCOPE_KEY } = await import('./contextKeys');
+    const scopes: unknown[] = [];
+    const app = new Hono();
+    app.use('*', psPseudonymise(undefined, {}));
+    app.post('*', (c) => {
+      scopes.push(c.get(PSEUDONYMISATION_CACHE_SCOPE_KEY as any));
+      return c.json({ choices: [] });
+    });
+    setCentralPolicy(
+      parsePolicyBundle(
+        bundle(section({ categories: ['phone', 'email'] }), section())
+      )
+    );
+    await call(app);
+    await call(app, { 'x-ps-team': 'eng' });
+    setCentralPolicy(undefined);
+    await call(app);
+    expect(scopes).toEqual(['email,phone', '*', undefined]);
+  });
+});

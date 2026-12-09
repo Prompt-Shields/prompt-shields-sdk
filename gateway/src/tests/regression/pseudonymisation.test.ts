@@ -27,7 +27,11 @@ import {
   upstream,
   upstreamCalls,
   UpstreamCall,
+  virtualKeyCollector,
 } from './harness';
+import { defaultResolver } from '../../middlewares/psVirtualKeys/resolver';
+import { poolState } from '../../middlewares/psVirtualKeys/pool';
+import { __resetSemanticCacheForTests } from '../../middlewares/cache/semantic';
 import {
   parsePolicyBundle,
   setCentralPolicy,
@@ -571,11 +575,16 @@ const SURFACES: Record<string, Surface> = {
 const send = (
   s: Surface,
   stream: boolean,
-  extra: Record<string, string> = {}
+  extra: Record<string, string> = {},
+  replace = false
 ) =>
   app.request(s.path, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...s.headers, ...extra },
+    headers: {
+      'content-type': 'application/json',
+      ...(replace ? {} : s.headers),
+      ...extra,
+    },
     body: JSON.stringify(s.body(stream)),
   }) as Promise<Response>;
 
@@ -585,63 +594,301 @@ for (const name of Object.keys(SURFACES)) {
   for (const split of [0, 1, 2, 5]) CASES.push([name, true, split]);
 }
 
+/**
+ * `t` with \u escapes decoded, URL-encoding decoded (where it decodes) and
+ * whitespace removed, so a value that left in another spelling is found.
+ */
+function normalised(t: string): string {
+  let out = t.replace(/\\u([0-9a-fA-F]{4})/g, (_m, h) =>
+    String.fromCharCode(parseInt(h, 16))
+  );
+  out = out.replace(/(%[0-9a-fA-F]{2})+/g, (m) => {
+    try {
+      return decodeURIComponent(m);
+    } catch {
+      return m;
+    }
+  });
+  return out.replace(/\s+/g, '');
+}
+const SPELLINGS = ORIGINALS.flatMap((v) => [
+  v,
+  encodeURIComponent(v),
+  v.replace(/\s+/g, ''),
+]);
+const STRIPPED = ORIGINALS.map((v) => v.replace(/\s+/g, ''));
 const leaks = (texts: string[]) =>
-  texts.filter((t) => ORIGINALS.some((v) => t.includes(v)));
+  texts.filter(
+    (t) =>
+      SPELLINGS.some((v) => t.includes(v)) ||
+      STRIPPED.some((v) => normalised(t).includes(v))
+  );
+
+test('leaks() finds values in other spellings', () => {
+  expect(leaks(['ok ⟦EMAIL_1⟧ 555 0100'])).toEqual([]);
+  for (const t of [
+    EMAIL,
+    'kari.nordmann\\u0040example.no',
+    JSON.stringify(EMAIL).replace(/./g, (ch) =>
+      ch === '"' ? '' : `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`
+    ),
+    encodeURIComponent(EMAIL),
+    '4111111111111111',
+    '4111 1111\n1111 1111',
+    'tel%3A555-123-4567',
+  ])
+    expect(leaks([t])).toEqual([t]);
+});
+
+/**
+ * One pseudonymised call on `s`: the client gets every value back, and no
+ * value is in anything that left the gateway or that it wrote.
+ */
+async function expectPseudonymised(
+  s: Surface,
+  stream: boolean,
+  split: number,
+  extra: Record<string, string> = {},
+  replace = false
+) {
+  upstream(s.url, (call) => s.answer(call, stream, split));
+
+  const res = await send(s, stream, extra, replace);
+  expect(res.status).toBe(200);
+  expect(res.headers.get('x-ps-pseudonymised')).toBe('3');
+  // Restored for the client, across every chunk boundary.
+  const got = await s.read(res, stream);
+  expect(got.text).toBe(`Sent to ${EMAIL} and ${PHONE}.`);
+  expect(got.args).toMatchObject({ to: EMAIL, phone: PHONE });
+
+  // Wait for what is sent after the response: telemetry, the payload log.
+  await until(() => events.length > 0, 'telemetry event');
+  await until(
+    () => outbound.some((o) => o.url.endsWith('/ingest/payloads')),
+    'payload log'
+  );
+  // The OTel span (content is captured for JSON answers only).
+  await until(
+    () =>
+      outbound.some(
+        (o) =>
+          o.url === OTEL &&
+          (stream || o.text.includes(`${OPEN}EMAIL_1${CLOSE}`))
+      ),
+    'OTel span'
+  );
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Positive controls: the provider got placeholders (system prompt,
+  // user text and tool-call arguments in the history), and the payload
+  // log and telemetry were really captured.
+  expect(upstreamCalls).toHaveLength(1);
+  const provider = outbound.filter((o) => s.url.test(o.url));
+  expect(provider).toHaveLength(1);
+  for (const kind of ['EMAIL_1', 'PHONE_1', 'CREDIT_CARD_1'])
+    expect(provider[0].text).toContain(`${OPEN}${kind}${CLOSE}`);
+  const payload = outbound.find((o) => o.url.endsWith('/ingest/payloads'))!;
+  expect(payload.text).toContain(`${OPEN}EMAIL_1${CLOSE}`);
+  expect(events[0].pseudonymised_entities).toBe(3);
+
+  // Nothing that left the gateway, and nothing it wrote, holds a value.
+  expect(leaks(outbound.map((o) => o.text))).toEqual([]);
+  expect(leaks(written)).toEqual([]);
+  expect(
+    written.some((w) => w.includes('"event.name":"pii.pseudonymised"'))
+  ).toBe(true);
+}
 
 describe('switch on: originals reach only the client', () => {
   test.each(CASES)(
     '%s (stream: %s, %d-byte pieces)',
     async (name, stream, split) => {
-      const s = SURFACES[name];
       policy({ pseudonymisation: { version: 1, enabled: true } });
-      upstream(s.url, (call) => s.answer(call, stream, split));
-
-      const res = await send(s, stream);
-      expect(res.status).toBe(200);
-      expect(res.headers.get('x-ps-pseudonymised')).toBe('3');
-      // Restored for the client, across every chunk boundary.
-      const got = await s.read(res, stream);
-      expect(got.text).toBe(`Sent to ${EMAIL} and ${PHONE}.`);
-      expect(got.args).toMatchObject({ to: EMAIL, phone: PHONE });
-
-      // Wait for what is sent after the response: telemetry, the payload log.
-      await until(() => events.length > 0, 'telemetry event');
-      await until(
-        () => outbound.some((o) => o.url.endsWith('/ingest/payloads')),
-        'payload log'
-      );
-      // The OTel span (content is captured for JSON answers only).
-      await until(
-        () =>
-          outbound.some(
-            (o) =>
-              o.url === OTEL &&
-              (stream || o.text.includes(`${OPEN}EMAIL_1${CLOSE}`))
-          ),
-        'OTel span'
-      );
-      await new Promise((r) => setTimeout(r, 20));
-
-      // Positive controls: the provider got placeholders (system prompt,
-      // user text and tool-call arguments in the history), and the payload
-      // log and telemetry were really captured.
-      expect(upstreamCalls).toHaveLength(1);
-      const provider = outbound.filter((o) => s.url.test(o.url));
-      expect(provider).toHaveLength(1);
-      for (const kind of ['EMAIL_1', 'PHONE_1', 'CREDIT_CARD_1'])
-        expect(provider[0].text).toContain(`${OPEN}${kind}${CLOSE}`);
-      const payload = outbound.find((o) => o.url.endsWith('/ingest/payloads'))!;
-      expect(payload.text).toContain(`${OPEN}EMAIL_1${CLOSE}`);
-      expect(events[0].pseudonymised_entities).toBe(3);
-
-      // Nothing that left the gateway, and nothing it wrote, holds a value.
-      expect(leaks(outbound.map((o) => o.text))).toEqual([]);
-      expect(leaks(written)).toEqual([]);
-      expect(
-        written.some((w) => w.includes('"event.name":"pii.pseudonymised"'))
-      ).toBe(true);
+      await expectPseudonymised(SURFACES[name], stream, split);
     }
   );
+});
+
+// A team whose own policy turns pseudonymisation on (the tenant's is off).
+const TEAM_ID = '01900000-0000-7000-8000-00000000aaaa';
+const teamOn = () =>
+  policy(
+    {},
+    {
+      [TEAM_ID]: {
+        name: 'eng',
+        version: 'default@1+eng@1',
+        sections: { pseudonymisation: { version: 1, enabled: true } },
+        required: ['pseudonymisation', 'pseudonymisation_scoped'],
+      },
+    }
+  );
+
+describe('switch on for a team only', () => {
+  test.each(CASES.filter(([, , split]) => split !== 1))(
+    'named in X-PS-Team: %s (stream: %s, %d-byte pieces)',
+    async (name, stream, split) => {
+      teamOn();
+      await expectPseudonymised(SURFACES[name], stream, split, {
+        'x-ps-team': 'eng',
+      });
+    }
+  );
+
+  describe('by a virtual key bound to the team', () => {
+    const VK = 'ps-vk-pseudo-0123456789abcdefghijklmnopqrstuvwxyz';
+    beforeEach(() => {
+      defaultResolver.clear();
+      poolState.reset();
+      process.env.PS_VIRTUAL_KEYS_ENABLED = 'true';
+      process.env.PS_VIRTUAL_KEYS_ALLOW_HTTP = 'true';
+    });
+    afterEach(() => {
+      delete process.env.PS_VIRTUAL_KEYS_ENABLED;
+      delete process.env.PS_VIRTUAL_KEYS_ALLOW_HTTP;
+    });
+    test.each([
+      [false, 0],
+      [true, 1],
+    ])('chat (stream: %s, %d-byte pieces)', async (stream, split) => {
+      teamOn();
+      virtualKeyCollector(() =>
+        json({
+          active: true,
+          cache_ttl_seconds: 30,
+          virtual_key: {
+            id: 'vk-1',
+            name: 'pseudo',
+            team_id: TEAM_ID,
+            project_id: null,
+            principal_id: null,
+            user_id: null,
+            allowed_models: null,
+            strategy: 'round_robin',
+            expires_at: null,
+          },
+          credentials: [
+            {
+              id: 'c1',
+              provider: 'openai',
+              label: 'c1',
+              key_fingerprint: '0123456789abcdef',
+              api_key: 'sk-proj-pool-one-0001',
+            },
+          ],
+          unavailable_credentials: [],
+        })
+      );
+      // The caller names another team: the key's binding wins.
+      await expectPseudonymised(
+        SURFACES.chat,
+        stream,
+        split,
+        {
+          authorization: `Bearer ${VK}`,
+          'x-portkey-provider': 'openai',
+          'x-ps-team': 'ops',
+        },
+        true
+      );
+    });
+  });
+});
+
+describe('semantic cache', () => {
+  const SEMANTIC_ENV = [
+    'PS_SEMANTIC_CACHE_EMBEDDER',
+    'PS_SEMANTIC_CACHE_THRESHOLD',
+    'PS_SEMANTIC_CACHE_ALLOW_PII',
+    'PS_SEMANTIC_CACHE_MAX_SENSITIVITY',
+  ];
+  beforeEach(() => {
+    __resetSemanticCacheForTests();
+    process.env.PS_SEMANTIC_CACHE_EMBEDDER = 'local';
+    process.env.PS_SEMANTIC_CACHE_THRESHOLD = '0.9';
+    // A deployment that lets prompts with personal data into the semantic
+    // cache: the case where the two kinds of call could meet.
+    process.env.PS_SEMANTIC_CACHE_ALLOW_PII = 'true';
+    process.env.PS_SEMANTIC_CACHE_MAX_SENSITIVITY = 'restricted';
+  });
+  afterEach(() => {
+    for (const k of SEMANTIC_ENV) delete process.env[k];
+    __resetSemanticCacheForTests();
+  });
+
+  const HEADERS = {
+    'content-type': 'application/json',
+    'x-portkey-provider': 'openai',
+    authorization: 'Bearer sk-regression',
+    'x-ps-cache': 'semantic',
+  };
+  // Long enough that the address is a small part of what is embedded.
+  const PROMPT =
+    'Please draft a short, friendly reminder about the quarterly invoice ' +
+    'that is due next Friday. Mention the invoice number, the amount due, ' +
+    'the payment terms we agreed on last spring, the bank details on file, ' +
+    'and thank them for being a loyal customer for many years. Keep it ' +
+    'under one hundred words, sign it from the accounts team, and send it to ';
+  const ask = (to: string, extra: Record<string, string> = {}) =>
+    app.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: { ...HEADERS, ...extra },
+      body: JSON.stringify({
+        model: 'gpt-4o-mini',
+        messages: [{ role: 'user', content: PROMPT + to }],
+      }),
+    }) as Promise<Response>;
+
+  test("a pseudonymised call never gets a plain call's cached answer, nor the reverse", async () => {
+    const OTHER = 'ola.hansen@example.no';
+    let n = 0;
+    upstream(SURFACES.chat.url, (call) => {
+      const to = tokenIn(call, 'EMAIL');
+      const sent = JSON.stringify(call.body);
+      return json({
+        id: `chatcmpl-${++n}`,
+        object: 'chat.completion',
+        model: 'gpt-4o-mini',
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: `Reminder sent to ${sent.includes(OTHER) ? OTHER : to}.`,
+            },
+            finish_reason: 'stop',
+          },
+        ],
+        usage,
+      });
+    });
+    // A plain call (pseudonymisation off) about another person: cached.
+    const plain = await ask(OTHER);
+    expect(((await plain.json()) as any).choices[0].message.content).toBe(
+      `Reminder sent to ${OTHER}.`
+    );
+    // The same plain prompt again is a semantic hit (the cache is on).
+    const again = await ask(OTHER);
+    expect(again.headers.get('x-portkey-cache-status')).toMatch(/HIT/);
+    await again.text();
+
+    // A near-duplicate from a pseudonymised caller: not served the plain
+    // answer (another person's value); it goes to the provider.
+    const pseudo = await ask(EMAIL, { 'x-ps-pseudonymise': 'true' });
+    const content = ((await pseudo.json()) as any).choices[0].message.content;
+    expect(content).not.toContain(OTHER);
+    expect(content).toBe(`Reminder sent to ${EMAIL}.`);
+    expect(pseudo.headers.get('x-portkey-cache-status')).not.toMatch(/HIT/);
+    expect(upstreamCalls).toHaveLength(2);
+    expect(JSON.stringify(upstreamCalls[1].body)).toContain(
+      `${OPEN}EMAIL_1${CLOSE}`
+    );
+
+    // A plain call is never served the pseudonymised answer (placeholders).
+    const plain2 = await ask('ola@example.org');
+    const text2 = ((await plain2.json()) as any).choices[0].message.content;
+    expect(text2).not.toContain(OPEN);
+  });
 });
 
 describe('switch off: byte-identical to a gateway without pseudonymisation', () => {

@@ -15,6 +15,14 @@
       "effective": {"version": 1, "enabled": true, "categories": ["phone"]}
     },
     {
+      "name": "no level on: the most general level stands",
+      "levels": [
+        {"version": 1, "enabled": false, "categories": ["email"]},
+        {"version": 1, "enabled": false, "on_unsupported": "passthrough"}
+      ],
+      "effective": {"version": 1, "enabled": false, "categories": ["email"]}
+    },
+    {
       "name": "team turns it on without a tenant section",
       "levels": [null, {"version": 1, "enabled": true}],
       "effective": {"version": 1, "enabled": true}

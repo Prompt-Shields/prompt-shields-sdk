@@ -281,6 +281,15 @@ enforcement rather than attribution.
   or naming the team or project, and its entry also lists
   `pseudonymisation_scoped`, so gateways that apply the tenant's section only
   refuse the bundle ([Pseudonymisation](/guides/pseudonymisation#at-the-gateway)).
+- **Upgrade every gateway before any team or project turns
+  `pseudonymisation` on.** A gateway from before team and project sections
+  that restarts while such a section is active refuses the bundle at its
+  first pull and, with no last good policy in memory, serves with its local
+  settings only: it loses the tenant's `pseudonymisation` and every other
+  central section (`access`, `route`, `guardrails`, ...) until it is
+  upgraded. A gateway that keeps running keeps its last good policy instead.
+  Gateways do not yet fail closed (refuse traffic or report unready) when
+  the first bundle after a start is refused; that is a follow-up.
 - A gateway that starts while the collector is down uses its local settings
   until the first successful pull; the last good policy is not persisted
   across restarts.

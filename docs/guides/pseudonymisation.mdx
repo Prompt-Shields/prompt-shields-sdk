@@ -274,7 +274,16 @@ vars in brackets):
   enabling it. A team's or project's entry whose own policy turns it on also
   lists `pseudonymisation_scoped`, which gateways from before team and
   project sections do not know: they refuse the bundle rather than apply the
-  tenant's section alone.
+  tenant's section alone. **Upgrade every gateway before any team or project
+  turns it on:** an older gateway that restarts while such a section is
+  active has no last good policy to keep, so it serves with its local
+  settings only, without the tenant's pseudonymisation or any other central
+  section, until it is upgraded (see
+  [Central policy](/guides/central-policy#not-done-yet)).
+- **Response cache:** pseudonymised calls are cached apart from plain calls,
+  and by the categories in force, so a cache hit (exact or semantic) never
+  serves a plain call's answer to a pseudonymised caller or the other way
+  round.
 
 Enabling it in production is gated on the security sign-off of the detector's
 recall (#35).

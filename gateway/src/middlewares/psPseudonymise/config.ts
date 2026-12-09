@@ -144,3 +144,18 @@ export function combinePseudonymisation(
       : 'refuse',
   };
 }
+
+/**
+ * What X-PS-Pseudonymise: true turns on when `base` (the tenant's section,
+ * else the local settings) leaves pseudonymisation off: `base`'s categories
+ * and on_unsupported if it sets them, else all categories and `refuse`.
+ */
+export function optInSettings(
+  base: PseudonymisationSettings | undefined
+): PseudonymisationSettings {
+  return {
+    enabled: true,
+    categories: base?.categories,
+    onUnsupported: base?.onUnsupported ?? 'refuse',
+  };
+}

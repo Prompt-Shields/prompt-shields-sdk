@@ -1020,7 +1020,9 @@ def merge_pseudonymisation(base: Any, extra: Any) -> Any:
     Mirrors gateway psPseudonymise/config.ts combinePseudonymisation."""
     on = [s for s in (base, extra) if _is_obj(s) and s.get("enabled") is True]
     if not on:
-        return extra
+        # Nothing on: the more general level stands (as the gateway's
+        # combinePseudonymisation keeps its first level).
+        return base if base is not None else extra
     if len(on) == 1:
         return on[0]
     out: dict[str, Any] = {"version": 1, "enabled": True}
