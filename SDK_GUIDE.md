@@ -317,7 +317,7 @@ The response is in the OpenAI chat-completions shape whichever provider served i
 
 ### Spend budgets
 
-`ShieldsRouter` (local mode) and the plain clients take `budgets=`, a `budget.v1` document ([`schemas/budget/`](schemas/budget/README.md)): a USD (`limit_usd`) or token (`limit_tokens`) limit per tenant, team, project, user, calling service, requested model, business unit, use case, owner or everything, per UTC day, ISO week or month, with mode `warn`, `downgrade` (USD budgets only) or `block`.
+`ShieldsRouter` (local mode) and the plain clients take `budgets=`, a `budget.v1` document ([`schemas/budget/`](schemas/budget/README.md)): a USD (`limit_usd`) or token (`limit_tokens`) limit per tenant, team, project, user, calling service, requested model, business unit, use case, owner, cost tag value or everything, per UTC day, ISO week or month, with mode `warn`, `downgrade` (USD budgets only) or `block`.
 
 | `scope` | Matched on |
 |---|---|
@@ -327,6 +327,7 @@ The response is in the OpenAI chat-completions shape whichever provider served i
 | `service` | the client's `calling_service` |
 | `model` | the model the call asked for (`"auto"` for a router choosing) |
 | `business_unit`, `use_case`, `owner` | the client's metadata (a router's `use_case=` per call) |
+| `tag:<key>` | the value of cost tag `<key>`: `ps_metadata["tags"]` on the call (`{"env": "prod"}` or `["env=prod"]`), else the client's metadata `tags`, read as the collector reads them (`prompt_shields.budgets.parse_tags`) |
 
 ```python
 from prompt_shields import BudgetExceeded, RedisBudgetStore, ShieldsRouter

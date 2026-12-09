@@ -1,24 +1,24 @@
 ---
 title: Budget Alerts and Spend Digests
-description: Budget threshold crossings and a monthly spend digest per team, project, service and cost tag, sent by the collector as signed partner webhooks
+description: Budget threshold crossings, a monthly spend digest per team, project, service and cost tag, and a digest per team for its owners, sent by the collector as signed partner webhooks
 ---
 
 # Budget Alerts and Spend Digests
 
-The gateway and the SDK enforce [budgets](/guides/central-policy#team-and-project-budgets) on their own counters, and the gateway can POST a `budget.threshold_crossed` event to one URL of its own (`PS_BUDGET_WEBHOOK_URL`). The collector can send the same kind of event through its [partner webhooks](/api-reference/sync/webhooks) instead, so nothing has to be configured on any gateway: events are signed, retried and dead-lettered like every other webhook, and each tenant chooses where they go. It also sends a monthly **spend digest**.
+The gateway and the SDK enforce [budgets](/guides/central-policy#team-and-project-budgets) on their own counters, and the gateway can POST a `budget.threshold_crossed` event to one URL of its own (`PS_BUDGET_WEBHOOK_URL`). The collector can send the same kind of event through its [partner webhooks](/api-reference/sync/webhooks) instead, so nothing has to be configured on any gateway: events are signed, retried and dead-lettered like every other webhook, and each tenant chooses where they go. It also sends a monthly **spend digest**, and a **team digest** per team for that team's owners.
 
-Both are computed from the collector's [usage rollups](/guides/cost-attribution) by a job, `python -m collector.budget_alerts --all-tenants`, which the Helm chart runs every 15 minutes (`cronJobs.jobs.budgetAlerts`, on by default). The job only does work for tenants with an active subscription that names one of the two events.
+Both are computed from the collector's [usage rollups](/guides/cost-attribution) by a job, `python -m collector.budget_alerts --all-tenants`, which the Helm chart runs every 15 minutes (`cronJobs.jobs.budgetAlerts`, on by default). The job only does work for tenants with an active subscription that names one of the events.
 
 ## Subscribing
 
-1. Give the partner credential the scope of the event: `spend-alerts:read` for `budget.threshold_crossed`, `usage:read` (the [showback](/guides/cost-attribution#monthly-showback) scope) for `spend.digest`.
-2. Create a subscription that names the events (neither is in the default list):
+1. Give the partner credential the scope of the event: `spend-alerts:read` for `budget.threshold_crossed`, `usage:read` (the [showback](/guides/cost-attribution#monthly-showback) scope) for `spend.digest` and `spend.team_digest`.
+2. Create a subscription that names the events (none is in the default list):
 
 ```bash
 curl -X POST https://collector.example.com/api/v1/admin/webhooks/subscriptions \
   -H "Authorization: Bearer $PS_API_KEY" -H "Content-Type: application/json" \
   -d '{"partner_id": "<partner id>", "url": "https://finops.example.com/hooks/ps",
-       "event_types": ["budget.threshold_crossed", "spend.digest"]}'
+       "event_types": ["budget.threshold_crossed", "spend.digest", "spend.team_digest"]}'
 ```
 
 A subscription created in the middle of a budget window receives, on the next run, the thresholds that window has already reached.
@@ -27,8 +27,8 @@ A subscription created in the middle of a budget window receives, on the next ru
 
 From the tenant's active policies ([Central Policy](/guides/central-policy)):
 
-- **`budgets` sections** of the tenant, team and project policies: each budget's warn share (`warn_at`, default 0.8) and its limit. A team's or project's budgets count only that team's or project's spend, as the gateway applies them. Budgets with the scope `owner` or `user` are skipped (the rollups hold no owner and only a user id hash) and listed in the run's output.
-- **The `budget_alerts` section** of the tenant policy: alerts that are only reported, never enforced, with thresholds of your choice and a `tag:<key>` scope the gateway does not have.
+- **`budgets` sections** of the tenant, team and project policies: each budget's warn share (`warn_at`, default 0.8) and its limit, for every scope (including `tag:<key>`, `owner` and `user`; see `scope` below for how each is found in the rollups). A team's or project's budgets count only that team's or project's spend, as the gateway applies them.
+- **The `budget_alerts` section** of the tenant policy: alerts that are only reported, never enforced, with thresholds of your choice.
 
 ```json
 {
@@ -53,11 +53,15 @@ From the tenant's active policies ([Central Policy](/guides/central-policy)):
 | Field | Meaning |
 |---|---|
 | `id` | A [budget.v1](https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/schemas/budget/README.md) id token (`^[a-z0-9][a-z0-9._-]*$`, at most 64 characters), unique in the section |
-| `scope` | `global`, `team`, `project` (a team or project id or name), `service` (calling service), `model` (the served model), `use_case`, `business_unit` (the asset's), or `tag:<key>` for a [cost tag](/guides/cost-attribution#bounded-tag-cardinality). The key must be in the tenant's `settings.cost_tag_keys`, since only those tags are kept in the rollups; otherwise the alert is skipped and the run says why |
+| `scope` | `global`, `team`, `project` (a team or project id or name), `service` (calling service), `model` (the served model), `use_case`, `business_unit`, `owner` (the asset's; `X-PS-Owner` or the SDK's `owner`), `user` (below), or `tag:<key>` for a [cost tag](/guides/cost-attribution#bounded-tag-cardinality). The key must be in the tenant's `settings.cost_tag_keys`, since only those tags are kept in the rollups; otherwise the alert (or budget) is skipped and the run says why |
 | `subject` | The value to match; `*` checks every value on its own. Not used with `global` |
 | `window` | `day`, `week` (ISO week) or `month`, UTC |
 | `limit_usd` / `limit_tokens` | Exactly one, above 0. Tokens are input plus output tokens |
 | `thresholds` | 1 to 5 shares of the limit, each in (0, 10]; default `[0.8, 1]`. A share of 1 or more is reported as `exceeded`, a smaller one as `warn` |
+
+**`user`.** The subject is the user id as the gateway and the SDK send it: the gateway's OIDC subject hash, or the SDK's `ps_metadata.user_id`. The collector stores only a salted hash of that value and matches the subject through the same salt, so a `user` budget counts the gateway's spend for that subject hash, and the SDK's when its `user_id` already is a hex hash (the SDK keys its own `user` budgets on a hash of other ids, which the collector never sees). With `"subject": "*"` each user is reported under the stored salted hash, which is also how [showback](/guides/cost-attribution#monthly-showback) lists users.
+
+**`owner`.** The owner kept on the asset the spend is on. A gateway with OIDC keys its own `owner` budgets on the caller's subject hash instead, which the asset does not hold, so those two differ.
 
 `include_budgets` (default `true`) turns the checking of the `budgets` sections on or off. `budget_alerts` is accepted in tenant-scope policies only, and the gateway ignores it.
 
@@ -127,16 +131,44 @@ Once a UTC month has ended (six hours after midnight on the 1st, and only once t
 }
 ```
 
-Each group is the month's [showback](/guides/cost-attribution#monthly-showback) for team, project, calling service and each of the tenant's `cost_tag_keys`: the groups' cents plus `unallocated` (plus `other`) equal `total.cost_cents` to the cent. At most 100 entries are listed per group; the rest are summed into `other` (`groups`, `cost_usd`, `cost_cents`, `requests`). The digest is sent once per month. Team owners are not addressed one by one: the event names every team, and your receiver routes it.
+Each group is the month's [showback](/guides/cost-attribution#monthly-showback) for team, project, calling service and each of the tenant's `cost_tag_keys`: the groups' cents plus `unallocated` (plus `other`) equal `total.cost_cents` to the cent. At most 100 entries are listed per group; the rest are summed into `other` (`groups`, `cost_usd`, `cost_cents`, `requests`). The digest is sent once per month.
+
+## `spend.team_digest`
+
+At the same time, one event per team that had spend in the month, for that team's owners: the principals holding the `owner` role on the team itself (not on one of its projects), with their email and display name, so your receiver can send each team's digest to its own owners.
+
+```json
+{
+  "type": "spend.team_digest",
+  "data": {
+    "period": "2026-10",
+    "from": "2026-10-01T00:00:00Z",
+    "to": "2026-11-01T00:00:00Z",
+    "currency": "USD",
+    "team": {"id": "5e1a…", "name": "platform"},
+    "owners": [{"principal_id": "0190…", "email": "lead@example.com", "display_name": "Team Lead"}],
+    "total": {"cost_usd": "10.004000", "cost_cents": 1000, "requests": 2, "...": "..."},
+    "cost_cents_in_tenant_digest": 1000,
+    "groups": {
+      "project": {"data": [{"key": "77c3…", "name": "chatbot", "cost_cents": 700, "...": "..."}],
+                  "unallocated": {"cost_cents": 300, "...": "..."}, "other": null},
+      "service": {"...": "..."}
+    },
+    "rolled_up_at": "2026-11-01T06:00:12Z"
+  }
+}
+```
+
+`groups` is the team's own showback per project and calling service: within each, the groups plus `unallocated` (the team's spend with no project, or no service) plus `other` equal the team's `total.cost_cents`. The tenant digest allocates cents across all teams, so `cost_cents_in_tenant_digest` (the team's cents there) can differ from `total.cost_cents` by a cent; `total.cost_usd` is exact. `owners` is empty for a team without an owner, and the event is still sent. Each team's digest is sent once per month.
 
 ## Running it
 
 ```bash
-python -m collector.budget_alerts --all-tenants                 # thresholds and digest
+python -m collector.budget_alerts --all-tenants                 # thresholds and digests
 python -m collector.budget_alerts --tenant <uuid> --no-digest
 python -m collector.budget_alerts --all-tenants --digest-delay-hours 12
 ```
 
-It prints one JSON summary per tenant: rules checked, crossings, webhooks queued, the digest's state (`sent`, `not due`, `rollups behind`, `already sent`, `no subscribers`) and skipped budgets with the reason. Webhook delivery itself needs the collector worker (or the `webhooksDeliver` CronJob), as for every webhook.
+It prints one JSON summary per tenant: rules checked, crossings, webhooks queued, the digest's and the team digests' state (`sent`, `not due`, `rollups behind`, `already sent`, `no subscribers`; `no team spend` for team digests), the number of team digests sent, and skipped budgets with the reason. `--no-digest` skips both digests. Webhook delivery itself needs the collector worker (or the `webhooksDeliver` CronJob), as for every webhook.
 
-The job records what it sent in `budget_notifications` (a hash of the budget, subject and threshold, the period and the event id; no subject values), deletes those records after 400 days, and erases them with the tenant.
+The job records what it sent in `budget_notifications` (a hash of the budget, subject and threshold, or of the team, the period and the event id; no subject values), deletes those records after 400 days, and erases them with the tenant.

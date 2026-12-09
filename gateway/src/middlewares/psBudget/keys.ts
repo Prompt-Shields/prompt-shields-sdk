@@ -28,6 +28,9 @@ export type BudgetScope =
   | 'user'
   | 'service'
   | 'model'
+  // A cost tag (#347): `tag:<key>`, keyed on the value of the call's tag
+  // <key> (./tags.ts).
+  | `tag:${string}`
   // Gateway only (#343): the budget set on a Prompt Shields virtual key,
   // keyed on the resolved key id. Never in a budget.v1 document (SCOPES).
   | 'virtual_key';
@@ -93,6 +96,16 @@ export function encodeSegment(value: string): string {
   return out;
 }
 
+/**
+ * A counter key's scope segment: the scope, with a `tag:<key>` scope's key
+ * percent-encoded (tag keys may hold ':' and '/').
+ */
+export function scopeSegment(scope: BudgetScope): string {
+  return scope.startsWith('tag:')
+    ? 'tag:' + encodeSegment(scope.slice(4))
+    : scope;
+}
+
 export function counterKey(
   namespace: string,
   scope: BudgetScope,
@@ -104,7 +117,7 @@ export function counterKey(
   const key = [
     KEY_PREFIX,
     encodeSegment(namespace),
-    scope,
+    scopeSegment(scope),
     encodeSegment(subject),
     window,
     period,

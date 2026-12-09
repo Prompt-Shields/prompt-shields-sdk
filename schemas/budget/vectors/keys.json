@@ -42,6 +42,18 @@
       "description": "A token budget (limit_tokens) counts tokens under the USD key with ':tokens' appended.",
       "input": { "namespace": "acme", "scope": "project", "subject": "chatbot", "window": "month", "unit": "tokens", "now": "2026-02-14T12:00:00Z" },
       "expected": { "key": "ps:budget:v1:acme:project:chatbot:month:2026-02:tokens", "ttl_seconds": 1339200 }
+    },
+    {
+      "id": "tag-scope",
+      "description": "A tag:<key> budget: the scope segment is 'tag:' and the percent-encoded tag key; the subject is the tag's value.",
+      "input": { "namespace": "acme", "scope": "tag:env", "subject": "prod", "window": "day", "now": "2026-11-06T13:45:30Z" },
+      "expected": { "key": "ps:budget:v1:acme:tag:env:prod:day:2026-11-06", "ttl_seconds": 123270 }
+    },
+    {
+      "id": "tag-scope-key-percent-encoded",
+      "description": "Tag keys may hold ':' and '/': they are percent-encoded like the subject, so ':' still only separates segments.",
+      "input": { "namespace": "acme", "scope": "tag:cost/center:id", "subject": "cc 42/a", "window": "month", "unit": "tokens", "now": "2026-02-14T12:00:00Z" },
+      "expected": { "key": "ps:budget:v1:acme:tag:cost%2Fcenter%3Aid:cc%2042%2Fa:month:2026-02:tokens", "ttl_seconds": 1339200 }
     }
   ]
 }
