@@ -4252,7 +4252,9 @@ components:
         reports, both valued at the same prices (`basis: price`: the
         negotiated price in force each day, else the catalog list price;
         standard input and output rates) or, with no price, in tokens
-        (`basis: tokens`). Numbers only.
+        (`basis: tokens`); and of the cost they reported with what the
+        provider's cost report bills for the model (the invoice side).
+        Numbers only.
       properties:
         id:
           type: string
@@ -4272,7 +4274,7 @@ components:
           type: integer
         estimated_cost_usd:
           type: [number, 'null']
-          description: The cost the SDK and gateway events reported (negotiated or list), for reference
+          description: The cost the SDK and gateway events reported (negotiated or list); the side compared with `invoiced_cost_usd`
         provider_tokens_in:
           type: integer
         provider_tokens_out:
@@ -4291,9 +4293,25 @@ components:
           description: (estimated - provider) / provider x 100; null when the provider side is 0
         threshold_pct:
           type: number
+        invoiced_cost_usd:
+          type: [number, 'null']
+          description: >-
+            What the provider's cost report bills for the model that month
+            (token line items, USD); null when no cost report was pulled
+            for the provider that month, or it is not in USD
+        invoice_variance_pct:
+          type: [number, 'null']
+          description: >-
+            (estimated_cost_usd - invoiced_cost_usd) / invoiced_cost_usd x
+            100; null when nothing was invoiced or there is no invoice side
+        invoice_flagged:
+          type: boolean
+          description: The invoice gap is over the threshold (and the row over `min_usd`)
         flagged:
           type: boolean
-          description: The gap is over the threshold (and the row over the tenant's minimum)
+          description: >-
+            The usage gap or the invoice gap is over the threshold (and the
+            row over the tenant's minimum)
         flagged_at:
           type: [string, 'null']
           format: date-time
@@ -4314,7 +4332,8 @@ components:
           format: date-time
       required: [id, month, provider, model, estimated_tokens_in, estimated_tokens_out,
                  estimated_cost_usd, provider_tokens_in, provider_tokens_out, basis,
-                 estimated_value, provider_value, variance_pct, threshold_pct, flagged,
+                 estimated_value, provider_value, variance_pct, threshold_pct,
+                 invoiced_cost_usd, invoice_variance_pct, invoice_flagged, flagged,
                  flagged_at, acknowledged_at, acknowledged_by, updated_at]
 
     CostReconciliationList:
@@ -4342,6 +4361,11 @@ components:
           additionalProperties:
             type: string
             enum: [ok, no_provider_data]
+        invoices:
+          type: object
+          description: Provider -> its cost report for the month
+          additionalProperties:
+            $ref: '#/components/schemas/CostReconciliationInvoices'
         skipped:
           type: [string, 'null']
           description: "`disabled` when the tenant turned reconciliation off"
@@ -4354,7 +4378,28 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CostReconciliation'
-      required: [month, providers, skipped, flagged, newly_flagged, data]
+      required: [month, providers, invoices, skipped, flagged, newly_flagged, data]
+
+    CostReconciliationInvoices:
+      type: object
+      description: The provider's cost report for the month
+      properties:
+        status:
+          type: string
+          description: >-
+            `ok`; `no_cost_data` when no cost report was pulled for the
+            month; `non_usd` when it is in another currency (not converted,
+            so not compared). New values may be added: treat it as an open
+            string.
+        invoiced_usd:
+          type: [number, 'null']
+          description: Everything the cost report bills for the month (USD); null unless `ok`
+        unattributed_usd:
+          type: [number, 'null']
+          description: >-
+            The part no model carries (tool calls, storage, fine-tuning
+            training): reported, never flagged; null unless `ok`
+      required: [status, invoiced_usd, unattributed_usd]
 
     RunCostReconciliationRequest:
       type: object
@@ -6859,8 +6904,10 @@ paths:
         its rows, and returns them. Rows of a provider and model still there
         keep their id and acknowledgement. Rows that become flagged are sent
         as `cost.reconciliation_gap` webhook events. Run the provider usage
-        pull for the month first. A provider with no pulled usage that month
-        is `no_provider_data` and gets no rows. The current month can be run
+        pull (which also pulls the providers' cost reports) for the month
+        first. A provider with no pulled usage that month is
+        `no_provider_data` and gets no rows; one with no pulled cost report
+        is `no_cost_data` in `invoices` and its rows have no invoice side. The current month can be run
         and is partial until it ends. Requires `usage:reconcile`.
       requestBody:
         required: true
@@ -6892,6 +6939,11 @@ paths:
                     additionalProperties:
                       type: string
                       enum: [ok, no_provider_data]
+                  invoices:
+                    type: object
+                    description: Provider -> its cost report for the month
+                    additionalProperties:
+                      $ref: '#/components/schemas/CostReconciliationInvoices'
                   skipped:
                     type: [string, 'null']
                     description: "`disabled` when the tenant turned reconciliation off"
@@ -6904,7 +6956,7 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/CostReconciliation'
-                required: [month, providers, skipped, flagged, newly_flagged, data]
+                required: [month, providers, invoices, skipped, flagged, newly_flagged, data]
         '403':
           $ref: '#/components/responses/Forbidden'
         '422':
@@ -12000,6 +12052,12 @@ paths:
       operationId: pullProviderUsage
       tags: [Operator]
       summary: Pull org usage from provider admin APIs for one tenant (operator)
+      description: >-
+        Pulls each configured provider's organisation usage report and, with
+        the same admin key, its cost report (OpenAI organization costs,
+        Anthropic cost report) for the window. A provider's result has
+        `costs` (`status` `ok` with row counts, or `error`); a failing cost
+        pull keeps the usage.
       security:
         - OperatorToken: []
       x-operator-scope: operator:integrations

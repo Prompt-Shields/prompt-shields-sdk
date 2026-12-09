@@ -1040,6 +1040,9 @@ def test_cost_reconciliation_schema_matches_serializer():
         provider_value=1,
         variance_pct=None,
         threshold_pct=5.0,
+        invoiced_cost=None,
+        invoice_variance_pct=None,
+        invoice_flagged=False,
         flagged=False,
         flagged_at=None,
         acknowledged_at=None,
@@ -1048,6 +1051,21 @@ def test_cost_reconciliation_schema_matches_serializer():
     )
     keys = set(cost_reconciliation.serialize(row))
     assert _props("CostReconciliation") == keys == set(SCHEMAS["CostReconciliation"]["required"])
+
+
+def test_cost_reconciliation_run_schema_matches_the_run_body():
+    from collector import cost_reconciliation
+
+    run = cost_reconciliation.TenantRun(tenant_id="t", month="2026-10")
+    body = cost_reconciliation._run_body(run, [])
+    run_schema = SCHEMAS["CostReconciliationRun"]
+    assert set(run_schema["properties"]) == set(body) == set(run_schema["required"])
+    partner = SPEC["paths"]["/partner/v1/cost-reconciliations/run"]["post"]["responses"]["200"]
+    inline = partner["content"]["application/json"]["schema"]
+    assert set(inline["properties"]) == set(body) == set(inline["required"])
+    summary = {"status": "ok", "invoiced_usd": 1.0, "unattributed_usd": 0.0}
+    invoices = SCHEMAS["CostReconciliationInvoices"]
+    assert set(invoices["properties"]) == set(summary) == set(invoices["required"])
 
 
 def test_price_section_schema_matches_the_validator():

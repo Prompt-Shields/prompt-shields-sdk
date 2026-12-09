@@ -82,6 +82,7 @@ TENANT_TABLES: dict[str, str] = {
     "credential_creators": "tenant_id",
     "trace_spans": "tenant_id",
     "budget_notifications": "tenant_id",
+    "provider_costs": "tenant_id",
 }
 
 

@@ -1,18 +1,26 @@
-"""Monthly cost reconciliation against provider usage (#348).
+"""Monthly cost reconciliation against provider usage and cost reports (#348).
 
 Compares, per calendar month (UTC), provider and model, the usage the SDK
 and gateway reported (``ai_usage_events`` from every source but the
 provider pull) with the usage the provider's own organisation usage API
 reports (the ``platform_signal`` events of collector/provider_usage.py:
-OpenAI and Anthropic). Each (month, provider, model) becomes a
+OpenAI and Anthropic), and the cost the SDK and gateway reported with what
+the provider's cost report bills (``provider_costs``, collector/
+provider_costs.py). Each (month, provider, model) becomes a
 ``cost_reconciliations`` row; a gap over the tenant's threshold
-(default 5%) is ``flagged``: the alert.
+(default 5%) on either comparison is ``flagged``: the alert.
 
-What it is not: an invoice reconciliation. It compares metered usage with
-metered usage, both priced at the same rates, so it finds usage gaps
-(calls nobody reported, or reported calls the provider did not meter). It
-does not compare against the provider's invoice or cost report and cannot
-catch a provider billing a different price than the contract.
+Two comparisons, two kinds of gap:
+
+* usage (``variance_pct``): metered usage against metered usage, both
+  priced at the same rates. It finds usage gaps (calls nobody reported, or
+  reported calls the provider did not meter), whatever the prices.
+* invoice (``invoiced_cost``, ``invoice_variance_pct``, ``invoice_flagged``):
+  the cost the events reported (``estimated_cost``: negotiated, or list
+  without a ``prices`` section; cache discounts and tiers included) against
+  the cost report's token line items for the model. A gap here with no
+  usage gap is a price gap: the provider billing other prices than the ones
+  you track (a contract not in ``prices``, or not honoured).
 
 Valuing
     Both sides are valued at the same prices, day by day: the tenant's
@@ -26,7 +34,7 @@ Valuing
     (``basis`` ``price``). A model with no price on some day of the month
     is compared in tokens instead (``basis`` ``tokens``: input + output).
     ``estimated_cost`` is the cost the events reported (negotiated or list,
-    cache discounts included), for reference.
+    cache discounts included); it is the side compared with the invoice.
 
     ``variance_pct`` = (estimated - provider) / provider x 100: positive
     when the SDK and gateway reported more than the provider metered (e.g.
@@ -42,13 +50,31 @@ Azure OpenAI included, are not in these usage pulls) and model id without a
 month (no admin key, or the pull did not run) is reported as
 ``no_provider_data`` and gets no rows, rather than flagging every model.
 
+Invoice side
+    ``invoiced_cost`` is the sum, over the month's days, of the provider's
+    cost report lines whose model matches the row's (same suffix rule;
+    OpenAI ``"<model>, <token type>"`` line items, Anthropic ``tokens``
+    rows), in USD. ``invoice_variance_pct`` = (estimated_cost -
+    invoiced_cost) / invoiced_cost x 100, NULL when nothing was invoiced
+    (then a row whose estimated cost is over ``min_usd`` is flagged). A model
+    only the cost report has gets a row too (no usage on either side, an
+    invoice gap of -100%: flagged when material).
+    ``invoices`` in the run result gives, per provider, ``status``
+    (``ok``; ``no_cost_data`` when no cost report was pulled for the month,
+    so the row's invoice fields are NULL and never flag; ``non_usd`` when
+    the report is in another currency, which is not converted, so it is not
+    compared either), the month's total ``invoiced_usd`` and the
+    ``unattributed_usd`` part no model carries (tool calls, storage,
+    fine-tuning training; reported, never flagged).
+
 Settings
     ``tenants.settings["cost_reconciliation"]`` (operator tenant API)
     overrides any of `DEFAULTS`: ``threshold_pct`` (5.0), ``min_usd`` (1.0;
     rows valued below it on both sides are never flagged), ``min_tokens``
     (100000, the same for ``tokens`` rows) and ``enabled`` (true).
 
-Running it (run the provider usage pull for the month first)::
+Running it (run the provider usage pull, which also pulls the cost
+reports, for the month first)::
 
     python -m collector.cost_reconciliation --all-tenants            # last month
     python -m collector.cost_reconciliation --tenant <uuid> --month 2026-10
@@ -98,7 +124,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
-from db.models import AIAsset, AIUsageEvent, CostReconciliation, Tenant
+from db.models import AIAsset, AIUsageEvent, CostReconciliation, ProviderCost, Tenant
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
@@ -273,6 +299,69 @@ class TenantRun:
     newly_flagged: int = 0
     webhooks_queued: int = 0
     skipped: str | None = None
+    # provider -> {"status", "invoiced_usd", "unattributed_usd"}
+    invoices: dict[str, dict] = field(default_factory=dict)
+
+
+@dataclass
+class _Invoices:
+    # (provider, model key) -> USD
+    by_model: dict[tuple[str, str], Decimal] = field(default_factory=dict)
+    # (provider, model key) -> raw model ids
+    raw_models: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    summary: dict[str, dict] = field(default_factory=dict)
+
+    def ok(self, provider: str) -> bool:
+        return self.summary.get(provider, {}).get("status") == "ok"
+
+
+async def _invoices(db: AsyncSession, tenant_id: UUID, month: date) -> _Invoices:
+    """The month's cost report lines, summed per provider and model."""
+    nxt = month_bounds(month)[1].date()
+    stmt = (
+        select(
+            ProviderCost.provider,
+            ProviderCost.model,
+            ProviderCost.currency,
+            func.sum(ProviderCost.amount).label("amount"),
+        )
+        .where(
+            ProviderCost.tenant_id == tenant_id,
+            ProviderCost.day >= month,
+            ProviderCost.day < nxt,
+        )
+        .group_by(ProviderCost.provider, ProviderCost.model, ProviderCost.currency)
+    )
+    rows = (await db.execute(stmt)).all()
+    out = _Invoices()
+    for provider in SUPPORTED_PROVIDERS:
+        mine = [r for r in rows if r.provider == provider]
+        if not mine:
+            out.summary[provider] = {
+                "status": "no_cost_data", "invoiced_usd": None, "unattributed_usd": None
+            }
+            continue
+        if any((r.currency or "").lower() != "usd" for r in mine):
+            out.summary[provider] = {
+                "status": "non_usd", "invoiced_usd": None, "unattributed_usd": None
+            }
+            continue
+        total = unattributed = Decimal(0)
+        for r in mine:
+            amount = Decimal(r.amount)
+            total += amount
+            if not r.model:
+                unattributed += amount
+                continue
+            key = (provider, model_key(r.model))
+            out.by_model[key] = out.by_model.get(key, Decimal(0)) + amount
+            out.raw_models.setdefault(key, set()).add(r.model)
+        out.summary[provider] = {
+            "status": "ok",
+            "invoiced_usd": float(round(total, 6)),
+            "unattributed_usd": float(round(unattributed, 6)),
+        }
+    return out
 
 
 def gap_event_id(row_id: UUID, flagged_at: datetime) -> UUID:
@@ -333,6 +422,12 @@ async def reconcile_month(
             side.cost = (side.cost or Decimal(0)) + Decimal(r.cost)
     for provider in SUPPORTED_PROVIDERS:
         run.providers[provider] = "ok" if provider in pulled else "no_provider_data"
+    invoices = await _invoices(db, tenant_id, month)
+    run.invoices = invoices.summary
+    for key, raw in invoices.raw_models.items():
+        if invoices.ok(key[0]):
+            g = groups.setdefault(key, _Group(provider=key[0], model=key[1]))
+            g.raw_models |= raw
 
     existing = {
         (r.provider, r.model): r
@@ -365,7 +460,20 @@ async def reconcile_month(
         variance = None if prov == 0 else float((est - prov) / prov * 100)
         minimum = Decimal(str(cfg.min_tokens if basis == "tokens" else cfg.min_usd))
         material = max(est, prov) >= minimum
-        flagged = material and (variance is None or abs(variance) > cfg.threshold_pct)
+        usage_flagged = material and (variance is None or abs(variance) > cfg.threshold_pct)
+        invoiced: Decimal | None = None
+        invoice_variance: float | None = None
+        invoice_flagged = False
+        if invoices.ok(provider):
+            invoiced = invoices.by_model.get((provider, model), Decimal(0))
+            est_cost = g.estimated.cost or Decimal(0)
+            invoice_variance = (
+                None if invoiced == 0 else float((est_cost - invoiced) / invoiced * 100)
+            )
+            invoice_flagged = max(est_cost, invoiced) >= Decimal(str(cfg.min_usd)) and (
+                invoice_variance is None or abs(invoice_variance) > cfg.threshold_pct
+            )
+        flagged = usage_flagged or invoice_flagged
         row = existing.pop((provider, model), None)
         if row is None:
             row = CostReconciliation(
@@ -383,6 +491,11 @@ async def reconcile_month(
         row.provider_value = round(prov, 6)
         row.variance_pct = None if variance is None else round(variance, 4)
         row.threshold_pct = cfg.threshold_pct
+        row.invoiced_cost = None if invoiced is None else round(invoiced, 6)
+        row.invoice_variance_pct = (
+            None if invoice_variance is None else round(invoice_variance, 4)
+        )
+        row.invoice_flagged = invoice_flagged
         row.flagged = flagged
         row.updated_at = now
         if flagged and not was_flagged:
@@ -402,19 +515,26 @@ async def reconcile_month(
             db, tenant_id, gap_event_id(row.id, row.flagged_at), serialize(row), now
         )
     run.rows = len(month_rows)
-    gaps = [(r.provider, r.model, r.variance_pct, r.basis) for r in month_rows if r.flagged]
+    gaps = [
+        (r.provider, r.model, r.variance_pct, r.basis, r.invoice_variance_pct, r.invoice_flagged)
+        for r in month_rows
+        if r.flagged
+    ]
     run.flagged = len(gaps)
     run.newly_flagged = len(newly)
     await db.commit()
-    for provider, model, variance, basis in gaps:
+    for provider, model, variance, basis, inv_variance, inv_flagged in gaps:
         logger.warning(
-            "cost reconciliation gap: tenant=%s month=%s %s/%s variance=%s%% basis=%s",
+            "cost reconciliation gap: tenant=%s month=%s %s/%s variance=%s%% basis=%s "
+            "invoice_variance=%s%% invoice_flagged=%s",
             tenant_id,
             run.month,
             provider,
             model,
             variance,
             basis,
+            inv_variance,
+            inv_flagged,
         )
     return run
 
@@ -471,6 +591,9 @@ def serialize(row: CostReconciliation) -> dict:
         "provider_value": float(row.provider_value),
         "variance_pct": row.variance_pct,
         "threshold_pct": row.threshold_pct,
+        "invoiced_cost_usd": None if row.invoiced_cost is None else float(row.invoiced_cost),
+        "invoice_variance_pct": row.invoice_variance_pct,
+        "invoice_flagged": bool(row.invoice_flagged),
         "flagged": row.flagged,
         "flagged_at": _iso(row.flagged_at),
         "acknowledged_at": _iso(row.acknowledged_at),
@@ -553,6 +676,7 @@ def _run_body(run: TenantRun, rows) -> dict:
     return {
         "month": run.month,
         "providers": run.providers,
+        "invoices": run.invoices,
         "skipped": run.skipped,
         "flagged": run.flagged,
         "newly_flagged": run.newly_flagged,
@@ -613,7 +737,8 @@ async def run_cost_reconciliation(
     principal: PartnerPrincipal = _RUN,
 ):
     """Recompute the month (replacing its rows) and return them. Run the
-    provider usage pull for the month first. The current month can be run
+    provider usage pull (which also pulls the cost reports) for the month
+    first. The current month can be run
     and is partial until it ends."""
     await _enforce_rate_limit(request, response, principal)
     endpoint = "/partner/v1/cost-reconciliations/run"

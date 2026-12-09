@@ -1381,6 +1381,14 @@ class CostReconciliation(Base):
     # the credential (partner:<id>, admin_token:<id>), never a person.
     acknowledged_at = Column(TIMESTAMP(timezone=True))
     acknowledged_by = Column(Text)
+    # Invoice side (076): what the provider's cost report bills for the
+    # model that month (USD), NULL when the provider's cost report was not
+    # pulled; invoice_variance_pct = (estimated_cost - invoiced_cost) /
+    # invoiced_cost * 100 (NULL when nothing was invoiced). invoice_flagged
+    # when that gap is over the threshold; ``flagged`` is either gap.
+    invoiced_cost = Column(Numeric(20, 6))
+    invoice_variance_pct = Column(Float)
+    invoice_flagged = Column(Boolean, nullable=False, default=False, server_default="false")
     created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
 
@@ -1392,6 +1400,31 @@ class CostReconciliation(Base):
         Index("ix_cost_reconciliations_tenant_month", "tenant_id", "month"),
     )
 
+
+
+class ProviderCost(Base):
+    """One day of a provider's cost report for one project or workspace and
+    line item (#348): what OpenAI or Anthropic bills, pulled with the usage
+    by ``collector.provider_costs``. ``amount`` is in ``currency`` units
+    (Anthropic's cents already divided by 100). ``model`` is set on token
+    line items only. Ids are derived from the tenant, provider, day, project
+    and line item, so re-pulls replace the amount. Numbers only."""
+
+    __tablename__ = "provider_costs"
+
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
+    provider = Column(Text, nullable=False)
+    day = Column(Date, nullable=False)
+    project_id = Column(Text)
+    line_item = Column(Text, nullable=False)
+    model = Column(Text)
+    cost_type = Column(Text, nullable=False)
+    amount = Column(Numeric(20, 6), nullable=False)
+    currency = Column(Text, nullable=False)
+    pulled_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
+
+    __table_args__ = (Index("ix_provider_costs_tenant_day", "tenant_id", "day"),)
 
 class GatewaySecurityEvent(Base):
     """A gateway security event (schema v1, docs/security-events.schema.json):

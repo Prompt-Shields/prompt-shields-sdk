@@ -6,6 +6,10 @@ organisation-level usage reports of the providers themselves:
   - OpenAI   ``GET /v1/organization/usage/{completions,embeddings}``
   - Anthropic ``GET /v1/organizations/usage_report/messages``
 
+With the usage, the same admin key reads each provider's cost report
+(collector.provider_costs: what the provider bills per day and line item),
+for the monthly invoice reconciliation.
+
 Each (project/workspace, API key, model) seen in a report becomes an
 ``AIAsset`` with ``discovery_source=["platform_signal"]`` (``medium``
 confidence until another source corroborates it), and each daily bucket
@@ -509,12 +513,17 @@ async def pull_provider_usage(
     settings: ProviderUsageSettings | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     sleep: Sleep = asyncio.sleep,
+    costs: bool = True,
 ) -> dict:
     """Pull usage for one tenant from every configured provider and commit it.
 
     Defaults to the last 7 days. A failing provider is reported in the
-    result and does not stop the others.
+    result and does not stop the others. With ``costs`` (the default), each
+    provider whose usage pull succeeded also has its cost report pulled for
+    the same window (collector.provider_costs; ``costs`` in its result). A
+    failing cost pull is reported there and keeps the usage.
     """
+    from collector import provider_costs
     end = _ts(end or datetime.now(UTC))
     start = _ts(start or end - timedelta(days=7))
     if start >= end:
@@ -556,6 +565,18 @@ async def pull_provider_usage(
             "records": len(records),
             **counts,
         }
+        if costs:
+            costs_result = await provider_costs.pull_costs(
+                db, tenant_id, provider, key, start, end, transport=transport, sleep=sleep
+            )
+            await db.commit()
+            if costs_result["status"] != "ok":
+                logger.warning(
+                    "provider cost pull failed for tenant %s: %s",
+                    tenant_id,
+                    costs_result["error"],
+                )
+            result[provider]["costs"] = costs_result
     corroborated = await provider_credentials.corroborate_by_fingerprint(db, tenant_id)
     # Also persists any credential re-encrypted under the active key.
     await db.commit()
