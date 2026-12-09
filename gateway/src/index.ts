@@ -43,6 +43,10 @@ import { psSecurityEvents } from './middlewares/psSecurityEvents';
 import { psOidc } from './middlewares/psOidc';
 import { psVirtualKeys } from './middlewares/psVirtualKeys';
 import { psGuardrails } from './middlewares/psGuardrails';
+import {
+  piiExtendedEnabled,
+  psPiiTelemetry,
+} from './middlewares/psPiiTelemetry';
 import { version } from '../package.json';
 import { payloadSizeValidatorMiddleware } from './middlewares/payloadSizeValidator';
 import { redactSecrets, redactString } from './utils/redact';
@@ -187,6 +191,14 @@ app.use('*', prettyJSON());
 // Use logger middleware for all routes
 if (getRuntimeKey() === 'node') {
   app.use(logHandler());
+}
+
+// PS fork (#351): the extended PII detector as a telemetry signal, off by
+// default (PS_TELEMETRY_PII_EXTENDED, with PS_API_KEY). Before guardrails
+// and pseudonymisation so it keeps the prompt as sent; ps-telemetry reports
+// category counts only, after the response. Never blocks or changes a call.
+if (process.env.PS_API_KEY && piiExtendedEnabled(process.env)) {
+  app.use('*', psPiiTelemetry());
 }
 
 // PS fork (#349): guardrails from the central policy's `guardrails` section

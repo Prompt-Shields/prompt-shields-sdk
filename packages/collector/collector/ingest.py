@@ -145,9 +145,20 @@ class IngestEvent(BaseModel):
     model_family: str | None = None
     cloud_project: str | None = None
     cloud_account: str | None = None
+    # "global" or "regional" (#388): where a cloud platform served the call,
+    # the pricing input for the regional-endpoint premium. Lenient like the
+    # route fields. (The call's region is the data-flow field above; it is
+    # stored on the event too once it parses as a region, see parse_region.)
+    endpoint_scope: str | None = None
     # How many values the gateway pseudonymised in the request (#350): a
     # count, never the values. Lenient like the token counts.
     pseudonymised_entities: int | None = None
+    # The gateway's opt-in extended PII detector (#351,
+    # PS_TELEMETRY_PII_EXTENDED): {category: number of request text parts
+    # it was found in}. Category names and counts only; accepted and
+    # validated (so it is not reported as an ignored field), not stored yet,
+    # and never used to block (#35). Lenient: anything else drops the field.
+    detected_pii_extended: dict[str, int] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -233,17 +244,17 @@ class IngestEvent(BaseModel):
     @field_validator("model_family", mode="before")
     @classmethod
     def _model_family(cls, value: Any) -> str | None:
-        value = _lenient_str(value, MAX_LABEL_LENGTH)
-        if value is None:
-            return None
-        value = value.lower()
-        return value if MODEL_FAMILY_RE.fullmatch(value) else None
+        return parse_model_family(value)
 
     @field_validator("cloud_project", "cloud_account", mode="before")
     @classmethod
     def _cloud_id(cls, value: Any) -> str | None:
-        value = _lenient_str(value, MAX_IDENTIFIER_LENGTH)
-        return value if value is not None and CLOUD_ID_RE.fullmatch(value) else None
+        return parse_cloud_id(value)
+
+    @field_validator("endpoint_scope", mode="before")
+    @classmethod
+    def _endpoint_scope(cls, value: Any) -> str | None:
+        return parse_endpoint_scope(value)
 
     @field_validator("trace_id", mode="before")
     @classmethod
@@ -349,6 +360,24 @@ class IngestEvent(BaseModel):
             if amount is None:
                 return None
             out[key] = amount
+        return out
+
+    @field_validator("detected_pii_extended", mode="before")
+    @classmethod
+    def _detected_pii_extended(cls, value: Any) -> dict[str, int] | None:
+        # {category: count}: short snake_case names and positive counts
+        # only, so no matched text can arrive here. Any other key or value
+        # drops the whole field (detected_pii_extended:invalid).
+        if not isinstance(value, dict) or not value or len(value) > MAX_PII_CATEGORIES:
+            return None
+        out = {}
+        for key, count in value.items():
+            if not isinstance(key, str) or not ERROR_CLASS_RE.fullmatch(key):
+                return None
+            count = _lenient_count(count)
+            if not count:
+                return None
+            out[key] = count
         return out
 
     @field_validator("shadow_eval_score", mode="before")
@@ -478,6 +507,11 @@ MODEL_FAMILY_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 # "example.com:project" form), a 12-digit AWS account or an Azure
 # subscription GUID. Identifier characters only, so no free text is stored.
 CLOUD_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+# region (#388): a cloud region name ("europe-west1", "us-east-1",
+# "global"). Identifier characters only.
+REGION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# endpoint_scope (#388), as the SDK and gateway set it. Stored lower-case.
+ENDPOINT_SCOPES = frozenset({"global", "regional"})
 # An attempt record's provider and model (#334): identifier characters only,
 # no spaces, so the attempts JSON cannot carry free text such as a message.
 ATTEMPT_PROVIDER_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
@@ -488,6 +522,8 @@ MAX_FALLBACK_CHAIN = 32
 # reasoning, audio, web_search, ... with room to spare.
 MAX_COST_COMPONENTS = 32
 ERROR_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# detected_pii_extended (#351): the detector has about 40 categories.
+MAX_PII_CATEGORIES = 64
 # Outcome signal classes (#44), as packages/sdk/prompt_shields/outcome_signals.py
 # SIGNAL_CLASSES defines them (a test keeps the two in step). Version 1.
 OUTCOME_SIGNAL_CLASSES = (
@@ -601,7 +637,13 @@ ATTRIBUTION_FIELDS = ("team", "project", "tags")
 
 # Cloud platform (#388) and pseudonymisation (#350) fields, stored as sent
 # once validated.
-PLATFORM_FIELDS = ("model_family", "cloud_project", "cloud_account", "pseudonymised_entities")
+PLATFORM_FIELDS = (
+    "model_family",
+    "cloud_project",
+    "cloud_account",
+    "endpoint_scope",
+    "pseudonymised_entities",
+)
 
 # Other names emitters use for a field: the gateway sends its effective
 # sensitivity as route_sensitivity_level / route_sensitivity_source. The
@@ -667,6 +709,34 @@ def _lenient_str(value: Any, max_length: int) -> str | None:
     if not value or len(value) > max_length:
         return None
     return value
+
+
+def parse_model_family(value: Any) -> str | None:
+    """A model maker token (#388), lower-case, else None. Shared with the
+    OTLP mapping (``ps.model_family``)."""
+    value = _lenient_str(value, MAX_LABEL_LENGTH)
+    if value is None:
+        return None
+    value = value.lower()
+    return value if MODEL_FAMILY_RE.fullmatch(value) else None
+
+
+def parse_cloud_id(value: Any) -> str | None:
+    """A Vertex project, AWS account or Azure subscription id (#388), else
+    None."""
+    value = _lenient_str(value, MAX_IDENTIFIER_LENGTH)
+    return value if value is not None and CLOUD_ID_RE.fullmatch(value) else None
+
+
+def parse_region(value: Any) -> str | None:
+    """A cloud region name (#388), as sent, else None."""
+    value = _lenient_str(value, MAX_LABEL_LENGTH)
+    return value if value is not None and REGION_RE.fullmatch(value) else None
+
+
+def parse_endpoint_scope(value: Any) -> str | None:
+    """"global" or "regional" (#388), else None."""
+    return _lenient_choice(value, ENDPOINT_SCOPES)
 
 
 def _lenient_choice(value: Any, choices: frozenset[str]) -> str | None:
@@ -998,6 +1068,7 @@ async def _store_events(db, tenant_id, events: list[IngestEvent]) -> int:
                 + PLATFORM_FIELDS
             },
             **(user_ids.columns(event.user_id) if user_ids else {}),
+            region=parse_region(event.region),
             team_id=attributed.team_id,
             project_id=attributed.project_id,
             # A rollup and showback dimension: bounded like a model name
