@@ -235,7 +235,7 @@ tests:
       - failedTemplate:
           errorPattern: "prometheusRule.rules.PromptShieldsCostSpike.treshold: unknown setting"
 
-  - it: ships the three dashboards with the sidecar label
+  - it: ships the four dashboards with the sidecar label
     template: templates/grafana-dashboards.yaml
     set:
       grafanaDashboards.enabled: true
@@ -270,6 +270,17 @@ tests:
       - matchRegex:
           path: data["prompt-shields-gateway-traffic.json"]
           pattern: 'ps_gateway_budget_limit_usd'
+      - exists:
+          path: data["prompt-shields-agent-traces.json"]
+      - matchRegex:
+          path: data["prompt-shields-agent-traces.json"]
+          pattern: '"uid": "ps-agent-traces"'
+      - matchRegex:
+          path: data["prompt-shields-agent-traces.json"]
+          pattern: '"type": "traces"'
+      - matchRegex:
+          path: data["prompt-shields-agent-traces.json"]
+          pattern: '/partner/v1/traces/\$\{trace_id:percentencode\}'
 
   - it: puts the dashboards in another namespace and uses a custom label
     template: templates/grafana-dashboards.yaml
@@ -288,3 +299,84 @@ tests:
           value: prompt-shields
       - notExists:
           path: metadata.labels.grafana_dashboard
+
+  - it: renders no traces data source by default
+    template: templates/grafana-dashboards.yaml
+    set:
+      grafanaDashboards.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: ConfigMap
+
+  - it: provisions the Infinity data source for the agent traces dashboard
+    template: templates/grafana-dashboards.yaml
+    set:
+      grafanaDashboards.enabled: true
+      grafanaDashboards.tracesDatasource.enabled: true
+      grafanaDashboards.tracesDatasource.apiKey: ps-pk-example
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: Secret
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: ps-prompt-shields-traces-datasource
+        documentIndex: 1
+      - equal:
+          path: metadata.labels.grafana_datasource
+          value: "1"
+        documentIndex: 1
+      - matchRegex:
+          path: stringData["prompt-shields-traces-datasource.yaml"]
+          pattern: 'type: yesoreyeram-infinity-datasource'
+        documentIndex: 1
+      - matchRegex:
+          path: stringData["prompt-shields-traces-datasource.yaml"]
+          pattern: 'url: "http://ps-prompt-shields-collector:8000"'
+        documentIndex: 1
+      - matchRegex:
+          path: stringData["prompt-shields-traces-datasource.yaml"]
+          pattern: 'uid: "ps-collector-traces"'
+        documentIndex: 1
+      - matchRegex:
+          path: stringData["prompt-shields-traces-datasource.yaml"]
+          pattern: 'bearerToken: "ps-pk-example"'
+        documentIndex: 1
+      - matchRegex:
+          path: stringData["prompt-shields-traces-datasource.yaml"]
+          pattern: 'allowedHosts:\n *- "http://ps-prompt-shields-collector:8000"'
+        documentIndex: 1
+
+  - it: provisions the traces data source on its own, with a custom URL and namespace
+    template: templates/grafana-dashboards.yaml
+    set:
+      grafanaDashboards.tracesDatasource.enabled: true
+      grafanaDashboards.tracesDatasource.url: https://collector.example.internal
+      grafanaDashboards.tracesDatasource.apiKey: $PS_TRACES_API_KEY
+      grafanaDashboards.tracesDatasource.namespace: monitoring
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Secret
+      - equal:
+          path: metadata.namespace
+          value: monitoring
+      - matchRegex:
+          path: stringData["prompt-shields-traces-datasource.yaml"]
+          pattern: 'url: "https://collector.example.internal"'
+      - matchRegex:
+          path: stringData["prompt-shields-traces-datasource.yaml"]
+          pattern: 'bearerToken: "\$PS_TRACES_API_KEY"'
+
+  - it: fails without a Partner API key for the traces data source
+    template: templates/grafana-dashboards.yaml
+    set:
+      grafanaDashboards.tracesDatasource.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "grafanaDashboards.tracesDatasource.apiKey: set a Partner API key"

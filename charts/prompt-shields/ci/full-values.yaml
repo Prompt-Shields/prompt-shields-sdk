@@ -142,6 +142,9 @@ grafanaDashboards:
   enabled: true
   annotations:
     grafana_folder: Prompt Shields
+  tracesDatasource:
+    enabled: true
+    apiKey: $PS_TRACES_API_KEY
 prometheusRule:
   enabled: true
   labels:
