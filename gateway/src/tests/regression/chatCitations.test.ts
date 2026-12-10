@@ -43,6 +43,14 @@ import {
   anthropicChatAnnotations,
   flatUrlCitations,
 } from '../../adapters/chatCitations';
+import {
+  createStreamState,
+  transformStreamChunk,
+} from '../../adapters/messages/streamTransform';
+import {
+  googleGroundingOutput,
+  mergeGroundingMetadata,
+} from '../../adapters/responses/webSearchOutput';
 
 beforeEach(() => resetHarness());
 afterEach(() => setCentralPolicy(undefined));
@@ -1014,5 +1022,96 @@ describe('citation hardening', () => {
     expect(citations[1].document_title).toContain(OPEN);
     // the encrypted index travels unchanged
     expect(citations[0].encrypted_index).toBe('Eo8BCioIAhgBIiQ');
+  });
+});
+
+// ── (6) Work bounded on hostile answers ─────────────────────────────────────
+
+describe('citation work stays linear on hostile answers', () => {
+  const nested = (n: number, length: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      type: 'url_citation',
+      start_index: i,
+      end_index: length - i,
+      url: `https://example.com/${i}`,
+      title: 't'.repeat(2048),
+    }));
+
+  test('citedTextBlocks writes at most 256 citations per message', () => {
+    const text = 'x'.repeat(1_000_000);
+    const t0 = Date.now();
+    const blocks = citedTextBlocks(text, nested(256, text.length));
+    const ms = Date.now() - t0;
+    const citations = blocks.reduce(
+      (n, b) => n + (b.citations ? b.citations.length : 0),
+      0
+    );
+    expect(citations).toBeLessThanOrEqual(256);
+    expect(blocks.map((b) => b.text).join('')).toBe(text);
+    expect(JSON.stringify(blocks).length).toBeLessThan(3_000_000);
+    expect(ms).toBeLessThan(2000);
+  });
+
+  const chunk = (delta: any, extra: any = {}) =>
+    `data: ${JSON.stringify({
+      id: 'c',
+      object: 'chat.completion.chunk',
+      model: 'm',
+      choices: [{ index: 0, delta, ...extra }],
+    })}`;
+
+  test('many text blocks with annotations and grounding: linear stream work', () => {
+    const grounding = {
+      webSearchQueries: Array.from({ length: 2000 }, (_, i) => `q${i}`),
+      groundingChunks: Array.from({ length: 2000 }, (_, i) => ({
+        web: { uri: `https://example.com/${i}`, title: `t${i}` },
+      })),
+      groundingSupports: Array.from({ length: 2000 }, (_, i) => ({
+        segment: { startIndex: i, endIndex: i + 5, text: 'xxxxx' },
+        groundingChunkIndices: [i],
+      })),
+    };
+    const state = createStreamState('m');
+    const t0 = Date.now();
+    transformStreamChunk(
+      chunk({ role: 'assistant', annotations: [chatAnnotation(0, 5)] }),
+      state
+    );
+    transformStreamChunk(chunk({}, { groundingMetadata: grounding }), state);
+    transformStreamChunk(chunk({}, { groundingMetadata: grounding }), state);
+    let out = '';
+    for (let i = 0; i < 20_000; i++) {
+      out +=
+        transformStreamChunk(chunk({ reasoning_content: 'r' }), state) ?? '';
+      out +=
+        transformStreamChunk(chunk({ content: 'x'.repeat(10) }), state) ?? '';
+    }
+    out +=
+      transformStreamChunk(chunk({}, { finish_reason: 'stop' }), state) ?? '';
+    const ms = Date.now() - t0;
+    expect(out).toContain('citations_delta');
+    expect(out.split('citations_delta').length - 1).toBeLessThanOrEqual(256);
+    expect(ms).toBeLessThan(5000);
+  });
+
+  test('grounding with thousands of supports and chunks maps quickly', () => {
+    const text = 'abcde '.repeat(40_000);
+    const n = 5000;
+    const grounding = {
+      groundingChunks: Array.from({ length: n }, (_, i) => ({
+        web: { uri: `https://example.com/${i}`, title: `t${i}` },
+      })),
+      groundingSupports: Array.from({ length: n }, (_, i) => ({
+        segment: { startIndex: 6 * i, endIndex: 6 * i + 5, text: 'abcde' },
+        groundingChunkIndices: [i],
+      })),
+    };
+    const t0 = Date.now();
+    const merged = mergeGroundingMetadata([grounding, grounding, grounding]);
+    const out = googleGroundingOutput(merged, text, true);
+    const ms = Date.now() - t0;
+    expect(out.annotations.length).toBeLessThanOrEqual(256);
+    expect(out.annotations[1]).toMatchObject({ start_index: 6, end_index: 11 });
+    expect(ms).toBeLessThan(2000);
   });
 });

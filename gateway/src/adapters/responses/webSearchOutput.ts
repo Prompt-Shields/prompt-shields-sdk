@@ -281,17 +281,47 @@ function utf8Length(codePoint: number): number {
   return 4;
 }
 
-/** The code point index at UTF-8 byte offset `bytes` of `text`, or -1. */
-function byteOffsetToCodePoint(text: string, bytes: number): number {
-  let b = 0;
+/**
+ * PS fork (#73): offsets of a text built once, so each grounding segment is
+ * located by binary search instead of a scan from the start: for code point
+ * i, its UTF-8 byte offset and UTF-16 index (entry n = the end).
+ */
+interface TextIndex {
+  text: string;
+  bytes: Uint32Array;
+  units: Uint32Array;
+}
+
+function textIndex(text: string): TextIndex {
+  const n = codePointLength(text);
+  const bytes = new Uint32Array(n + 1);
+  const units = new Uint32Array(n + 1);
   let i = 0;
+  let b = 0;
+  let u = 0;
   for (const ch of text) {
-    if (b === bytes) return i;
-    if (b > bytes) return -1;
+    bytes[i] = b;
+    units[i] = u;
     b += utf8Length(ch.codePointAt(0)!);
+    u += ch.length;
     i++;
   }
-  return b === bytes ? i : -1;
+  bytes[i] = b;
+  units[i] = u;
+  return { text, bytes, units };
+}
+
+/** The index of `value` in sorted `arr`, or -1. */
+function exactIndex(arr: Uint32Array, value: number): number {
+  let lo = 0;
+  let hi = arr.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid] === value) return mid;
+    if (arr[mid] < value) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
 }
 
 /** `text` from code point `start` to code point `end`. */
@@ -312,7 +342,7 @@ export function codePointSlice(
 }
 
 /** A grounding segment's [start, end) code point range in `text`, or null. */
-function segmentRange(text: string, segment: any): [number, number] | null {
+function segmentRange(idx: TextIndex, segment: any): [number, number] | null {
   if (!segment || typeof segment !== 'object') return null;
   const segText = typeof segment.text === 'string' ? segment.text : undefined;
   // proto3 JSON leaves out a zero startIndex
@@ -320,26 +350,32 @@ function segmentRange(text: string, segment: any): [number, number] | null {
     ? segment.startIndex
     : 0;
   if (Number.isInteger(segment.endIndex)) {
-    const start = byteOffsetToCodePoint(text, startByte);
-    const end = byteOffsetToCodePoint(text, segment.endIndex);
+    const start = exactIndex(idx.bytes, startByte);
+    const end = exactIndex(idx.bytes, segment.endIndex);
     if (
       start >= 0 &&
       end > start &&
-      (segText === undefined || codePointSlice(text, start, end) === segText)
+      (segText === undefined ||
+        (idx.units[end] - idx.units[start] === segText.length &&
+          idx.text.startsWith(segText, idx.units[start])))
     ) {
       return [start, end];
     }
   }
   // Offsets relative to another part, or not matching: find the text
   if (segText) {
-    const at = text.indexOf(segText);
+    const at = idx.text.indexOf(segText);
     if (at >= 0) {
-      const start = codePointLength(text.slice(0, at));
-      return [start, start + codePointLength(segText)];
+      const start = exactIndex(idx.units, at);
+      const end = exactIndex(idx.units, at + segText.length);
+      if (start >= 0 && end > start) return [start, end];
     }
   }
   return null;
 }
+
+/** PS fork (#73): entries taken from each grounding list (untrusted). */
+const MAX_GROUNDING = 256;
 
 /**
  * Grounding metadata from several stream chunks as one: queries and web
@@ -347,35 +383,37 @@ function segmentRange(text: string, segment: any): [number, number] | null {
  */
 export function mergeGroundingMetadata(list: any[]): any {
   if (list.length === 1) return list[0];
-  const queries: string[] = [];
+  // PS fork (#73): Set / Map dedupe and MAX_GROUNDING bounds (untrusted)
+  const queries = new Set<string>();
   const chunks: any[] = [];
+  const chunkAt = new Map<string, number>();
   const supports: any[] = [];
   for (const g of list) {
     for (const q of Array.isArray(g?.webSearchQueries)
-      ? g.webSearchQueries
+      ? g.webSearchQueries.slice(0, MAX_GROUNDING)
       : []) {
-      if (typeof q === 'string' && !queries.includes(q)) queries.push(q);
+      if (typeof q === 'string' && queries.size < MAX_GROUNDING) queries.add(q);
     }
     const local: any[] = Array.isArray(g?.groundingChunks)
-      ? g.groundingChunks
+      ? g.groundingChunks.slice(0, MAX_GROUNDING)
       : [];
     const remap = local.map((c) => {
       const uri = c?.web?.uri;
-      const at =
-        typeof uri === 'string'
-          ? chunks.findIndex((x) => x?.web?.uri === uri)
-          : -1;
-      if (at >= 0) return at;
+      const at = typeof uri === 'string' ? chunkAt.get(uri) : undefined;
+      if (at !== undefined) return at;
+      if (chunks.length >= MAX_GROUNDING) return undefined;
       chunks.push(c);
+      if (typeof uri === 'string') chunkAt.set(uri, chunks.length - 1);
       return chunks.length - 1;
     });
-    for (const s of Array.isArray(g?.groundingSupports)
-      ? g.groundingSupports
+    for (const sp of Array.isArray(g?.groundingSupports)
+      ? g.groundingSupports.slice(0, MAX_GROUNDING)
       : []) {
+      if (supports.length >= MAX_GROUNDING) break;
       supports.push({
-        ...s,
-        groundingChunkIndices: (Array.isArray(s?.groundingChunkIndices)
-          ? s.groundingChunkIndices
+        ...sp,
+        groundingChunkIndices: (Array.isArray(sp?.groundingChunkIndices)
+          ? sp.groundingChunkIndices.slice(0, MAX_GROUNDING)
           : []
         ).map((i: unknown) =>
           // an index, not a key such as "length"
@@ -385,7 +423,7 @@ export function mergeGroundingMetadata(list: any[]): any {
     }
   }
   return {
-    webSearchQueries: queries,
+    webSearchQueries: [...queries],
     groundingChunks: chunks,
     groundingSupports: supports,
   };
@@ -400,8 +438,9 @@ export function googleGroundingOutput(
   if (!grounding || typeof grounding !== 'object') {
     return { calls: [], annotations: [] };
   }
+  // PS fork (#73): bounded (untrusted), text offsets indexed once
   const chunks: any[] = Array.isArray(grounding.groundingChunks)
-    ? grounding.groundingChunks
+    ? grounding.groundingChunks.slice(0, MAX_GROUNDING)
     : [];
   const web = (i: unknown) => {
     const w = typeof i === 'number' ? chunks[i]?.web : undefined;
@@ -409,14 +448,17 @@ export function googleGroundingOutput(
   };
 
   const annotations: UrlCitation[] = [];
-  if (text) {
-    for (const support of Array.isArray(grounding.groundingSupports)
-      ? grounding.groundingSupports
-      : []) {
-      const range = segmentRange(text, support?.segment);
+  const supports: any[] = Array.isArray(grounding.groundingSupports)
+    ? grounding.groundingSupports.slice(0, MAX_GROUNDING)
+    : [];
+  if (text && supports.length) {
+    const idx = textIndex(text);
+    for (const support of supports) {
+      if (annotations.length >= MAX_CITATIONS) break;
+      const range = segmentRange(idx, support?.segment);
       if (!range) continue;
       const indices = Array.isArray(support.groundingChunkIndices)
-        ? support.groundingChunkIndices
+        ? support.groundingChunkIndices.slice(0, MAX_GROUNDING)
         : [];
       const seen = new Set<string>();
       for (const i of indices) {
@@ -435,13 +477,16 @@ export function googleGroundingOutput(
     annotations.sort((a, b) => a.start_index - b.start_index);
   }
 
-  const urls: string[] = [];
+  const urlSet = new Set<string>();
   for (let i = 0; i < chunks.length; i++) {
     const w = web(i);
-    if (w && !urls.includes(w.uri)) urls.push(w.uri);
+    if (w) urlSet.add(w.uri);
   }
+  const urls = [...urlSet];
   const queries: string[] = (
-    Array.isArray(grounding.webSearchQueries) ? grounding.webSearchQueries : []
+    Array.isArray(grounding.webSearchQueries)
+      ? grounding.webSearchQueries.slice(0, MAX_GROUNDING)
+      : []
   ).filter((q: unknown): q is string => typeof q === 'string');
   if (!queries.length && urls.length) queries.push('');
   // Sources are not reported per query: they go on the first call

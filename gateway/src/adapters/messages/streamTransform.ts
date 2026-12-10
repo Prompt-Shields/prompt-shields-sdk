@@ -26,7 +26,6 @@ import {
   MAX_CITATIONS,
   MAX_CITED_TEXT,
   UrlCitation,
-  codePointLength,
   googleGroundingOutput,
   mergeGroundingMetadata,
 } from '../responses/webSearchOutput';
@@ -71,6 +70,11 @@ interface StreamState {
   stopReason: string | null;
   /** PS fork (#73): the message content streamed so far (citation spans) */
   text: string;
+  /** PS fork (#73): `text` as code points, appended as it streams */
+  chars: string[];
+  /** PS fork (#73): grounding annotations, recomputed when grounding arrives */
+  groundingAnnotations: UrlCitation[];
+  groundingDirty: boolean;
   /** PS fork (#73): code point offset in `text` where the open text block starts */
   textBlockStart: number;
   /** PS fork (#73): url_citation annotations seen in the stream */
@@ -99,21 +103,24 @@ function sse(event: string, data: Record<string, unknown>): string {
 function flushCitations(state: StreamState, events: string[]) {
   const block = state.openBlock;
   if (block?.type !== 'text') return;
-  const candidates = [...state.annotations];
-  if (state.grounding.length) {
-    candidates.push(
-      ...googleGroundingOutput(
-        mergeGroundingMetadata(state.grounding),
-        state.text,
-        false
-      ).annotations
-    );
+  // Grounding is mapped once per grounding chunk (it comes with the last
+  // text), not on every block close
+  if (state.groundingDirty) {
+    state.groundingDirty = false;
+    state.groundingAnnotations = googleGroundingOutput(
+      mergeGroundingMetadata(state.grounding),
+      state.text,
+      false
+    ).annotations;
   }
-  if (!candidates.length) return;
-  // the code points once per flush (cited text slices them)
-  const chars = Array.from(state.text);
+  if (!state.annotations.length && !state.groundingAnnotations.length) return;
+  if (state.sentCitations.size >= MAX_CITATIONS) return;
+  const chars = state.chars;
   const blockEnd = chars.length;
-  for (const a of candidates.slice(0, MAX_CITATIONS)) {
+  const candidates = state.annotations
+    .concat(state.groundingAnnotations)
+    .slice(0, MAX_CITATIONS);
+  for (const a of candidates) {
     const from = Math.max(a.start_index, state.textBlockStart);
     const to = Math.min(a.end_index, blockEnd);
     if (from >= to) continue;
@@ -362,10 +369,11 @@ export function transformStreamChunk(
   // Text
   if (typeof delta?.content === 'string' && delta.content) {
     if (state.openBlock?.type !== 'text') {
-      state.textBlockStart = codePointLength(state.text);
+      state.textBlockStart = state.chars.length;
     }
     const index = ensureBlock(state, events, 'text');
     state.text += delta.content;
+    for (const ch of delta.content) state.chars.push(ch);
     events.push(
       sse('content_block_delta', {
         index,
@@ -382,6 +390,7 @@ export function transformStreamChunk(
   }
   if (isRecord(choice?.groundingMetadata) && state.grounding.length < 64) {
     state.grounding.push(choice.groundingMetadata);
+    state.groundingDirty = true;
   }
 
   // Tool calls
@@ -470,6 +479,9 @@ export function createStreamState(requestedModel?: unknown): StreamState {
     finishReason: null,
     stopReason: null,
     text: '',
+    chars: [],
+    groundingAnnotations: [],
+    groundingDirty: false,
     textBlockStart: 0,
     annotations: [],
     grounding: [],

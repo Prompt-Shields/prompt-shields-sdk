@@ -174,7 +174,9 @@ export function webSearchCitation(
  * annotations is one plain block. PS fork (#73): annotation indices count
  * code points (as webSearchOutput.ts writes them), not UTF-16 units; the
  * Chat Completions route (chatCitations.ts) shares this. At most
- * MAX_CITATIONS annotations are used, and no cut falls inside a `⟦…⟧`
+ * MAX_CITATIONS annotations are used and at most MAX_CITATIONS citations
+ * are written across all blocks (nested spans would otherwise repeat each
+ * citation per segment), and no cut falls inside a `⟦…⟧`
  * pseudonymisation placeholder (a span is widened to cover it), so the
  * placeholder can still be restored.
  */
@@ -211,17 +213,20 @@ export function citedTextBlocks(
   }
   const points = [...cuts].sort((x, y) => x - y);
   const blocks: Record<string, any>[] = [];
+  let budget = MAX_CITATIONS;
   for (let i = 0; i + 1 < points.length; i++) {
     const [from, to] = [points[i], points[i + 1]];
     const segment = chars.slice(from, to).join('');
     const citations: Record<string, any>[] = [];
     const urls = new Set<string>();
     for (const { start, end, a } of spans) {
+      if (budget <= 0) break;
       if (start > from || end < to || urls.has(a.url)) continue;
       const c = webSearchCitation(a, segment);
       if (c) {
         urls.add(a.url);
         citations.push(c);
+        budget--;
       }
     }
     const last = blocks[blocks.length - 1];

@@ -366,8 +366,14 @@ export class Pseudonymisation {
     let last = 0; // UTF-16 index of the text after the previous match
     let cp = 0; // code points before `last`
     let delta = 0;
+    // Placeholders found first, so the fallback restores (and counts)
+    // each one once
+    const matches: RegExpMatchArray[] = [];
     for (const m of text.matchAll(new RegExp(TOKEN.source, 'g'))) {
-      if (starts.length >= MAX_PLACEHOLDERS) return this.restore(text);
+      if (matches.length >= MAX_PLACEHOLDERS) return this.restore(text);
+      matches.push(m);
+    }
+    for (const m of matches) {
       const at = m.index as number;
       const before = text.slice(last, at);
       cp += codePoints(before);
