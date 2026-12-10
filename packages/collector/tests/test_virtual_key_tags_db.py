@@ -42,7 +42,7 @@ async def test_tags_on_the_key_are_returned_patched_audited_and_resolved(env):  
 
     one = f"{BASE}/{out['id']}"
     resp = await c.patch(
-        one, headers=H(tok), json={"tags": {"cost-center": "CC 7"}, "allow_caller_tags": False}
+        one, headers=H(tok), json={"tags": {" COST-CENTER": "CC 7 "}, "allow_caller_tags": False}
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["tags"] == {"cost-center": "CC 7"}
@@ -72,8 +72,10 @@ async def test_tags_on_the_key_are_returned_patched_audited_and_resolved(env):  
         created = (
             await s.execute(select(AuditEvent).where(AuditEvent.action == "virtual_key.create"))
         ).scalar_one()
-    assert created.details["tags"] == {" Cost-Center ": " CC 42 ", "env": "prod"}
+    # Successful changes record the tags as stored, not as sent.
+    assert created.details["tags"] == {"cost-center": "CC 42", "env": "prod"}
     assert updates[0]["tags"] == {"cost-center": "CC 7"}
+    assert updates[1]["tags"] is None
     assert updates[0]["allow_caller_tags"] is False
     assert "tags" not in updates[2]
 
@@ -101,6 +103,40 @@ async def test_invalid_tags_are_refused_not_dropped(env):  # noqa: F811
     resp = await c.patch(one, headers=H(tok), json={"allow_caller_tags": None})
     assert resp.status_code == 400
     await _issue(env, name="bad-tags", tags={"ps:x": "1"}, status=400)
+    # A refusal records the raw input that was tried.
+    async with env["f"]() as s:
+        refused = {
+            r.action: r.details
+            for r in (
+                await s.execute(
+                    select(AuditEvent)
+                    .where(AuditEvent.outcome == "failure")
+                    .order_by(AuditEvent.seq.desc())
+                )
+            ).scalars()
+        }
+    assert refused["virtual_key.create"]["tags"] == {"ps:x": "1"}
+    first_update = await _first_refused_update(env)
+    assert first_update["tags"] == {"ps:asset": "x"}
+
+
+async def _first_refused_update(e) -> dict:
+    async with e["f"]() as s:
+        return (
+            (
+                await s.execute(
+                    select(AuditEvent)
+                    .where(
+                        AuditEvent.outcome == "failure",
+                        AuditEvent.action == "virtual_key.update",
+                    )
+                    .order_by(AuditEvent.seq)
+                )
+            )
+            .scalars()
+            .first()
+            .details
+        )
 
 
 def test_migration_080_adds_the_tag_columns():

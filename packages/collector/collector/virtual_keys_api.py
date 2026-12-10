@@ -269,6 +269,9 @@ async def create_virtual_key(
         out = await _view(db, tenant_id, row)
         out["key"] = plaintext
         out["warning"] = vk.KEY_WARNING
+        # The audit row records the tags as stored (a refusal keeps the
+        # raw input, to show what was tried).
+        details["tags"] = tags
         return 201, out, row.id
 
     details = {
@@ -351,6 +354,9 @@ async def update_virtual_key(
             raise _bad(exc) from exc
         row.updated_at = vk._utcnow()
         await db.flush()
+        if "tags" in fields:
+            # As stored; a refusal keeps the raw input.
+            details["tags"] = row.tags
         return 200, await _view(db, tenant_id, row), row.id
 
     details: dict = {"fields": sorted(fields)}

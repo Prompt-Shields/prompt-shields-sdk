@@ -287,4 +287,55 @@ describe('psVirtualKeys stamps the key tags before budgets read them', () => {
     expect(seen[0]).toBeNull();
     expect((await call(a, 'cost-center=CC 42')).status).toBe(200);
   });
+
+  const rawCall = (a: Hono, headers: [string, string][]) =>
+    a.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: [
+        ['content-type', 'application/json'],
+        ['authorization', 'Bearer ps-vk-test-key'],
+        ...headers,
+      ],
+      body: JSON.stringify({
+        model: 'gpt-4o-mini',
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 1000,
+      }),
+    });
+
+  test('X-PS-Tags sent twice, in mixed case, cannot override a pinned tag', async () => {
+    vk = { tags: { 'cost-center': 'CC 42' } };
+    const { a, seen } = app();
+    const res = await rawCall(a, [
+      ['X-PS-Tags', 'COST-CENTER=CC 7,feature=search'],
+      ['x-ps-tags', 'Cost-Center=CC 8,env=dev'],
+    ]);
+    expect(res.status).toBe(200);
+    // One header, rewritten: the pinned value, then the caller's other tags.
+    expect(seen[0]).toBe('cost-center=CC 42,feature=search,env=dev');
+    // Counted under the pinned value: the block budget now refuses, however
+    // the caller spells or repeats the header.
+    const again = await rawCall(a, [
+      ['X-Ps-Tags', 'cost-center=CC 7'],
+      ['X-PS-TAGS', 'cost-center=CC 9'],
+    ]);
+    expect(again.status).toBe(429);
+  });
+
+  test('the x-portkey-config path stamps the pinned tags too', async () => {
+    vk = { tags: { 'cost-center': 'CC 42' } };
+    const { a, seen } = app();
+    const res = await rawCall(a, [
+      [
+        'x-portkey-config',
+        JSON.stringify({
+          strategy: { mode: 'fallback' },
+          targets: [{ provider: 'openai' }],
+        }),
+      ],
+      ['x-ps-tags', 'cost-center=CC 7,feature=search'],
+    ]);
+    expect(res.status).toBe(200);
+    expect(seen[0]).toBe('cost-center=CC 42,feature=search');
+  });
 });

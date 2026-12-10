@@ -73,6 +73,14 @@ only its SHA-256. Fields:
 | `tags` | Cost tags pinned on the key, `{key: value}`, at most 20, under the `X-PS-Tags` rules (an invalid or repeated tag is refused). Stamped on every call made with the key; the caller cannot change or remove them. `null`, `{}` or omitted: none. See [Cost tags pinned on a virtual key](/guides/cost-attribution#cost-tags-pinned-on-a-virtual-key). |
 | `allow_caller_tags` | `true` (default): the caller's own `X-PS-Tags` are merged in after the key's tags (a caller tag with a pinned key is dropped). `false`: the caller's tags are dropped. |
 
+<Warning>
+`tags` and `allow_caller_tags` only take effect on gateways running this
+release or later. An older gateway ignores both silently: it passes the
+caller's `X-PS-Tags` through unchanged, so a caller could still pick the tags
+its spend is counted under. Upgrade every gateway replica before pinning tags
+on a key.
+</Warning>
+
 `PATCH /virtual-keys/{id}` changes the name, pool, models, strategy,
 expiry, limits, budget and tags (gateways pick up the change within their
 30-second cache; spend already counted this period is kept, and the audit
