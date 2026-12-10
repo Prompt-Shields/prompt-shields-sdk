@@ -412,6 +412,20 @@ app.post(
   requestValidator,
   batchesHandler('createBatch', 'POST')
 );
+// PS fork (#343): the trailing-slash form creates a batch too (counted and
+// checked as one), instead of falling through to the pass-through proxy.
+app.post('/v1/batches/', requestValidator, async (c) => {
+  // Upstream, as /v1/batches (providers build the path from the URL).
+  const url = new URL(c.req.url);
+  url.pathname = '/v1/batches';
+  const body = await c.req.arrayBuffer();
+  c.req.raw = new Request(url.toString(), {
+    method: 'POST',
+    headers: c.req.raw.headers,
+    body,
+  });
+  return batchesHandler('createBatch', 'POST')(c);
+});
 app.get(
   '/v1/batches/:id',
   requestValidator,
