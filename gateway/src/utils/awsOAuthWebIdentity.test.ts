@@ -10,6 +10,7 @@ import {
   getAwsOAuthWebIdentityCredentials,
 } from './awsOAuthWebIdentity';
 import { _resetOAuthTokenCache } from './oauthClientCredentials';
+import { setEgressResolverForTests } from './egressGuard';
 
 const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
@@ -50,9 +51,25 @@ beforeEach(() => {
   _resetOAuthTokenCache();
   _resetAwsOAuthCredentialCache();
   jest.useRealTimers();
+  // The IdP host resolves to a public documentation address (no real DNS).
+  setEgressResolverForTests(async () => [
+    { address: '203.0.113.10', family: 4 },
+  ]);
 });
 
+afterEach(() => setEgressResolverForTests(null));
+
 afterAll(() => fetchSpy.mockRestore());
+
+test('an IdP host resolving to a private address is refused before any request (#377)', async () => {
+  setEgressResolverForTests(async () => [{ address: '10.0.0.5', family: 4 }]);
+  const err: any = await getAwsOAuthWebIdentityCredentials(base).catch(
+    (e: unknown) => e
+  );
+  expect(err).toBeInstanceOf(GatewayError);
+  expect(err.status).toBe(400);
+  expect(fetchSpy).not.toHaveBeenCalled();
+});
 
 describe('AWS awsAuthType oauth (client credentials -> web identity)', () => {
   test('gets an IdP token, then STS AssumeRoleWithWebIdentity', async () => {

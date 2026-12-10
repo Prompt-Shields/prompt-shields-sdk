@@ -28,6 +28,12 @@ const getOutgoingWebSocket = async (url: string, options: RequestInit) => {
   return outgoingWebSocket;
 };
 
+/**
+ * The Workers realtime handler. PS fork (security, #377): the upstream URL
+ * gets the name and IP-literal checks of getURLForOutgoingConnection, but no
+ * resolve-and-check: Workers has no resolver or connect hook. See
+ * realtimeEgressLookup in ./websocketUtils for why that is acceptable there.
+ */
 export async function realTimeHandler(c: Context): Promise<Response> {
   try {
     const requestHeaders = Object.fromEntries(c.req.raw.headers);
