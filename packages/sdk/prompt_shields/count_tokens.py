@@ -42,6 +42,12 @@ credentials, and nothing else:
   profile ARN) is counted on its foundation model; an application
   inference profile ARN, whose model is not in its name, is not counted.
 
+Which providers are counted is ``PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS``
+(comma-separated ``anthropic``, ``vertex-ai``, ``bedrock``; default
+``anthropic`` only, so Vertex AI and Bedrock counts are a separate opt-in).
+A request over ``PS_ANTHROPIC_COUNT_TOKENS_MAX_BODY_BYTES`` (default 4 MiB,
+measured as JSON off the caller's path) is not counted.
+
 ``AnthropicBedrockMantle`` and boto3 ``bedrock-runtime`` clients are not
 counted. The gateway does the same for calls it sends to these providers
 (``gateway/src/middlewares/psCountTokens.ts``), with the same environment
@@ -68,6 +74,10 @@ logger = logging.getLogger("prompt_shields.count_tokens")
 
 ENV_ENABLED = "PS_ANTHROPIC_COUNT_TOKENS"
 ENV_TIMEOUT_MS = "PS_ANTHROPIC_COUNT_TOKENS_TIMEOUT_MS"
+ENV_PROVIDERS = "PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS"
+ENV_MAX_BODY_BYTES = "PS_ANTHROPIC_COUNT_TOKENS_MAX_BODY_BYTES"
+DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
+DEFAULT_PROVIDERS = frozenset({"anthropic"})
 DEFAULT_TIMEOUT_MS = 2000
 _MAX_TIMEOUT_MS = 30000
 
@@ -94,6 +104,37 @@ _tasks: set = set()
 
 def enabled() -> bool:
     return os.environ.get(ENV_ENABLED, "").strip().lower() in ("true", "1", "yes")
+
+
+# The provider names of PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS (the gateway's)
+# for each counted vendor.
+_PROVIDER_OF_VENDOR = {"anthropic": "anthropic", VERTEX_VENDOR: "vertex-ai",
+                       BEDROCK_VENDOR: "bedrock"}
+
+
+def providers() -> frozenset:
+    """The providers counted (``PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS``)."""
+    raw = os.environ.get(ENV_PROVIDERS, "").strip()
+    if not raw:
+        return DEFAULT_PROVIDERS
+    names = {p.strip().lower() for p in raw.split(",")}
+    return frozenset(names & set(_PROVIDER_OF_VENDOR.values()))
+
+
+def max_body_bytes() -> int:
+    try:
+        n = int(os.environ.get(ENV_MAX_BODY_BYTES, "") or DEFAULT_MAX_BODY_BYTES)
+    except ValueError:
+        n = DEFAULT_MAX_BODY_BYTES
+    return n if n > 0 else DEFAULT_MAX_BODY_BYTES
+
+
+def _too_big(request: dict) -> bool:
+    try:
+        size = len(json.dumps(request, default=str).encode())
+    except Exception:  # noqa: BLE001 - not measurable: not counted
+        return True
+    return size > max_body_bytes()
 
 
 def timeout_seconds() -> float:
@@ -127,6 +168,8 @@ def count_request(vendor: str, model: Any, messages: Any,
     they also carry the call's ``max_tokens`` (the InvokeModel body needs
     it)."""
     if vendor not in COUNTED_VENDORS or not enabled():
+        return None
+    if _PROVIDER_OF_VENDOR[vendor] not in providers():
         return None
     if not isinstance(model, str) or not isinstance(messages, list):
         return None
@@ -204,6 +247,8 @@ def count_input_tokens(upstream: Any, request: dict) -> int | None:
     """The provider's exact input count, or None on any failure or
     timeout."""
     try:
+        if _too_big(request):
+            return None
         method = _count_method(upstream)
         if method is None:
             return None
@@ -216,6 +261,8 @@ def count_input_tokens(upstream: Any, request: dict) -> int | None:
 async def acount_input_tokens(upstream: Any, request: dict) -> int | None:
     """``count_input_tokens`` for an async client."""
     try:
+        if _too_big(request):
+            return None
         method = _count_method(upstream)
         if method is None:
             return None

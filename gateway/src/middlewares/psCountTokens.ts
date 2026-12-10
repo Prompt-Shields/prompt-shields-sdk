@@ -41,7 +41,13 @@
  *   with (the request's keys, an assumed role, ...), or sent with the
  *   call's Bedrock API key. The response field is `inputTokens`.
  *
- * Same flag, timeout and fallback for all three. The SDK does the same
+ * Same flag, timeout and fallback for all three. Which providers are
+ * counted is `PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS` (comma-separated
+ * `anthropic`, `vertex-ai`, `bedrock`; default `anthropic` only, so Vertex
+ * AI and Bedrock counts, which use the gateway's cloud identities, are a
+ * separate opt-in). A call whose body is over
+ * `PS_ANTHROPIC_COUNT_TOKENS_MAX_BODY_BYTES` (default 4 MiB) is not
+ * counted. The count never follows a redirect. The SDK does the same
  * (`prompt_shields/count_tokens.py`).
  */
 
@@ -53,6 +59,10 @@ export const COUNT_TARGET_KEY = 'psClaudeCountTarget';
 
 export const DEFAULT_TIMEOUT_MS = 2000;
 const MAX_TIMEOUT_MS = 30000;
+export const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024;
+/** Providers counted when PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS is unset. */
+export const DEFAULT_COUNT_PROVIDERS = ['anthropic'];
+const COUNTABLE_PROVIDERS = ['anthropic', 'vertex-ai', 'bedrock'];
 
 const ANTHROPIC_ORIGIN = 'https://api.anthropic.com';
 
@@ -115,6 +125,25 @@ export function countTimeoutMs(env: Env | undefined): number {
   const n = Number(env?.PS_ANTHROPIC_COUNT_TOKENS_TIMEOUT_MS);
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_TIMEOUT_MS;
   return Math.min(Math.floor(n), MAX_TIMEOUT_MS);
+}
+
+/** The providers counted (PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS). */
+export function countProviders(env: Env | undefined): Set<string> {
+  const raw = String(env?.PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS ?? '').trim();
+  if (!raw) return new Set(DEFAULT_COUNT_PROVIDERS);
+  return new Set(
+    raw
+      .split(',')
+      .map((p) => p.trim().toLowerCase())
+      .filter((p) => COUNTABLE_PROVIDERS.includes(p))
+  );
+}
+
+/** Calls with a larger body are not counted. */
+export function countMaxBodyBytes(env: Env | undefined): number {
+  const n = Number(env?.PS_ANTHROPIC_COUNT_TOKENS_MAX_BODY_BYTES);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_MAX_BODY_BYTES;
+  return Math.floor(n);
 }
 
 function parseSentBody(options: { body?: unknown } | undefined): any {
@@ -344,8 +373,24 @@ export function countTargetOf(
 }
 
 /**
+ * What tryPost records for a call: references to what the call already
+ * holds (its URL, headers object and body string) and the few provider
+ * fields a count needs. The counting body is built, and a Bedrock count
+ * signed, only in withExactInputCount, and only when the input count was
+ * estimated; the record is cleared as soon as the stream summary is known.
+ */
+interface PendingCount {
+  provider: string;
+  url: string;
+  headers: unknown;
+  body: string;
+  providerOption?: CountProviderOptions;
+}
+
+/**
  * Records the counting request for a successful upstream call (tryPost),
- * only when counting is on. Never throws.
+ * only when counting is on for its provider and its body is not over the
+ * size cap. Never throws.
  */
 export function recordCountTarget(
   c: any,
@@ -357,18 +402,39 @@ export function recordCountTarget(
   providerOption?: CountProviderOptions
 ): void {
   try {
+    // Cleared first, so a failed-over call is never counted against an
+    // earlier target's request.
+    c.set(COUNT_TARGET_KEY, undefined);
     if (!countTokensEnabled(env)) return;
-    const target = countTargetOf(
+    if (!provider || !countProviders(env).has(provider) || customHost) return;
+    const body = options?.body;
+    if (typeof body !== 'string') return;
+    if (Buffer.byteLength(body, 'utf8') > countMaxBodyBytes(env)) return;
+    const pending: PendingCount = {
       provider,
-      customHost,
       url,
-      options,
-      providerOption,
-      env
-    );
-    // Cleared for a target that is not counted, so a failed-over call is
-    // not counted against an earlier target's request.
-    c.set(COUNT_TARGET_KEY, target);
+      headers: options?.headers,
+      body,
+    };
+    if (provider === 'bedrock' && providerOption) {
+      const {
+        awsAuthType,
+        awsRegion,
+        awsAccessKeyId,
+        awsSecretAccessKey,
+        awsSessionToken,
+        foundationModel,
+      } = providerOption;
+      pending.providerOption = {
+        awsAuthType,
+        awsRegion,
+        awsAccessKeyId,
+        awsSecretAccessKey,
+        awsSessionToken,
+        foundationModel,
+      };
+    }
+    c.set(COUNT_TARGET_KEY, pending);
   } catch {
     /* fail-open: the estimate stands */
   }
@@ -376,7 +442,8 @@ export function recordCountTarget(
 
 /**
  * The provider's exact input count for `target`, or undefined on any
- * failure or after `timeoutMs` (the request is then aborted).
+ * failure or after `timeoutMs` (the request is then aborted). Redirects
+ * are refused: the count goes to the target's host or nowhere.
  */
 export async function countInputTokens(
   target: CountTarget,
@@ -414,6 +481,7 @@ export async function countInputTokens(
       method: 'POST',
       headers,
       body,
+      redirect: 'error',
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -436,7 +504,8 @@ export async function countInputTokens(
 /**
  * Replaces an estimated input count with the provider's exact one when
  * counting is on and the call was recorded for it. Returns the summary
- * (mutated); on any failure it is returned as it was.
+ * (mutated); on any failure it is returned as it was. The record is
+ * cleared either way.
  */
 export async function withExactInputCount(
   c: any,
@@ -444,9 +513,25 @@ export async function withExactInputCount(
   summary: StreamSummary,
   fetchImpl: typeof fetch = fetch
 ): Promise<StreamSummary> {
+  let pending: PendingCount | undefined;
   try {
-    if (!summary.inputEstimated || !countTokensEnabled(env)) return summary;
-    const target: CountTarget | undefined = c.get(COUNT_TARGET_KEY);
+    pending = c.get(COUNT_TARGET_KEY);
+    c.set(COUNT_TARGET_KEY, undefined);
+  } catch {
+    return summary;
+  }
+  try {
+    if (!pending || !summary.inputEstimated || !countTokensEnabled(env))
+      return summary;
+    const target = countTargetOf(
+      pending.provider,
+      undefined,
+      pending.url,
+      { headers: pending.headers, body: pending.body },
+      pending.providerOption,
+      env
+    );
+    pending = undefined;
     if (!target) return summary;
     const n = await countInputTokens(
       target,

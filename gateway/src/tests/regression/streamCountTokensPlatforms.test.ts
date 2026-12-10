@@ -29,7 +29,10 @@ import app from '../../index';
 import {
   bedrockFoundationModel,
   countInputTokens,
+  COUNT_TARGET_KEY,
   countTargetOf,
+  recordCountTarget,
+  withExactInputCount,
 } from '../../middlewares/psCountTokens';
 
 const FIXTURE = JSON.parse(
@@ -95,20 +98,31 @@ function serveBedrock(count: () => Response | Promise<Response>) {
   upstream(/\/invoke-with-response-stream$/, () => bedrockStream());
 }
 
+/** Counting on, for the cloud platforms too (they are a separate opt-in). */
+function on() {
+  process.env.PS_ANTHROPIC_COUNT_TOKENS = 'true';
+  process.env.PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS =
+    'anthropic,vertex-ai,bedrock';
+}
+
 beforeEach(() => {
   resetHarness();
   delete process.env.PS_ANTHROPIC_COUNT_TOKENS;
   delete process.env.PS_ANTHROPIC_COUNT_TOKENS_TIMEOUT_MS;
+  delete process.env.PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS;
+  delete process.env.PS_ANTHROPIC_COUNT_TOKENS_MAX_BODY_BYTES;
 });
 
 afterAll(() => {
   delete process.env.PS_ANTHROPIC_COUNT_TOKENS;
   delete process.env.PS_ANTHROPIC_COUNT_TOKENS_TIMEOUT_MS;
+  delete process.env.PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS;
+  delete process.env.PS_ANTHROPIC_COUNT_TOKENS_MAX_BODY_BYTES;
 });
 
 describe('Claude on Vertex AI (opt-in)', () => {
   test('counted with count-tokens:rawPredict on the same host, same token', async () => {
-    process.env.PS_ANTHROPIC_COUNT_TOKENS = 'true';
+    on();
     serveVertex(() => json(VERTEX.count_tokens_response));
     const res = await post(
       app,
@@ -146,7 +160,7 @@ describe('Claude on Vertex AI (opt-in)', () => {
     expect(countCalls(VERTEX)).toHaveLength(0);
 
     resetHarness();
-    process.env.PS_ANTHROPIC_COUNT_TOKENS = 'true';
+    on();
     serveVertex(() => json({ error: { code: 403 } }, 403));
     res = await post(
       app,
@@ -164,7 +178,7 @@ describe('Claude on Vertex AI (opt-in)', () => {
 
 describe('Claude on Bedrock (opt-in)', () => {
   test('counted with CountTokens on the same region, SigV4 with the call credentials', async () => {
-    process.env.PS_ANTHROPIC_COUNT_TOKENS = 'true';
+    on();
     serveBedrock(() => json(BEDROCK.count_tokens_response));
     const res = await post(
       app,
@@ -206,7 +220,7 @@ describe('Claude on Bedrock (opt-in)', () => {
   });
 
   test('a converse-stream Claude call is counted with input.converse', async () => {
-    process.env.PS_ANTHROPIC_COUNT_TOKENS = 'true';
+    on();
     upstream(/\/count-tokens$/, () => json(BEDROCK.count_tokens_response));
     upstream(/\/converse-stream$/, () =>
       awsEventStream([
@@ -242,7 +256,7 @@ describe('Claude on Bedrock (opt-in)', () => {
   });
 
   test('a count that times out keeps the estimate', async () => {
-    process.env.PS_ANTHROPIC_COUNT_TOKENS = 'true';
+    on();
     process.env.PS_ANTHROPIC_COUNT_TOKENS_TIMEOUT_MS = '50';
     serveBedrock(() => new Promise<Response>(() => undefined));
     const res = await post(
@@ -255,6 +269,208 @@ describe('Claude on Bedrock (opt-in)', () => {
     const ev = await telemetryEvent();
     expect(ev.usage_source).toBe('estimated');
     expect(ev.tokens_in).not.toBe(COUNTED);
+  });
+});
+
+describe('opt-in, size cap, stale and lazy targets', () => {
+  test('PS_ANTHROPIC_COUNT_TOKENS alone counts Anthropic only, not Vertex AI or Bedrock', async () => {
+    process.env.PS_ANTHROPIC_COUNT_TOKENS = 'true';
+    serveVertex(() => json(VERTEX.count_tokens_response));
+    let res = await post(
+      app,
+      '/v1/messages',
+      request(`anthropic.${VERTEX.model}`),
+      vertexHeaders
+    );
+    await res.text();
+    expect((await telemetryEvent()).usage_source).toBe('estimated');
+    expect(countCalls(VERTEX)).toHaveLength(0);
+
+    resetHarness();
+    serveBedrock(() => json(BEDROCK.count_tokens_response));
+    res = await post(
+      app,
+      '/v1/messages',
+      request(BEDROCK.model),
+      bedrockHeaders
+    );
+    await res.text();
+    expect((await telemetryEvent()).usage_source).toBe('estimated');
+    expect(countCalls(BEDROCK)).toHaveLength(0);
+  });
+
+  test('a provider list without bedrock leaves Bedrock uncounted', async () => {
+    on();
+    process.env.PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS = 'anthropic, Vertex-AI';
+    serveBedrock(() => json(BEDROCK.count_tokens_response));
+    const res = await post(
+      app,
+      '/v1/messages',
+      request(BEDROCK.model),
+      bedrockHeaders
+    );
+    await res.text();
+    expect((await telemetryEvent()).usage_source).toBe('estimated');
+    expect(countCalls(BEDROCK)).toHaveLength(0);
+  });
+
+  test('a body over PS_ANTHROPIC_COUNT_TOKENS_MAX_BODY_BYTES is not counted', async () => {
+    on();
+    process.env.PS_ANTHROPIC_COUNT_TOKENS_MAX_BODY_BYTES = '64';
+    serveVertex(() => json(VERTEX.count_tokens_response));
+    const res = await post(
+      app,
+      '/v1/messages',
+      request(`anthropic.${VERTEX.model}`),
+      vertexHeaders
+    );
+    expect(await res.text()).toBe(vertexSse);
+    expect((await telemetryEvent()).usage_source).toBe('estimated');
+    expect(countCalls(VERTEX)).toHaveLength(0);
+  });
+
+  const ctx = () => {
+    const store = new Map<string, unknown>();
+    return {
+      store,
+      set: (k: string, v: unknown) => store.set(k, v),
+      get: (k: string) => store.get(k),
+    };
+  };
+  const ENV_ON = {
+    PS_ANTHROPIC_COUNT_TOKENS: 'true',
+    PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS: 'vertex-ai,bedrock',
+  };
+  const BEDROCK_URL = `https://${BEDROCK.host}/model/${encodeURIComponent(BEDROCK.model)}/invoke-with-response-stream`;
+  const BEDROCK_OPTIONS = {
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(BEDROCK.count_tokens_invoke_body),
+  };
+  const PROVIDER = {
+    awsRegion: BEDROCK.aws_region,
+    awsAccessKeyId: 'AKIA1',
+    awsSecretAccessKey: 's',
+    awsSessionToken: 't',
+  };
+
+  test('a stale target is cleared when the next call is not counted', () => {
+    const c = ctx();
+    recordCountTarget(
+      c,
+      ENV_ON,
+      'bedrock',
+      undefined,
+      BEDROCK_URL,
+      BEDROCK_OPTIONS,
+      PROVIDER
+    );
+    expect(c.get(COUNT_TARGET_KEY)).toBeDefined();
+    recordCountTarget(
+      c,
+      ENV_ON,
+      'openai',
+      undefined,
+      'https://api.openai.com/v1/chat/completions',
+      BEDROCK_OPTIONS
+    );
+    expect(c.get(COUNT_TARGET_KEY)).toBeUndefined();
+    recordCountTarget(
+      c,
+      ENV_ON,
+      'bedrock',
+      undefined,
+      BEDROCK_URL,
+      BEDROCK_OPTIONS,
+      PROVIDER
+    );
+    recordCountTarget(
+      c,
+      {},
+      'bedrock',
+      undefined,
+      BEDROCK_URL,
+      BEDROCK_OPTIONS,
+      PROVIDER
+    );
+    expect(c.get(COUNT_TARGET_KEY)).toBeUndefined();
+  });
+
+  test('the record holds references only; the body is built and signed lazily', async () => {
+    const c = ctx();
+    recordCountTarget(
+      c,
+      ENV_ON,
+      'bedrock',
+      undefined,
+      BEDROCK_URL,
+      BEDROCK_OPTIONS,
+      PROVIDER
+    );
+    const pending: any = c.get(COUNT_TARGET_KEY);
+    expect(pending.body).toBe(BEDROCK_OPTIONS.body);
+    expect(JSON.stringify(pending)).not.toContain('invokeModel');
+    expect(pending.aws).toBeUndefined();
+
+    // Provider usage: nothing is built or sent, and the record is dropped.
+    const fetchImpl = jest.fn();
+    await withExactInputCount(
+      c,
+      ENV_ON,
+      { inputEstimated: false } as any,
+      fetchImpl as any
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(c.get(COUNT_TARGET_KEY)).toBeUndefined();
+
+    // Estimated: built, signed and sent once, then dropped.
+    recordCountTarget(
+      c,
+      ENV_ON,
+      'bedrock',
+      undefined,
+      BEDROCK_URL,
+      BEDROCK_OPTIONS,
+      PROVIDER
+    );
+    fetchImpl.mockResolvedValue(json(BEDROCK.count_tokens_response));
+    const summary: any = { inputEstimated: true, tokens_in: 3 };
+    await withExactInputCount(c, ENV_ON, summary, fetchImpl as any);
+    expect(summary.tokens_in).toBe(COUNTED);
+    expect(c.get(COUNT_TARGET_KEY)).toBeUndefined();
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe(
+      `https://${BEDROCK.host}/model/${encodeURIComponent(BEDROCK.foundation_model)}/count-tokens`
+    );
+    expect(init.headers.authorization).toContain('AWS4-HMAC-SHA256');
+    expect(init.redirect).toBe('error');
+  });
+
+  test('the count refuses redirects', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue(json({ input_tokens: 5 }));
+    const n = await countInputTokens(
+      {
+        url: `https://${VERTEX.host}${VERTEX.count_tokens_path}`,
+        headers: { authorization: 'Bearer t' },
+        body: {},
+      },
+      1000,
+      fetchImpl as any
+    );
+    expect(n).toBe(5);
+    expect(fetchImpl.mock.calls[0][1].redirect).toBe('error');
+    // A fetch that refuses the redirect rejects: the estimate stands.
+    const refused = jest.fn().mockRejectedValue(new TypeError('redirect'));
+    expect(
+      await countInputTokens(
+        {
+          url: 'https://api.anthropic.com/v1/messages/count_tokens',
+          headers: {},
+          body: {},
+        },
+        1000,
+        refused as any
+      )
+    ).toBeUndefined();
   });
 });
 

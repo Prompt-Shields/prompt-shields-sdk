@@ -44,10 +44,14 @@ assert FIXTURE["_meta"]["recorded"] is False
 def _env(monkeypatch):
     monkeypatch.delenv(count_tokens.ENV_ENABLED, raising=False)
     monkeypatch.delenv(count_tokens.ENV_TIMEOUT_MS, raising=False)
+    monkeypatch.delenv(count_tokens.ENV_PROVIDERS, raising=False)
+    monkeypatch.delenv(count_tokens.ENV_MAX_BODY_BYTES, raising=False)
 
 
 def _on(monkeypatch):
+    # Vertex AI and Bedrock are a separate opt-in from the flag.
     monkeypatch.setenv(count_tokens.ENV_ENABLED, "true")
+    monkeypatch.setenv(count_tokens.ENV_PROVIDERS, "anthropic,vertex-ai,bedrock")
 
 
 def _sse(events):
@@ -176,6 +180,35 @@ def test_vertex_off_by_default(monkeypatch):
     seen: list = []
     client, events = _vertex_client(seen)
     _consume(_create(client, VERTEX["model"]))
+    (event,) = events
+    assert _count_calls(VERTEX, seen) == []
+    assert event["usage_source"] == "estimated"
+
+
+def test_flag_alone_counts_anthropic_only(monkeypatch):
+    monkeypatch.setenv(count_tokens.ENV_ENABLED, "true")
+    seen: list = []
+    client, events = _vertex_client(seen)
+    _consume(_create(client, VERTEX["model"]))
+    _join_counts()
+    (event,) = events
+    assert _count_calls(VERTEX, seen) == []
+    assert event["usage_source"] == "estimated"
+    assert count_tokens.count_request("anthropic", "m", [], {}) is not None
+    assert count_tokens.count_request("aws-bedrock", BEDROCK["model"], [], {}) is None
+    monkeypatch.setenv(count_tokens.ENV_PROVIDERS, " Bedrock ")
+    assert count_tokens.count_request("aws-bedrock", BEDROCK["model"], [], {}) is not None
+    assert count_tokens.count_request("google-vertex-ai", "c@1", [], {}) is None
+    assert count_tokens.count_request("anthropic", "m", [], {}) is None
+
+
+def test_request_over_the_size_cap_is_not_counted(monkeypatch):
+    _on(monkeypatch)
+    monkeypatch.setenv(count_tokens.ENV_MAX_BODY_BYTES, "64")
+    seen: list = []
+    client, events = _vertex_client(seen)
+    _consume(_create(client, VERTEX["model"]))
+    _join_counts()
     (event,) = events
     assert _count_calls(VERTEX, seen) == []
     assert event["usage_source"] == "estimated"

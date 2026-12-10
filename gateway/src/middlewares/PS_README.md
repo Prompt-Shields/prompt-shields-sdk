@@ -338,9 +338,21 @@ host (so the region) the call went to and with the call's own credential:
   are counted on their foundation model; an application inference profile
   only when the gateway resolved its model for the call.
 
+Vertex AI and Bedrock are a separate opt-in:
+`PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS` lists the providers counted
+(comma-separated `anthropic`, `vertex-ai`, `bedrock`; default `anthropic`
+only). Listing a cloud platform means count calls made with the gateway's
+identities for that platform: they need IAM permission (`bedrock:CountTokens`,
+the Vertex AI predict permission on the `count-tokens` model), appear in the
+platform's audit logs and use its request quota.
+
 No count is made for a custom host, a host whose region differs from the
-call's location or `aws_region`, a non-AWS host, or a call without a usable
-credential.
+call's location or `aws_region`, a non-AWS host, a call without a usable
+credential, or a request body over `PS_ANTHROPIC_COUNT_TOKENS_MAX_BODY_BYTES`
+(default 4 MiB, any provider). The count never follows a redirect. tryPost
+records only references to the call; the counting body (and a Bedrock
+signature) is built after the stream, only when the input was estimated, and
+the record is dropped as soon as the stream summary is known.
 
 Fire-and-forget and fail-open — never affects the response. Only POST traffic is
 reported. The original `psTelemetryMiddleware` (`beforeRequest`/`afterResponse`)
