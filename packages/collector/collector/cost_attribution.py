@@ -322,28 +322,65 @@ async def showback(
     start: datetime,
     end: datetime,
     team_id: UUID | None = None,
+    allocation_rules: Sequence[Any] | None = None,
+    tenant_settings: Mapping[str, Any] | None = None,
 ) -> dict:
     """Cost and usage of [start, end) per group, from the daily rollups;
     with ``team_id``, of that team's spend only (its groups, unallocated and
-    total then add up to the team's total)."""
+    total then add up to the team's total).
+
+    With ``allocation_rules`` (collector.cost_allocation, #347) and
+    ``group_by`` team or project, the month's shared-cost allocation rules
+    move cost between the groups: each entry's ``cost_*`` is after the
+    rules, ``allocated_in_usd`` / ``allocated_out_usd`` what they moved in
+    and out, and the request and token counts stay where they were
+    attributed. The total does not change; ``allocation`` says whether
+    rules were applied and how each did. Without ``allocation_rules`` (None, as the budget
+    alert job calls it) the entries have no ``allocated_*`` fields and the
+    report no ``allocation``."""
     t = UsageRollupDaily.__table__
-    key = _showback_key(dimension, tag_key).label("key")
-    stmt = (
-        select(
-            key,
-            func.sum(t.c.cost).label("cost"),
-            func.sum(t.c.requests).label("requests"),
-            func.sum(t.c.cost_requests).label("cost_requests"),
-            func.sum(t.c.tokens_in).label("tokens_in"),
-            func.sum(t.c.tokens_out).label("tokens_out"),
+    allocation = None
+    if allocation_rules and dimension in ("team", "project") and team_id is None:
+        from collector import cost_allocation
+
+        allocation = await cost_allocation.allocate_showback(
+            db,
+            tenant_id,
+            allocation_rules,
+            dimension=dimension,
+            start=start,
+            end=end,
+            tag_keys=rollup_tag_keys(tenant_settings),
         )
-        .where(t.c.tenant_id == tenant_id, t.c.bucket_start >= start, t.c.bucket_start < end)
-        .group_by(key)
-        .order_by(func.sum(t.c.cost).desc(), key.asc().nulls_first())
-    )
-    if team_id is not None:
-        stmt = stmt.where(t.c.team_id == team_id)
-    rows = (await db.execute(stmt)).mappings().all()
+        rows = [
+            {
+                "key": k,
+                "cost": cost_allocation.from_micro(g["cost"]),
+                "allocated_in": cost_allocation.from_micro(g["allocated_in"]),
+                "allocated_out": cost_allocation.from_micro(g["allocated_out"]),
+                **{n: g[n] for n in cost_allocation.SUMS},
+            }
+            for k, g in allocation.groups.items()
+        ]
+        rows.sort(key=lambda r: (-r["cost"], r["key"] is not None, r["key"] or ""))
+    else:
+        key = _showback_key(dimension, tag_key).label("key")
+        stmt = (
+            select(
+                key,
+                func.sum(t.c.cost).label("cost"),
+                func.sum(t.c.requests).label("requests"),
+                func.sum(t.c.cost_requests).label("cost_requests"),
+                func.sum(t.c.tokens_in).label("tokens_in"),
+                func.sum(t.c.tokens_out).label("tokens_out"),
+            )
+            .where(t.c.tenant_id == tenant_id, t.c.bucket_start >= start, t.c.bucket_start < end)
+            .group_by(key)
+            .order_by(func.sum(t.c.cost).desc(), key.asc().nulls_first())
+        )
+        if team_id is not None:
+            stmt = stmt.where(t.c.team_id == team_id)
+        rows = (await db.execute(stmt)).mappings().all()
     groups = [r for r in rows if r["key"] is not None]
     unallocated = [r for r in rows if r["key"] is None]
 
@@ -351,16 +388,30 @@ async def showback(
     if dimension in ("team", "project") and groups:
         names = await _names(db, tenant_id, dimension, [r["key"] for r in groups])
 
-    def money(r) -> Decimal:
-        return Decimal(r["cost"] or 0)
+    def money(r, column: str = "cost") -> Decimal:
+        return Decimal(r.get(column) or 0)
+
+    def usd(value: Decimal) -> str:
+        return format(value.quantize(Decimal("0.000001")), "f")
 
     parts = [*groups, *unallocated]
     cents = allocate_cents([money(r) for r in parts])
 
+    with_allocation = allocation_rules is not None
+
+    def moved(r) -> dict:
+        if not with_allocation:
+            return {}
+        return {
+            "allocated_in_usd": usd(money(r, "allocated_in")),
+            "allocated_out_usd": usd(money(r, "allocated_out")),
+        }
+
     def entry(r, c: int) -> dict:
         return {
-            "cost_usd": format(money(r).quantize(Decimal("0.000001")), "f"),
+            "cost_usd": usd(money(r)),
             "cost_cents": c,
+            **moved(r),
             "requests": int(r["requests"] or 0),
             "cost_requests": int(r["cost_requests"] or 0),
             "tokens_in": int(r["tokens_in"] or 0),
@@ -383,14 +434,31 @@ async def showback(
     un = entry(unallocated[0], cents[-1]) if unallocated else entry(empty, 0)
     total_cost = sum((money(r) for r in parts), Decimal(0))
     total = {
-        "cost_usd": format(total_cost.quantize(Decimal("0.000001")), "f"),
+        "cost_usd": usd(total_cost),
         "cost_cents": sum(cents),
+        **(
+            {
+                "allocated_in_usd": usd(sum((money(r, "allocated_in") for r in parts), Decimal(0))),
+                "allocated_out_usd": usd(
+                    sum((money(r, "allocated_out") for r in parts), Decimal(0))
+                ),
+            }
+            if with_allocation
+            else {}
+        ),
         "requests": sum(int(r["requests"] or 0) for r in parts),
         "cost_requests": sum(int(r["cost_requests"] or 0) for r in parts),
         "tokens_in": sum(int(r["tokens_in"] or 0) for r in parts),
         "tokens_out": sum(int(r["tokens_out"] or 0) for r in parts),
     }
-    return {"data": data, "unallocated": un, "total": total}
+    body = {"data": data, "unallocated": un, "total": total}
+    if with_allocation:
+        body["allocation"] = {
+            "applied": allocation is not None
+            and any(r["status"] == "applied" for r in allocation.rules),
+            "rules": allocation.rules if allocation is not None else [],
+        }
+    return body
 
 
 async def _names(db: AsyncSession, tenant_id: UUID, dimension: str, keys: list[str]) -> dict[str, dict]:

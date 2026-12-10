@@ -67,7 +67,9 @@ empty cell for null; JSON Lines has `null`.
 | `ServiceCategory`, `ServiceSubcategory` | `AI and Machine Learning`, `Generative AI` |
 | `ResourceId`, `ResourceName`, `ResourceType` | The registry asset id, its use case (null without one), `AI Asset` |
 | `RegionId`, `RegionName` | The asset's region, null when unknown |
-| `AvailabilityZone`, `AllocatedMethodDetails` | Always null (not reported; no split cost allocation) |
+| `AvailabilityZone` | Always null (not reported) |
+| `SubAccountId`, `SubAccountName`, `SubAccountType` | The team the calls are attributed to, `Team`; all null for unattributed spend (see [Cost attribution](/guides/cost-attribution)) |
+| `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags` | Filled on allocated rows (see [Shared-cost allocation](#shared-cost-allocation)); null on every other row |
 | `SkuId` | The model that served the calls (served, else requested, else the asset's model) |
 | `PricingQuantity`, `ConsumedQuantity` with `PricingUnit`, `ConsumedUnit` | Input plus output tokens, in `Tokens`. All four null when no call reported tokens |
 | `Tags` | `ps:business_unit`, `ps:use_case` and `ps:environment` from the registry, keys without a value left out, null when none is set. The `ps:` prefix marks Prompt Shields registry tags |
@@ -93,10 +95,6 @@ or the collector does not have the data:
 - `Commitment*`, `CapacityReservation*`, `ContractApplied`,
   `CommitmentProgramEligibilityDetails`: no commitment, reservation or
   contract data.
-- `AllocatedMethodId`, `AllocatedResourceId`, `AllocatedResourceName`,
-  `AllocatedTags`: no split cost allocation.
-- `SubAccountId`, `SubAccountName`, `SubAccountType`: the business unit is in
-  `Tags` and `x_BusinessUnit`.
 
 <Warning>
 A strict FOCUS validator will flag Usage rows: FOCUS ties `SkuId` and
@@ -104,6 +102,43 @@ A strict FOCUS validator will flag Usage rows: FOCUS ties `SkuId` and
 price list, which only the provider can supply. The export gives token
 quantities and the model as the SKU without a price-list reference.
 </Warning>
+
+## Shared-cost allocation
+
+When the tenant has [cost allocation rules](/guides/cost-attribution#shared-cost-allocation)
+and `allocation=apply` (the default), a row whose spend a rule moves (for
+example a shared platform team's calls) is replaced by one **allocated row**
+per target team or project, as FOCUS 1.3+ defines *data generator-calculated
+split cost allocation*:
+
+- Every dimension (`SubAccountId`, `ResourceId`, `SkuId`, `Tags`, the charge
+  period...) is the origin row's, so `SubAccountId` is still the team the
+  calls were attributed to.
+- The summable columns (`BilledCost`, `EffectiveCost`, `ListCost`,
+  `ContractedCost`, `x_EstimatedCost`, the quantities and the `x_` counts) are
+  split in whole micro-dollars and whole units, so the allocated rows add up
+  to the origin row exactly and the export's total does not change.
+- `AllocatedMethodId` is `ps:allocation-rule:<rule id>`; the rule is listed
+  by `GET /partner/v1/cost/allocation-rules`.
+- `AllocatedMethodDetails` has one element: `AllocatedRatio` (6 decimals;
+  the ratios of one origin row add up to 1) and, for a proportional rule,
+  `UsageUnit` (`USD`, `Requests` or `Tokens`) and `UsageQuantity` (the
+  target's own usage that month), or `x_Percent` for a fixed rule; plus
+  `x_RuleId`, `x_RuleName`, `x_Method`, `x_Basis` and `x_Period`.
+- `AllocatedResourceId` / `AllocatedResourceName` are the target team or
+  project (its id when it has no name any more); `AllocatedTags` holds
+  `ps:allocated_team_id`, `ps:allocated_team` and, for a project,
+  `ps:allocated_project_id` and `ps:allocated_project`.
+
+Proportional ratios come from the daily usage rollups of the row's UTC month,
+the same ones showback uses. Pass `allocation=none` for the rows as attributed.
+
+```sql
+-- Cost per receiving team, with direct spend kept on its own team
+SELECT COALESCE(AllocatedTags->>'ps:allocated_team_id', SubAccountId) AS team,
+       SUM(EffectiveCost)
+FROM focus GROUP BY 1;
+```
 
 ## CSV safety
 
