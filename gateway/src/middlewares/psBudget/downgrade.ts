@@ -8,7 +8,8 @@
  * candidate it returns null and the call keeps its model. Only the model is
  * rewritten, so `serves` (tierServesTarget for the request's provider and
  * custom host, #20) skips a tier at another provider, as router failover
- * does: the data policy gate would refuse it there.
+ * does: the data policy gate would refuse it there. `cost` prices a tier
+ * (psBudget passes the tier's estimate at negotiated prices, #348).
  */
 import { tierComplies, useCaseBar } from '../router/constraints';
 import { DEFAULT_OUTPUT_TOKENS, estimateTierCost } from '../router/policy';
@@ -19,6 +20,12 @@ export interface DowngradeRequest {
   maxOutputTokens?: number;
   useCase?: string;
 }
+
+export type TierCost = (
+  tier: ModelTier,
+  inputTokens: number,
+  outputTokens: number
+) => number;
 
 export interface DowngradePick {
   tier: ModelTier;
@@ -35,7 +42,8 @@ export function pickDowngrade(
   rule: DataPolicyRule | undefined,
   currentEst: number,
   ceiling: number,
-  serves: (tier: ModelTier) => boolean = () => true
+  serves: (tier: ModelTier) => boolean = () => true,
+  cost: TierCost = estimateTierCost
 ): DowngradePick | null {
   const bar = useCaseBar(policy, req.useCase);
   const eligible = bar?.evalSet ? new Set(bar.eligibleModels || []) : null;
@@ -48,7 +56,7 @@ export function pickDowngrade(
       if (!tierComplies(tier, rule)) continue;
       if (!serves(tier)) continue;
       if (eligible && !eligible.has(tier.model)) continue;
-      const estCost = estimateTierCost(tier, req.approxInputTokens, out);
+      const estCost = cost(tier, req.approxInputTokens, out);
       if (!(estCost < currentEst)) continue;
       if (!cheapest || estCost < cheapest.estCost) cheapest = { tier, estCost };
       if (estCost <= ceiling && (!fits || estCost > fits.estCost))
