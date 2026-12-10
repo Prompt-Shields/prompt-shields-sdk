@@ -234,6 +234,18 @@ export function classifyObjectRoute(
       VERSIONED_MODEL_CALL.test(lower[1])
       ? NONE
       : REFUSE;
+  // Vertex AI native resources (`projects/{p}/locations/{l}/...`: caches,
+  // batch prediction and tuning jobs, RAG corpora, endpoints, ...) are not
+  // recorded either: only publisher model calls pass.
+  if (lower[0] === 'projects')
+    return m === 'POST' &&
+      lower.length === 8 &&
+      lower[2] === 'locations' &&
+      lower[4] === 'publishers' &&
+      lower[6] === 'models' &&
+      VERSIONED_MODEL_CALL.test(lower[7])
+      ? NONE
+      : REFUSE;
   const family = FAMILIES.find((f) => startsWith(lower, f.path));
   if (!family) return NONE;
   if (family.methods && !family.methods.includes(m)) return NONE;
@@ -299,6 +311,16 @@ export const REF_KEYS = new Set([
   // Anthropic skills in a container (`container.skills[].skill_id`);
   // Anthropic's prebuilt skills (PREBUILT_SKILLS) are not objects of a key.
   'skill_id',
+  // Gemini / Vertex AI caches, file search stores and RAG corpora: never
+  // recorded, so a key-scoped key cannot use them (fail closed).
+  'cached_content',
+  'cachedContent',
+  'fileSearchStoreNames',
+  'file_search_store_names',
+  'ragCorpus',
+  'rag_corpus',
+  'ragCorpora',
+  'rag_corpora',
 ]);
 const PREBUILT_SKILLS = new Set(['pptx', 'xlsx', 'docx', 'pdf']);
 /** Gemini file references (`fileData.fileUri`): a Files API URL. */
@@ -438,6 +460,9 @@ function isolationOf(c: Context): Isolation | undefined {
   };
 }
 
+const refusedRequest = (c: Context, message: string, code: string) =>
+  c.json(errorBody(message, 'invalid_request_error', code), 400);
+
 const notFound = (c: Context, message: string) =>
   c.json(
     errorBody(message, 'invalid_request_error', 'virtual_key_object_not_found'),
@@ -458,6 +483,23 @@ function unavailable(c: Context, e: unknown): Response {
     503,
     { 'Retry-After': '5' }
   );
+}
+
+/**
+ * An id that names many objects: a storage prefix (`s3://bucket/folder/`,
+ * Bedrock's default batch output folder) or a wildcard. Never recorded
+ * and never accepted as a reference: a batch reading a shared folder would
+ * read every key's files in it.
+ */
+export function isPrefixId(id: string): boolean {
+  let dec = id;
+  try {
+    dec = decodeURIComponent(id);
+  } catch {
+    /* as sent */
+  }
+  const t = dec.trim();
+  return t.endsWith('/') || t.includes('*');
 }
 
 /** Lookup candidates for one referenced id: as sent, URL-encoded and
@@ -501,6 +543,12 @@ export async function refsDenied(
   }
   const me = iso.ctx.virtualKey.id;
   for (const id of list) {
+    if (isPrefixId(id))
+      return refusedRequest(
+        c,
+        `Referenced object "${id.slice(0, 200)}" names a folder or pattern, which cannot be used with this virtual key`,
+        'virtual_key_object_prefix_not_allowed'
+      );
     const found = candidates(id)
       .map((x) => owners.get(x))
       .filter((x): x is string => !!x);
@@ -538,7 +586,7 @@ function derived(type: string, o: any): ObjectRecord[] {
   if (!o || typeof o !== 'object') return [];
   const out: ObjectRecord[] = [];
   const add = (id: unknown, t: string) => {
-    if (typeof id === 'string' && id)
+    if (typeof id === 'string' && id && !isPrefixId(id))
       out.push({ object_id: id, object_type: t });
   };
   if (type === 'batch') {
@@ -725,7 +773,7 @@ async function afterCreate(
   const objects = [
     { object_id: body.id, object_type: type },
     ...derived(type, body),
-  ];
+  ].filter((o) => !isPrefixId(o.object_id));
   try {
     if (!(await recordOwned(iso, store, objects)) && !iso.pool) {
       void res.body?.cancel().catch(() => undefined);
@@ -946,9 +994,6 @@ export const FILE_NAME_HEADERS = [
   'x-portkey-provider-file-name',
 ];
 
-const refusedRequest = (c: Context, message: string, code: string) =>
-  c.json(errorBody(message, 'invalid_request_error', code), 400);
-
 /**
  * For a `key`-scoped key: a 400 for a caller-chosen storage name on a file
  * upload (another key could take a name first, own its id, and read what
@@ -967,8 +1012,18 @@ function uploadOrAudioRefused(
       `${named} cannot be used with this virtual key: the provider names uploaded files`,
       'virtual_key_object_name_not_allowed'
     );
+  const encoding = (c.req.header('content-encoding') ?? '')
+    .trim()
+    .toLowerCase();
+  if (encoding && encoding !== 'identity')
+    return refusedRequest(
+      c,
+      'An encoded request body cannot be checked for this virtual key',
+      'virtual_key_object_content_type_not_allowed'
+    );
   const type = (c.req.header('content-type') ?? '').trim().toLowerCase();
-  if (type.startsWith('audio/')) {
+  // requestValidator accepts any type starting with `audio`.
+  if (type.startsWith('audio')) {
     const path = new URL(c.req.url).pathname.toLowerCase();
     const rest = path.startsWith('/v1/proxy/')
       ? path.slice('/v1/proxy/'.length)
@@ -1003,6 +1058,54 @@ export function uploadNameDenied(
       'virtual_key_object_name_not_allowed'
     );
   return undefined;
+}
+
+/**
+ * A Bedrock batch created by a `key`-scoped key writes its output under a
+ * folder of its own (`<input folder><uuid>/`) instead of the input file's
+ * folder, which every upload to the bucket shares. A caller-chosen output
+ * location is refused (400). Returns the body to send, or a Response.
+ */
+export function pinBatchOutput(
+  c: Context,
+  fn: string,
+  providerOption: Record<string, any>,
+  requestBody: unknown
+): unknown | Response {
+  if (fn !== 'createBatch' || providerOption.provider !== 'bedrock')
+    return requestBody;
+  const iso = isolationOf(c);
+  if (!iso || iso.pool) return requestBody;
+  const body = (requestBody ?? {}) as Record<string, any>;
+  if (
+    body.output_data_config !== undefined ||
+    providerOption.overrideParams?.output_data_config !== undefined
+  )
+    return refusedRequest(
+      c,
+      'output_data_config cannot be set with this virtual key: each batch writes to a folder of its own',
+      'virtual_key_object_name_not_allowed'
+    );
+  const input =
+    providerOption.overrideParams?.input_file_id ?? body.input_file_id;
+  if (typeof input !== 'string') return requestBody;
+  let uri: string;
+  try {
+    uri = decodeURIComponent(input);
+  } catch {
+    return requestBody;
+  }
+  const folder = uri.split('/').slice(0, -1).join('/') + '/';
+  const kms = providerOption.awsServerSideEncryptionKMSKeyId;
+  return {
+    ...body,
+    output_data_config: {
+      s3OutputDataConfig: {
+        s3Uri: `${folder}${crypto.randomUUID()}/`,
+        ...(kms && { s3EncryptionKeyId: kms }),
+      },
+    },
+  };
 }
 
 /**

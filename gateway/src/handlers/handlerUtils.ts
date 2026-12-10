@@ -75,6 +75,7 @@ import {
   refsDenied,
   targetRefsDenied,
   uploadNameDenied,
+  pinBatchOutput,
 } from '../middlewares/psVirtualKeys/objects';
 import { reportPayloadRejected } from '../middlewares/psSecurityEvents';
 import {
@@ -431,6 +432,10 @@ export async function tryPost(
   if (refsBlocked) return refsBlocked;
   const nameBlocked = uploadNameDenied(c, fn, providerOption);
   if (nameBlocked) return nameBlocked;
+  // A Bedrock batch by a key-scoped key writes to a folder of its own.
+  const pinned = pinBatchOutput(c, fn, providerOption, requestBody);
+  if (pinned instanceof Response) return pinned;
+  requestBody = pinned as typeof requestBody;
   const uncountable =
     batchTokensUncountable(c, providerOption.provider, fn) ??
     tpdUnmeteredCall(c, fn, method);

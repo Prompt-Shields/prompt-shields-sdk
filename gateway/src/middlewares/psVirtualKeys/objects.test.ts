@@ -1,6 +1,7 @@
 import {
   classifyObjectRoute,
   collectRefs,
+  isPrefixId,
   fineTunedModelRef,
   MAX_REFS,
   objectIsolationEnabled,
@@ -104,6 +105,26 @@ describe('classifyObjectRoute', () => {
     ['GET', '/v1/proxy/v1beta/corpora/c1', { kind: 'refuse' }],
     ['POST', '/v1/proxy/v1beta/tunedModels', { kind: 'refuse' }],
     ['GET', '/v1/proxy/v1beta/models', { kind: 'refuse' }],
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/publishers/google/models/gemini-2.5-flash:generateContent',
+      { kind: 'none' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/publishers/anthropic/models/claude@1:streamGenerateContent',
+      { kind: 'none' },
+    ],
+    [
+      'GET',
+      '/v1/proxy/v1/projects/p/locations/l/cachedContents',
+      { kind: 'refuse' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/publishers/google/models/x:predict',
+      { kind: 'refuse' },
+    ],
     [
       'POST',
       '/v1/proxy/v1beta/models/gemini-2.5-flash:streamGenerateContent',
@@ -280,6 +301,12 @@ describe('collectRefs', () => {
         'custom_x',
       ].sort()
     );
+    expect(isPrefixId(encodeURIComponent('s3://b/'))).toBe(true);
+    expect(isPrefixId('gs://b/x/*.jsonl')).toBe(true);
+    expect(isPrefixId(encodeURIComponent('s3://b/x.jsonl'))).toBe(false);
+    expect(
+      [...collectRefs({ cached_content: 'c1', ragCorpus: 'r1' })].sort()
+    ).toEqual(['c1', 'r1']);
     expect(fineTunedModelRef('gpt-4o')).toBeUndefined();
     expect(fineTunedModelRef('gpt-35-turbo-0613.ft-b044a9d3')).toBe(
       'gpt-35-turbo-0613.ft-b044a9d3'

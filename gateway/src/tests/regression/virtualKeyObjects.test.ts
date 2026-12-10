@@ -26,6 +26,8 @@ import app from '../../index';
 import { defaultResolver } from '../../middlewares/psVirtualKeys/resolver';
 import { poolState } from '../../middlewares/psVirtualKeys/pool';
 import { defaultObjectStore } from '../../middlewares/psVirtualKeys/objectStore';
+import { pinBatchOutput } from '../../middlewares/psVirtualKeys/objects';
+import { VIRTUAL_KEY_CONTEXT } from '../../middlewares/psVirtualKeys';
 
 const KEY_A = 'ps-vk-team-a-0123456789abcdefghijklmnopqrstuvwxyz';
 const KEY_B = 'ps-vk-team-b-0123456789abcdefghijklmnopqrstuvwxyz';
@@ -1098,6 +1100,174 @@ describe('storage URLs as references', () => {
       expect(res.status).toBe(404);
     }
     expect(upstreamCalls).toHaveLength(0);
+  });
+});
+
+describe('storage prefixes (Bedrock batch folders)', () => {
+  const FOLDER = encodeURIComponent('s3://shared/');
+
+  test('a batch reading a folder or pattern is refused', async () => {
+    for (const input of [FOLDER, encodeURIComponent('s3://shared/*.jsonl')]) {
+      const res = await post(
+        app,
+        '/v1/batches',
+        {
+          input_file_id: input,
+          endpoint: '/v1/chat/completions',
+          completion_window: '24h',
+        },
+        as(KEY_A)
+      );
+      expect(res.status).toBe(400);
+      expect(await errorCode(res)).toBe(
+        'virtual_key_object_prefix_not_allowed'
+      );
+    }
+    expect(upstreamCalls).toHaveLength(0);
+  });
+
+  test('a batch answer naming a folder as its output is not recorded', async () => {
+    objectOwners.set('batch_f1', A);
+    upstream(OPENAI('batches/batch_f1'), () =>
+      json({
+        id: 'batch_f1',
+        object: 'batch',
+        status: 'completed',
+        output_file_id: FOLDER,
+        error_file_id: 'file-err1',
+      })
+    );
+    const res = await get('/v1/batches/batch_f1', KEY_A);
+    expect(res.status).toBe(200);
+    expect(objectOwners.has(FOLDER)).toBe(false);
+    expect(objectOwners.get('file-err1')).toBe(A);
+  });
+
+  const ctxFor = (scope: 'key' | 'pool') =>
+    ({
+      get: (k: string) =>
+        k === VIRTUAL_KEY_CONTEXT
+          ? {
+              virtualKey: {
+                ...resolutionFor(KEY_A).virtual_key,
+                object_scope: scope,
+              },
+              credentials: [],
+            }
+          : undefined,
+      env: process.env,
+      json: (b: unknown, status: number) =>
+        new Response(JSON.stringify(b), { status }),
+    }) as any;
+
+  test('a Bedrock batch by a key-scoped key writes to a folder of its own', () => {
+    const body = {
+      model: 'anthropic.claude-3-haiku',
+      input_file_id: encodeURIComponent('s3://shared/in.jsonl'),
+      role_arn: 'arn:aws:iam::1:role/x',
+    };
+    const out: any = pinBatchOutput(
+      ctxFor('key'),
+      'createBatch',
+      { provider: 'bedrock', awsServerSideEncryptionKMSKeyId: 'kms-1' },
+      body
+    );
+    const uri: string = out.output_data_config.s3OutputDataConfig.s3Uri;
+    expect(uri).toMatch(/^s3:\/\/shared\/[0-9a-f-]{36}\/$/);
+    expect(out.output_data_config.s3OutputDataConfig.s3EncryptionKeyId).toBe(
+      'kms-1'
+    );
+    const refused = pinBatchOutput(
+      ctxFor('key'),
+      'createBatch',
+      { provider: 'bedrock' },
+      { ...body, output_data_config: { s3Uri: 's3://shared/' } }
+    );
+    expect(refused).toBeInstanceOf(Response);
+    expect((refused as Response).status).toBe(400);
+    // The pool key and other providers are left alone.
+    expect(
+      pinBatchOutput(
+        ctxFor('pool'),
+        'createBatch',
+        { provider: 'bedrock' },
+        body
+      )
+    ).toBe(body);
+    expect(
+      pinBatchOutput(ctxFor('key'), 'createBatch', { provider: 'openai' }, body)
+    ).toBe(body);
+  });
+});
+
+describe('Vertex AI and Gemini resources', () => {
+  test('caches, file search stores and RAG corpora are references nobody owns', async () => {
+    for (const body of [
+      {
+        model: 'gemini-2.5-flash',
+        cached_content: 'cachedContents/b1',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+      {
+        model: 'gemini-2.5-flash',
+        tools: [
+          { fileSearch: { fileSearchStoreNames: ['fileSearchStores/b'] } },
+        ],
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    ]) {
+      const res = await post(app, '/v1/chat/completions', body, as(KEY_A));
+      expect(res.status).toBe(404);
+    }
+    const native = await post(
+      app,
+      '/v1/proxy/v1beta/models/gemini-2.5-flash:generateContent',
+      { cachedContent: 'cachedContents/b1', contents: [] },
+      as(KEY_A, { 'x-portkey-provider': 'openai' })
+    );
+    expect(native.status).toBe(404);
+    expect(upstreamCalls).toHaveLength(0);
+  });
+
+  test('native Vertex AI resources are refused; publisher model calls are not', async () => {
+    const base = '/v1/proxy/v1/projects/p/locations/us-central1';
+    for (const [method, path] of [
+      ['GET', `${base}/cachedContents`],
+      ['POST', `${base}/batchPredictionJobs/1:cancel`],
+      ['GET', `${base}/ragCorpora/r1`],
+      ['POST', `${base}/tuningJobs`],
+      ['POST', `${base}/endpoints/e1:generateContent`],
+    ]) {
+      const res = await app.request(path, {
+        method,
+        headers: as(KEY_A, {
+          'content-type': 'application/json',
+          'x-portkey-provider': 'openai',
+        }),
+        body: method === 'POST' ? '{}' : undefined,
+      });
+      expect(res.status).toBe(403);
+    }
+    expect(upstreamCalls).toHaveLength(0);
+  });
+});
+
+describe('request encodings', () => {
+  test('an encoded body or an audio-like type outside /v1/audio is refused', async () => {
+    for (const headers of <Record<string, string>[]>[
+      { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+      { 'content-type': 'audiox' },
+    ]) {
+      const res = await app.request('/v1/responses', {
+        method: 'POST',
+        headers: as(KEY_A, headers),
+        body: '{}',
+      });
+      expect(res.status).toBe(400);
+      expect(await errorCode(res)).toBe(
+        'virtual_key_object_content_type_not_allowed'
+      );
+    }
   });
 });
 
