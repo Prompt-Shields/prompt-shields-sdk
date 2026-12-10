@@ -42,6 +42,7 @@ from db.models import (
     BudgetNotification,
     CallFeedback,
     CallPayload,
+    CostAllocationRule,
     CostReconciliation,
     CredentialCreator,
     DataFlow,
@@ -447,6 +448,19 @@ async def _seed(factory, tenant_id, name: str, partner_key: str) -> None:
             team_id=team.id,
             active_version=1,
             created_by="operator",
+        )
+        # Shared-cost allocation rules (#347): one rule moving the
+        # unallocated spend to the tenant's team.
+        s.add(
+            CostAllocationRule(
+                tenant_id=tenant_id,
+                name=f"rule-{name}",
+                source={"type": "unallocated"},
+                method="fixed",
+                target_type="team",
+                targets=[{"id": str(team.id), "percent": "100"}],
+                created_by="operator",
+            )
         )
         s.add(policy)
         await s.flush()

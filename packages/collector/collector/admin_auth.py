@@ -117,7 +117,7 @@ ADMIN_SCOPES: dict[str, str] = {
     ),
     "admin:costs": (
         "List and run the monthly cost reconciliation and acknowledge "
-        "flagged gaps"
+        "flagged gaps; manage shared-cost allocation rules"
     ),
 }
 
