@@ -9,12 +9,14 @@ Through RBAC (#338) the owner and admin roles hold it.
   POST   /virtual-keys                issue {name, credential_ids, team_id?,
                                       project_id?, principal_id?,
                                       allowed_models?, strategy?, expires_at?,
-                                      rate_limits?, budget?, object_scope?};
+                                      rate_limits?, budget?, object_scope?,
+                                      tags?, allow_caller_tags?};
                                       the key is in this response only
   GET    /virtual-keys/{id}           read
   PATCH  /virtual-keys/{id}           {name?, credential_ids?, allowed_models?,
                                       strategy?, expires_at?, rate_limits?,
-                                      budget?, object_scope?} (the binding is
+                                      budget?, object_scope?, tags?,
+                                      allow_caller_tags?} (the binding is
                                       fixed: issue a new key to change it)
   POST   /virtual-keys/{id}/revoke    revoke (gateways stop accepting it
                                       within their 30 s cache)
@@ -120,6 +122,9 @@ class CreateVirtualKeyBody(BaseModel):
     rate_limits: VirtualKeyRateLimitsBody | None = None
     budget: VirtualKeyBudgetBody | None = None
     object_scope: str = vk.OBJECT_SCOPE_KEY
+    # Cost tags pinned on the key (#347); validated by vk.validate_tags.
+    tags: dict[str, str] | None = Field(default=None, max_length=vk.ca.MAX_TAGS * 5)
+    allow_caller_tags: bool = Field(default=True, strict=True)
 
 
 class UpdateVirtualKeyBody(BaseModel):
@@ -133,6 +138,8 @@ class UpdateVirtualKeyBody(BaseModel):
     rate_limits: VirtualKeyRateLimitsBody | None = None
     budget: VirtualKeyBudgetBody | None = None
     object_scope: str | None = None
+    tags: dict[str, str] | None = Field(default=None, max_length=vk.ca.MAX_TAGS * 5)
+    allow_caller_tags: bool | None = Field(default=None, strict=True)
 
 
 class ResolveVirtualKeyBody(BaseModel):
@@ -281,6 +288,7 @@ async def create_virtual_key(
             rate_limits = vk.validate_rate_limits(_limits(body.rate_limits))
             budget = vk.validate_budget(_limits(body.budget))
             object_scope = vk.validate_object_scope(body.object_scope)
+            tags = vk.validate_tags(body.tags)
             binding = await vk.check_binding(
                 db, tenant_id, body.team_id, body.project_id, body.principal_id
             )
@@ -306,11 +314,16 @@ async def create_virtual_key(
             rate_limits=rate_limits,
             budget=budget,
             object_scope=object_scope,
+            tags=tags,
+            allow_caller_tags=body.allow_caller_tags,
         )
         await db.flush()
         out = await _view(db, tenant_id, row)
         out["key"] = plaintext
         out["warning"] = vk.KEY_WARNING
+        # The audit row records the tags as stored (a refusal keeps the
+        # raw input, to show what was tried).
+        details["tags"] = tags
         return 201, out, row.id
 
     details = {
@@ -321,6 +334,8 @@ async def create_virtual_key(
         "rate_limits": _limits(body.rate_limits),
         "budget": _limits(body.budget),
         "object_scope": body.object_scope,
+        "tags": body.tags,
+        "allow_caller_tags": body.allow_caller_tags,
     }
     status, out = await _audited(request, principal, "virtual_key.create", None, details, work)
     response.status_code = status
@@ -343,7 +358,7 @@ async def get_virtual_key(key_id: UUID, request: Request, principal: AdminPrinci
 
 @router.patch(
     _ONE,
-    summary="Change a virtual key's name, pool, models, strategy, expiry, limits or budget",
+    summary="Change a virtual key's name, pool, models, strategy, expiry, limits, budget or tags",
 )
 async def update_virtual_key(
     key_id: UUID,
@@ -381,6 +396,12 @@ async def update_virtual_key(
                 if body.object_scope is None:
                     raise ValueError("object_scope cannot be null")
                 row.object_scope = vk.validate_object_scope(body.object_scope)
+            if "tags" in fields:
+                row.tags = vk.validate_tags(body.tags)
+            if "allow_caller_tags" in fields:
+                if body.allow_caller_tags is None:
+                    raise ValueError("allow_caller_tags cannot be null")
+                row.allow_caller_tags = body.allow_caller_tags
             if "credential_ids" in fields:
                 if body.credential_ids is None:
                     raise ValueError("credential_ids cannot be null")
@@ -390,6 +411,9 @@ async def update_virtual_key(
             raise _bad(exc) from exc
         row.updated_at = vk._utcnow()
         await db.flush()
+        if "tags" in fields:
+            # As stored; a refusal keeps the raw input.
+            details["tags"] = row.tags
         return 200, await _view(db, tenant_id, row), row.id
 
     details: dict = {"fields": sorted(fields)}
@@ -402,6 +426,11 @@ async def update_virtual_key(
     # Widening a key to its pool's objects is a privilege change: record it.
     if "object_scope" in fields:
         details["object_scope"] = body.object_scope
+    # Tags move spend between budgets and showback rows: record them too.
+    if "tags" in fields:
+        details["tags"] = body.tags
+    if "allow_caller_tags" in fields:
+        details["allow_caller_tags"] = body.allow_caller_tags
     _, out = await _audited(request, principal, "virtual_key.update", key_id, details, work)
     return out
 

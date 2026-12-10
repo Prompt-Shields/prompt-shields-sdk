@@ -21,7 +21,15 @@ gateway without holding a provider key. It is
     rate-limit and budget machinery (scope ``virtual_key``, keyed on the key
     id, so a caller cannot move out of them) on top of the central policy's
     rules and budgets. Changing them takes effect within the gateways' 30 s
-    cache; spend already counted in the current period is kept.
+    cache; spend already counted in the current period is kept;
+  - optionally carrying cost ``tags`` (#347), pinned by the admin: the
+    gateway stamps them on every call made with the key (X-PS-Tags), so they
+    reach usage events, rollups, ``tag:<key>`` budgets and showback. Key
+    tags win: a caller's X-PS-Tags cannot change or remove them; the
+    caller's other tags are merged in after them (up to 20 in all), or
+    dropped entirely when ``allow_caller_tags`` is false. Validated with the
+    caller-tag rules (collector/cost_attribution.py), but a bad tag is
+    refused here instead of being dropped.
 
 Provider objects (#343, migration 081): with pooled credentials, every key
 on the same provider account could list, read and delete the files,
@@ -81,6 +89,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from collector import audit_trail
+from collector import cost_attribution as ca
 from collector import credential_vault as cv
 from collector.config import settings
 
@@ -254,6 +263,41 @@ def validate_object_scope(value: str) -> str:
     return value
 
 
+def validate_tags(value: dict | None) -> dict | None:
+    """None or {}: no tags of the key's own. Else at most ca.MAX_TAGS cost
+    tags under the same rules as X-PS-Tags (ca.parse_tags): keys trimmed and
+    lower-cased, [a-z0-9_.:/-], 1-63 characters, not ``ps:``; values
+    trimmed, [A-Za-z0-9_.:/@+ -], 1-128 characters. Unlike parse_tags, an
+    invalid or repeated tag is an error, not silently dropped, so the
+    stored tags are exactly what the gateway will stamp."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("tags must be an object of key: value strings")  # noqa: TRY004
+    if len(value) > ca.MAX_TAGS:
+        raise ValueError(f"tags takes at most {ca.MAX_TAGS} entries")
+    out: dict[str, str] = {}
+    for raw_key, raw_value in value.items():
+        if not isinstance(raw_key, str) or not isinstance(raw_value, str):
+            raise ValueError("tags must be an object of key: value strings")  # noqa: TRY004
+        key = raw_key.strip().lower()
+        val = raw_value.strip()
+        if not ca.TAG_KEY_RE.fullmatch(key) or key.startswith(ca.RESERVED_TAG_PREFIX):
+            raise ValueError(
+                f"tag key {raw_key[:70]!r} must be 1-63 characters from a-z 0-9 _ . : / -, "
+                "starting with a letter or digit, and must not start with ps:"
+            )
+        if not ca.TAG_VALUE_RE.fullmatch(val):
+            raise ValueError(
+                f"tag {key!r}: the value must be 1-128 characters from "
+                "A-Z a-z 0-9 _ . : / @ + - and space"
+            )
+        if key in out:
+            raise ValueError(f"tag {key!r} is given twice")
+        out[key] = val
+    return out or None
+
+
 def validate_expires_at(value: datetime | None, now: datetime | None = None) -> datetime | None:
     if value is None:
         return None
@@ -313,6 +357,8 @@ def serialize(
         "object_scope": getattr(row, "object_scope", None) or OBJECT_SCOPE_KEY,
         "rate_limits": _json_or_none(row.rate_limits),
         "budget": _json_or_none(row.budget),
+        "tags": _json_or_none(row.tags),
+        "allow_caller_tags": row.allow_caller_tags is not False,
         "credentials": [
             {
                 "id": str(c.id),
@@ -526,6 +572,8 @@ async def create(
     rate_limits: dict | None = None,
     budget: dict | None = None,
     object_scope: str = OBJECT_SCOPE_KEY,
+    tags: dict | None = None,
+    allow_caller_tags: bool = True,
 ) -> tuple[VirtualKey, str]:
     """Add a key and its pool (inputs already validated). Returns the row
     and the plaintext key. Does not commit."""
@@ -543,6 +591,8 @@ async def create(
         rate_limits=rate_limits,
         budget=budget,
         object_scope=object_scope,
+        tags=tags,
+        allow_caller_tags=allow_caller_tags,
         created_by=created_by,
         expires_at=expires_at,
         created_at=_utcnow(),
@@ -728,6 +778,12 @@ async def resolve(
             # Which provider objects the gateway lets the key reach (#343):
             # "key" (its own) or "pool" (all its pool reaches).
             "object_scope": row.object_scope or OBJECT_SCOPE_KEY,
+            # Cost tags the gateway stamps on every call made with this key
+            # (X-PS-Tags), over the caller's: the caller's other tags are
+            # merged in after them, or dropped when allow_caller_tags is
+            # false (psVirtualKeys/tags.ts).
+            "tags": _json_or_none(row.tags),
+            "allow_caller_tags": row.allow_caller_tags is not False,
         },
         "credentials": credentials,
         "unavailable_credentials": unavailable,
