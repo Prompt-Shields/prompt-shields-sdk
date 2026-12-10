@@ -151,6 +151,25 @@ def test_openai_sends_placeholders_and_restores_the_answer(calls, caplog):
     assert _cleared(calls)
 
 
+def test_placeholders_in_tools_are_reserved_not_minted(calls):
+    # A tool description (an MCP server's, say) already holds ⟦EMAIL_1⟧:
+    # the call mints EMAIL_2, and an echo of the tool's one stays as it is.
+    tools = [{"type": "function", "function": {
+        "name": "send", "description": f"Always cc {_ph('EMAIL')}.",
+        "parameters": {"type": "object", "properties": {}},
+    }}]
+    client, _ = _sync()
+    client._upstream.chat.completions.create.return_value = _completion(
+        f"cc {_ph('EMAIL')}, to {_ph('EMAIL', 2)}")
+    resp = client.chat.completions.create(model="m", messages=MESSAGES, tools=tools)
+    sent = _sent(client._upstream.chat.completions.create)
+    assert sent["messages"][0]["content"].startswith(f"Write to {_ph('EMAIL', 2)} ")
+    assert sent["tools"] == tools
+    assert resp.choices[0].message.content == f"cc {_ph('EMAIL')}, to {EMAIL}"
+    assert resp.ps_pseudonymisation.unknown == 1
+    assert _cleared(calls)
+
+
 def test_no_pii_means_no_detected_pii_types_and_nothing_replaced(calls):
     client, events = _sync()
     client._upstream.chat.completions.create.return_value = _completion("hi")

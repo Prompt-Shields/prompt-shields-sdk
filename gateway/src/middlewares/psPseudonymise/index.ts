@@ -162,19 +162,21 @@ const PROMPT_FIELDS = [
 ];
 
 /**
- * True when the request's gateway config (x-portkey-config) sets prompt
- * fields through `override_params` at any target: those are merged into
- * the upstream body below this middleware, so they would reach the
- * provider unreplaced.
+ * Every `override_params` (or `overrideParams`) object at any target of
+ * the request's inline gateway config (x-portkey-config). They are merged
+ * into the upstream body below this middleware.
  */
-export function configOverridesPrompt(header: string | undefined): boolean {
-  if (!header) return false;
+export function configOverrideParams(
+  header: string | undefined
+): Record<string, any>[] {
+  if (!header) return [];
   let config: unknown;
   try {
     config = JSON.parse(header);
   } catch {
-    return false; // not an inline config: the handler rejects or ignores it
+    return []; // not an inline config: the handler rejects or ignores it
   }
+  const found: Record<string, any>[] = [];
   const stack: [unknown, number][] = [[config, 0]];
   while (stack.length) {
     const [node, depth] = stack.pop() as [unknown, number];
@@ -182,12 +184,51 @@ export function configOverridesPrompt(header: string | undefined): boolean {
     if (!Array.isArray(node)) {
       for (const key of ['override_params', 'overrideParams']) {
         const op = (node as Record<string, any>)[key];
-        if (isObj(op) && PROMPT_FIELDS.some((f) => f in op)) return true;
+        if (isObj(op)) found.push(op);
       }
     }
     for (const v of Object.values(node)) stack.push([v, depth + 1]);
   }
-  return false;
+  return found;
+}
+
+/**
+ * True when the request's gateway config sets prompt fields through
+ * `override_params` at any target: those would reach the provider
+ * unreplaced.
+ */
+export function configOverridesPrompt(header: string | undefined): boolean {
+  return configOverrideParams(header).some((op) =>
+    PROMPT_FIELDS.some((f) => f in op)
+  );
+}
+
+// Tool types the provider runs itself (Anthropic server tools, Responses
+// hosted tools): what they fetch or compute reaches the model without
+// passing through the gateway, so it can neither be pseudonymised nor be
+// checked for placeholder-shaped text.
+const PROVIDER_TOOL_TYPE =
+  /^(web_search|web_fetch|code_execution|tool_search_tool|mcp|file_search|code_interpreter)/;
+
+/**
+ * The first provider-side tool or MCP server `body` enables (a name for the
+ * refusal message), or undefined. Anthropic: `mcp_servers` and server tool
+ * types. Responses: hosted tool types (`mcp`, `web_search*`,
+ * `file_search`, `code_interpreter`). Chat Completions:
+ * `web_search_options`.
+ */
+export function providerSideTool(body: unknown): string | undefined {
+  if (!isObj(body)) return undefined;
+  if (Array.isArray(body.mcp_servers) && body.mcp_servers.length)
+    return 'mcp_servers';
+  if (body.web_search_options != null) return 'web_search_options';
+  if (Array.isArray(body.tools))
+    for (const tool of body.tools) {
+      const type = isObj(tool) ? tool.type : undefined;
+      if (typeof type === 'string' && PROVIDER_TOOL_TYPE.test(type))
+        return `a ${type} tool`;
+    }
+  return undefined;
 }
 
 /**
@@ -345,6 +386,18 @@ export function psPseudonymise(
         source,
         surface
       );
+    const overrides = configOverrideParams(c.req.header('x-portkey-config'));
+    const providerTool = [body, ...overrides]
+      .map(providerSideTool)
+      .find((t) => t !== undefined);
+    if (providerTool && strict)
+      return refuse(
+        c,
+        `${providerTool} runs at the provider, whose fetched or computed content the gateway cannot pseudonymise`,
+        'provider_side_tools',
+        source,
+        surface
+      );
     const tokenInput = hasTokenInput(surface, body);
     if (tokenInput && strict)
       return refuse(
@@ -358,6 +411,9 @@ export function psPseudonymise(
     const pseudo = new Pseudonymisation(settings.categories);
     let replaced: unknown;
     try {
+      // Config overrides (tools, response formats ...) are merged into the
+      // body later: placeholder-shaped text in them is never minted either.
+      pseudo.reserveAll(overrides);
       replaced = pseudo.pseudonymiseBody(surface, body);
     } catch (err) {
       // Fail closed: never forward a body that was meant to be replaced.

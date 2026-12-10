@@ -27,6 +27,7 @@ def _run(case: dict) -> Pseudonymisation:
         categories=case.get("categories"),
         system=case.get("system"),
         prediction=case.get("prediction"),
+        reserve_from=case.get("reserve_from"),
     )
 
 
