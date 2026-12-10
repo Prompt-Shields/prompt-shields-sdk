@@ -82,6 +82,24 @@ describe('the upstream WebSocket connection', () => {
     }
   );
 
+  test.each(['ENOTFOUND', 'EAI_AGAIN', 'ETIMEOUT'])(
+    'a name whose lookup fails (%s) is refused, never connected another way',
+    async (code) => {
+      // The ws client connects directly (no proxy agent), so a failed
+      // lookup fails the connection instead of passing through (#377).
+      const resolver = jest.fn(async () => {
+        throw Object.assign(new Error('lookup failed'), { code });
+      });
+      setEgressResolverForTests(resolver);
+      const url = `ws://rt.example.com:${port}/v1/realtime`;
+      const result = await connect(url, realtimeEgressLookup(url));
+      expect(result.opened).toBe(false);
+      expect(result.error).toMatchObject({ code });
+      expect(resolver).toHaveBeenCalledWith('rt.example.com');
+      expect(hosts).toEqual([]);
+    }
+  );
+
   test('the connection is pinned to the checked address', async () => {
     // `.invalid` never resolves for real: only the checked lookup can reach
     // the server. (Policy `metadata` admits loopback, so a local server can
