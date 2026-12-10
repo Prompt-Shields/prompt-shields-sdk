@@ -7,7 +7,9 @@
  * they appear (thinking, text, tool_use), each block gets its own
  * content_block_stop, reasoning streams as `thinking` blocks, the final
  * message_delta carries cache token usage, and stop reasons share the
- * non-streaming mapping.
+ * non-streaming mapping. url_citation annotations (and Google Search
+ * grounding) become `citations_delta` events on the text block they cover,
+ * sent when that block closes (chatCitations.ts).
  */
 
 import { randomUUID } from 'crypto';
@@ -18,6 +20,15 @@ import {
   toolCallKey,
 } from '../shared';
 import { toAnthropicStopReason } from './responseTransform';
+import { webSearchCitation } from '../messagesViaResponses/responseTransform';
+import { flatUrlCitations } from '../chatCitations';
+import {
+  UrlCitation,
+  codePointLength,
+  codePointSlice,
+  googleGroundingOutput,
+  mergeGroundingMetadata,
+} from '../responses/webSearchOutput';
 
 type BlockType = 'thinking' | 'text' | 'tool_use';
 
@@ -57,6 +68,16 @@ interface StreamState {
   hasToolUse: boolean;
   finishReason: string | null;
   stopReason: string | null;
+  /** PS fork (#73): the message content streamed so far (citation spans) */
+  text: string;
+  /** PS fork (#73): code point offset in `text` where the open text block starts */
+  textBlockStart: number;
+  /** PS fork (#73): url_citation annotations seen in the stream */
+  annotations: UrlCitation[];
+  /** PS fork (#73): Google grounding metadata seen in the stream */
+  grounding: any[];
+  /** PS fork (#73): citations already sent (url|start|end) */
+  sentCitations: Set<string>;
 }
 
 /** PS fork (#73): a plain (non-null, non-array) object. */
@@ -68,8 +89,48 @@ function sse(event: string, data: Record<string, unknown>): string {
   return `event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`;
 }
 
+/**
+ * PS fork (#73): citations_delta events for the open text block: every
+ * url_citation (from annotations or grounding) overlapping the block's span
+ * of the message, cited text clipped to the block. Spans of blocks already
+ * closed cannot be cited any more and are skipped.
+ */
+function flushCitations(state: StreamState, events: string[]) {
+  const block = state.openBlock;
+  if (block?.type !== 'text') return;
+  const candidates = [...state.annotations];
+  if (state.grounding.length) {
+    candidates.push(
+      ...googleGroundingOutput(
+        mergeGroundingMetadata(state.grounding),
+        state.text,
+        false
+      ).annotations
+    );
+  }
+  if (!candidates.length) return;
+  const blockEnd = codePointLength(state.text);
+  for (const a of candidates) {
+    const from = Math.max(a.start_index, state.textBlockStart);
+    const to = Math.min(a.end_index, blockEnd);
+    if (from >= to) continue;
+    const key = `${a.url}|${from}|${to}`;
+    if (state.sentCitations.has(key)) continue;
+    const citation = webSearchCitation(a, codePointSlice(state.text, from, to));
+    if (!citation) continue;
+    state.sentCitations.add(key);
+    events.push(
+      sse('content_block_delta', {
+        index: block.index,
+        delta: { type: 'citations_delta', citation },
+      })
+    );
+  }
+}
+
 function closeOpenBlock(state: StreamState, events: string[]) {
   if (!state.openBlock) return;
+  flushCitations(state, events);
   events.push(sse('content_block_stop', { index: state.openBlock.index }));
   state.openBlock = null;
 }
@@ -293,13 +354,23 @@ export function transformStreamChunk(
 
   // Text
   if (typeof delta?.content === 'string' && delta.content) {
+    if (state.openBlock?.type !== 'text') {
+      state.textBlockStart = codePointLength(state.text);
+    }
     const index = ensureBlock(state, events, 'text');
+    state.text += delta.content;
     events.push(
       sse('content_block_delta', {
         index,
         delta: { type: 'text_delta', text: delta.content },
       })
     );
+  }
+
+  // PS fork (#73): citations, sent when their text block closes
+  state.annotations.push(...flatUrlCitations(delta?.annotations));
+  if (isRecord(choice?.groundingMetadata)) {
+    state.grounding.push(choice.groundingMetadata);
   }
 
   // Tool calls
@@ -387,5 +458,10 @@ export function createStreamState(requestedModel?: unknown): StreamState {
     hasToolUse: false,
     finishReason: null,
     stopReason: null,
+    text: '',
+    textBlockStart: 0,
+    annotations: [],
+    grounding: [],
+    sentCitations: new Set(),
   };
 }

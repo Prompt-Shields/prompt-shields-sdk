@@ -166,6 +166,37 @@ Azure OpenAI (whose Chat Completions API takes PDFs only as data); on Gemini
 3 and later, a tool result's images and documents go inside the
 `functionResponse` (`parts`) rather than a user message after it.
 
+**Citations on the Chat Completions route.** For a Messages client on a
+Chat Completions target, `url_citation` annotations on the answer (OpenAI
+search models, OpenRouter `:online` and its web plugin, any
+OpenAI-compatible provider that returns them) become
+`web_search_result_location` citations, as on the Responses route: the text
+is split at the cited spans in JSON, and in a stream each citation is a
+`citations_delta` on its text block, sent just before the block closes.
+Gemini Google Search grounding (`groundingMetadata`) maps the same way, as
+it does on `/v1/responses`. The other way, a Chat Completions client on an
+Anthropic target (also Vertex AI, Azure AI Inference and Claude Platform on
+AWS Claude models) gets web search citations as `message.annotations`
+(`{ type: "url_citation", url_citation: { start_index, end_index, url,
+title } }`, offsets in code points of `content`), and in a stream as a
+`delta.annotations` chunk right after the cited text block. Only the URL
+and title travel; `encrypted_index` never reaches a Chat Completions client,
+and a Messages client gets an empty one. Not mapped:
+
+- Perplexity's top-level `citations` (a URL list with no spans): the `[n]`
+  markers stay in the text.
+- Citations on past assistant turns, both ways: OpenAI takes no annotations
+  on input messages, and Anthropic needs the `encrypted_index` it issued.
+  The text is kept.
+- Document citations (`char_location`, `page_location`,
+  `content_block_location`): no Chat Completions equivalent.
+- In a Messages stream, an annotation that arrives after its text block has
+  closed (e.g. after a tool call started).
+- With pseudonymisation on, a stream's annotation offsets refer to the
+  provider's (pseudonymised) text; in JSON they follow the restored text.
+
+Annotation offsets count Unicode code points on both routes.
+
 ## Adding a New Adapter
 
 1. Create a folder: `src/adapters/{api-name}/`

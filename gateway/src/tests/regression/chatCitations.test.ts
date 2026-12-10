@@ -1,0 +1,757 @@
+/**
+ * Citations on the Chat Completions route (#73), both directions, on
+ * recorded fixtures against the whole gateway app, offline.
+ *
+ * - Messages client → Chat Completions target (OpenAI search models,
+ *   OpenRouter, Gemini grounding): `url_citation` annotations become
+ *   `web_search_result_location` citations, the text split at the cited
+ *   span in JSON and a `citations_delta` on the text block in a stream.
+ *   Perplexity's span-less `citations` URL list is not mapped. Citations on
+ *   past assistant text are dropped, their text kept.
+ * - Chat Completions client → Anthropic target: web search citations become
+ *   `message.annotations` (JSON) and a `delta.annotations` chunk when the
+ *   text block closes (stream). Annotations on past assistant messages are
+ *   dropped.
+ */
+jest.mock('jose', () => ({}));
+
+import {
+  json,
+  post,
+  resetHarness,
+  sse,
+  upstream,
+  upstreamCalls,
+} from './harness';
+import app from '../../index';
+import {
+  checkAnthropicMessage,
+  parseSSE,
+  replayAnthropicStream,
+} from './conformance/clientContracts';
+import {
+  parsePolicyBundle,
+  setCentralPolicy,
+} from '../../middlewares/policyPull/state';
+import { CLOSE, OPEN } from '../../middlewares/psPseudonymise/core';
+import { citedTextBlocks } from '../../adapters/messagesViaResponses/responseTransform';
+import {
+  anthropicChatAnnotations,
+  flatUrlCitations,
+} from '../../adapters/chatCitations';
+
+beforeEach(() => resetHarness());
+afterEach(() => setCentralPolicy(undefined));
+
+const HEADERS = {
+  'anthropic-version': '2023-06-01',
+  'anthropic-beta': 'claude-code-20250219',
+  'x-app': 'cli',
+};
+const headersFor = (config: Record<string, unknown>) => ({
+  ...HEADERS,
+  'x-portkey-config': JSON.stringify(config),
+});
+
+const SPAN = 'Gemini 3 takes images in function responses.';
+const REST = ' Older models do not.';
+const ANSWER = SPAN + REST;
+const DOC_URL = 'https://ai.google.dev/gemini-api/docs/function-calling';
+const TITLE = 'Function calling';
+const CITATION = {
+  type: 'web_search_result_location',
+  url: DOC_URL,
+  title: TITLE,
+  cited_text: SPAN,
+  encrypted_index: '',
+};
+/** OpenAI Chat Completions shape: the span nested under url_citation. */
+const chatAnnotation = (start: number, end: number) => ({
+  type: 'url_citation',
+  url_citation: {
+    start_index: start,
+    end_index: end,
+    url: DOC_URL,
+    title: TITLE,
+  },
+});
+
+function messagesRequest(messages: any[], stream: boolean) {
+  return {
+    model: 'claude-sonnet-4-5',
+    max_tokens: 1024,
+    stream,
+    messages,
+  };
+}
+const ASK: any[] = [
+  { role: 'user', content: 'Can Gemini take images in tool results?' },
+];
+
+async function messagesJSON(config: Record<string, unknown>, messages = ASK) {
+  const res = await post(
+    app,
+    '/v1/messages',
+    messagesRequest(messages, false),
+    headersFor(config)
+  );
+  expect(res.status).toBe(200);
+  const msg: any = await res.json();
+  checkAnthropicMessage(msg);
+  return msg;
+}
+
+async function messagesStream(config: Record<string, unknown>) {
+  const res = await post(
+    app,
+    '/v1/messages',
+    messagesRequest(ASK, true),
+    headersFor(config)
+  );
+  expect(res.status).toBe(200);
+  const events = parseSSE(await res.text());
+  return {
+    msg: replayAnthropicStream(events),
+    citations: events
+      .map((e: any) => e.data)
+      .filter((d: any) => d?.delta?.type === 'citations_delta'),
+    events,
+  };
+}
+
+// ── Targets and recorded answers ────────────────────────────────────────────
+
+const OPENAI_SEARCH = {
+  provider: 'openai',
+  api_key: 'sk-cc',
+  override_params: { model: 'gpt-4o-search-preview' },
+};
+const OPENAI_URL = /api\.openai\.com\/v1\/chat\/completions$/;
+const OPENROUTER = {
+  provider: 'openrouter',
+  api_key: 'or-cc',
+  override_params: { model: 'openai/gpt-4o:online' },
+};
+const OPENROUTER_URL = /openrouter\.ai\/api\/v1\/chat\/completions$/;
+const GEMINI = {
+  provider: 'google',
+  api_key: 'goog-cc',
+  override_params: { model: 'gemini-2.5-flash' },
+};
+const GEMINI_URL =
+  /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:(stream)?[gG]enerateContent/;
+const PERPLEXITY = {
+  provider: 'perplexity-ai',
+  api_key: 'pplx-cc',
+  override_params: { model: 'sonar' },
+};
+const PERPLEXITY_URL = /api\.perplexity\.ai\/chat\/completions$/;
+const ANTHROPIC = { provider: 'anthropic', api_key: 'sk-ant-cc' };
+const ANTHROPIC_URL = /api\.anthropic\.com\/v1\/messages$/;
+
+const USAGE = { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 };
+
+function chatJSON(
+  content: string,
+  annotations?: any[],
+  model = 'gpt-4o-search-preview'
+) {
+  return json({
+    id: 'chatcmpl-cite',
+    object: 'chat.completion',
+    created: 1,
+    model,
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: 'assistant',
+          content,
+          refusal: null,
+          ...(annotations && { annotations }),
+        },
+        finish_reason: 'stop',
+      },
+    ],
+    usage: USAGE,
+  });
+}
+
+/** A chat stream: the text in two deltas, annotations on a final delta. */
+function chatSSE(content: string, annotations: any[]) {
+  const base = {
+    id: 'chatcmpl-cite',
+    object: 'chat.completion.chunk',
+    created: 1,
+    model: 'gpt-4o-search-preview',
+  };
+  const cut = Math.floor(content.length / 2);
+  const frames = [
+    {
+      ...base,
+      choices: [
+        {
+          index: 0,
+          delta: { role: 'assistant', content: content.slice(0, cut) },
+        },
+      ],
+    },
+    {
+      ...base,
+      choices: [{ index: 0, delta: { content: content.slice(cut) } }],
+    },
+    { ...base, choices: [{ index: 0, delta: { annotations } }] },
+    { ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+    { ...base, choices: [], usage: USAGE },
+  ];
+  return sse(
+    frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') +
+      'data: [DONE]\n\n'
+  );
+}
+
+const GROUNDING = {
+  webSearchQueries: ['gemini function response images'],
+  groundingChunks: [{ web: { uri: DOC_URL, title: TITLE } }],
+  groundingSupports: [
+    {
+      // UTF-8 byte offsets, as Gemini sends them
+      segment: { startIndex: 0, endIndex: SPAN.length, text: SPAN },
+      groundingChunkIndices: [0],
+    },
+  ],
+};
+
+function geminiCandidate() {
+  return {
+    candidates: [
+      {
+        content: { role: 'model', parts: [{ text: ANSWER }] },
+        finishReason: 'STOP',
+        index: 0,
+        groundingMetadata: GROUNDING,
+      },
+    ],
+    usageMetadata: {
+      promptTokenCount: 40,
+      candidatesTokenCount: 12,
+      totalTokenCount: 52,
+    },
+    modelVersion: 'gemini-2.5-flash',
+  };
+}
+
+/** An Anthropic web search answer: search, then cited and plain text. */
+const ANTHROPIC_SEARCH_ANSWER = {
+  id: 'msg_cite',
+  type: 'message',
+  role: 'assistant',
+  model: 'claude-sonnet-4-5',
+  content: [
+    {
+      type: 'server_tool_use',
+      id: 'srvtoolu_1',
+      name: 'web_search',
+      input: { query: 'gemini function response images' },
+    },
+    {
+      type: 'web_search_tool_result',
+      tool_use_id: 'srvtoolu_1',
+      content: [
+        {
+          type: 'web_search_result',
+          url: DOC_URL,
+          title: TITLE,
+          encrypted_content: 'EqgfCioIARgBIiQ',
+          page_age: null,
+        },
+      ],
+    },
+    { type: 'text', text: 'In short 🚀: ' },
+    {
+      type: 'text',
+      text: SPAN,
+      citations: [
+        {
+          type: 'web_search_result_location',
+          url: DOC_URL,
+          title: TITLE,
+          cited_text: SPAN,
+          encrypted_index: 'Eo8BCioIAhgBIiQ',
+        },
+      ],
+    },
+    { type: 'text', text: REST },
+  ],
+  stop_reason: 'end_turn',
+  stop_sequence: null,
+  usage: {
+    input_tokens: 40,
+    output_tokens: 12,
+    server_tool_use: { web_search_requests: 1 },
+  },
+};
+const PREFIX = 'In short 🚀: ';
+const PREFIX_CP = Array.from(PREFIX).length;
+
+function anthropicSSE(events: any[]) {
+  return sse(
+    events
+      .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+      .join('')
+  );
+}
+
+const ANTHROPIC_STREAM = [
+  {
+    type: 'message_start',
+    message: {
+      id: 'msg_cite',
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-sonnet-4-5',
+      content: [],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: { input_tokens: 40, output_tokens: 1 },
+    },
+  },
+  {
+    type: 'content_block_start',
+    index: 0,
+    content_block: { type: 'text', text: '' },
+  },
+  {
+    type: 'content_block_delta',
+    index: 0,
+    delta: { type: 'text_delta', text: PREFIX },
+  },
+  { type: 'content_block_stop', index: 0 },
+  {
+    type: 'content_block_start',
+    index: 1,
+    content_block: { type: 'text', text: '', citations: [] },
+  },
+  {
+    type: 'content_block_delta',
+    index: 1,
+    delta: {
+      type: 'citations_delta',
+      citation: {
+        type: 'web_search_result_location',
+        url: DOC_URL,
+        title: TITLE,
+        cited_text: SPAN,
+        encrypted_index: 'Eo8BCioIAhgBIiQ',
+      },
+    },
+  },
+  {
+    type: 'content_block_delta',
+    index: 1,
+    delta: { type: 'text_delta', text: SPAN },
+  },
+  { type: 'content_block_stop', index: 1 },
+  {
+    type: 'content_block_start',
+    index: 2,
+    content_block: { type: 'text', text: '' },
+  },
+  {
+    type: 'content_block_delta',
+    index: 2,
+    delta: { type: 'text_delta', text: REST },
+  },
+  { type: 'content_block_stop', index: 2 },
+  {
+    type: 'message_delta',
+    delta: { stop_reason: 'end_turn', stop_sequence: null },
+    usage: { output_tokens: 12 },
+  },
+  { type: 'message_stop' },
+];
+
+const EXPECTED_CHAT_ANNOTATION = chatAnnotation(
+  PREFIX_CP,
+  PREFIX_CP + SPAN.length
+);
+
+// ── (1) Messages client → Chat Completions target ───────────────────────────
+
+describe('Messages client on a Chat Completions target', () => {
+  test('OpenAI url_citation annotations become web_search_result_location citations, split at the cited span', async () => {
+    upstream(OPENAI_URL, () =>
+      chatJSON(ANSWER, [chatAnnotation(0, SPAN.length)])
+    );
+    const msg = await messagesJSON(OPENAI_SEARCH);
+    expect(msg.content).toEqual([
+      { type: 'text', text: SPAN, citations: [CITATION] },
+      { type: 'text', text: REST },
+    ]);
+  });
+
+  test('offsets count code points: text after an emoji is cited correctly', async () => {
+    const text = PREFIX + ANSWER;
+    upstream(OPENAI_URL, () =>
+      chatJSON(text, [chatAnnotation(PREFIX_CP, PREFIX_CP + SPAN.length)])
+    );
+    const msg = await messagesJSON(OPENAI_SEARCH);
+    expect(msg.content).toEqual([
+      { type: 'text', text: PREFIX },
+      { type: 'text', text: SPAN, citations: [CITATION] },
+      { type: 'text', text: REST },
+    ]);
+  });
+
+  test('in the stream, annotations are citations_delta events on the text block, before it closes', async () => {
+    upstream(OPENAI_URL, () =>
+      chatSSE(ANSWER, [chatAnnotation(0, SPAN.length)])
+    );
+    const { msg, citations, events } = await messagesStream(OPENAI_SEARCH);
+    expect(msg.content).toEqual([{ type: 'text', text: ANSWER }]);
+    expect(citations).toEqual([
+      {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'citations_delta', citation: CITATION },
+      },
+    ]);
+    const types = events.map((e: any) => e.data?.type);
+    expect(types.lastIndexOf('content_block_delta')).toBeLessThan(
+      types.indexOf('content_block_stop')
+    );
+  });
+
+  test('OpenRouter (:online) annotations survive the provider transform', async () => {
+    upstream(OPENROUTER_URL, () =>
+      chatJSON(ANSWER, [chatAnnotation(0, SPAN.length)], 'openai/gpt-4o:online')
+    );
+    const msg = await messagesJSON(OPENROUTER);
+    expect(msg.content[0]).toEqual({
+      type: 'text',
+      text: SPAN,
+      citations: [CITATION],
+    });
+  });
+
+  test('Gemini Google Search grounding maps as on the Responses route (JSON and stream)', async () => {
+    upstream(GEMINI_URL, () => json(geminiCandidate()));
+    const msg = await messagesJSON(GEMINI);
+    expect(msg.content).toEqual([
+      { type: 'text', text: SPAN, citations: [CITATION] },
+      { type: 'text', text: REST },
+    ]);
+
+    resetHarness();
+    upstream(GEMINI_URL, () =>
+      sse(`data: ${JSON.stringify(geminiCandidate())}\r\n\r\n`)
+    );
+    const { msg: streamed, citations } = await messagesStream(GEMINI);
+    expect(streamed.content).toEqual([{ type: 'text', text: ANSWER }]);
+    expect(citations.map((d: any) => d.delta.citation)).toEqual([CITATION]);
+  });
+
+  test("Perplexity's span-less citations list is not mapped; the text is kept whole", async () => {
+    upstream(PERPLEXITY_URL, () =>
+      json({
+        id: 'pplx-1',
+        object: 'chat.completion',
+        created: 1,
+        model: 'sonar',
+        citations: [DOC_URL],
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: `${SPAN} [1]` },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: USAGE,
+      })
+    );
+    const msg = await messagesJSON(PERPLEXITY);
+    expect(msg.content).toEqual([{ type: 'text', text: `${SPAN} [1]` }]);
+  });
+
+  test('history: citations on past assistant text are dropped, their text kept', async () => {
+    upstream(OPENAI_URL, () => chatJSON('Thanks.'));
+    await messagesJSON(OPENAI_SEARCH, [
+      ...ASK,
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'text',
+            text: SPAN,
+            citations: [{ ...CITATION, encrypted_index: 'Eo8BCioIAhgBIiQ' }],
+          },
+          {
+            type: 'text',
+            text: REST,
+            citations: [
+              {
+                type: 'char_location',
+                cited_text: REST,
+                document_index: 0,
+                document_title: null,
+                start_char_index: 0,
+                end_char_index: REST.length,
+              },
+            ],
+          },
+        ],
+      },
+      { role: 'user', content: 'Thanks.' },
+    ]);
+    const body = upstreamCalls[0].body;
+    expect(body.messages[1]).toEqual({
+      role: 'assistant',
+      content: [
+        { type: 'text', text: SPAN },
+        { type: 'text', text: REST },
+      ],
+    });
+    const raw = JSON.stringify(body);
+    expect(raw).not.toContain('annotations');
+    expect(raw).not.toContain('Eo8BCioIAhgBIiQ');
+  });
+});
+
+// ── (2) Chat Completions client → Anthropic target ──────────────────────────
+
+function chatRequest(messages: any[], stream: boolean) {
+  return { model: 'claude-sonnet-4-5', max_tokens: 1024, stream, messages };
+}
+const CHAT_ASK = [
+  { role: 'user', content: 'Can Gemini take images in tool results?' },
+];
+
+describe('Chat Completions client on an Anthropic target', () => {
+  test.each([false, true])(
+    'web search citations become message.annotations (strict compliance %s)',
+    async (strict) => {
+      upstream(ANTHROPIC_URL, () => json(ANTHROPIC_SEARCH_ANSWER));
+      const res = await post(
+        app,
+        '/v1/chat/completions',
+        chatRequest(CHAT_ASK, false),
+        {
+          'x-portkey-config': JSON.stringify(ANTHROPIC),
+          'x-portkey-strict-open-ai-compliance': String(strict),
+        }
+      );
+      expect(res.status).toBe(200);
+      const body: any = await res.json();
+      const message = body.choices[0].message;
+      expect(message.content).toBe(PREFIX + ANSWER);
+      expect(message.annotations).toEqual([EXPECTED_CHAT_ANNOTATION]);
+      // the annotation's span is the cited text, counted in code points
+      const a = message.annotations[0].url_citation;
+      expect(
+        Array.from(message.content).slice(a.start_index, a.end_index).join('')
+      ).toBe(SPAN);
+      if (strict) expect(JSON.stringify(body)).not.toContain('Eo8BCioIAhgBIiQ');
+    }
+  );
+
+  test('in the stream, a delta.annotations chunk follows the cited text block', async () => {
+    upstream(ANTHROPIC_URL, () => anthropicSSE(ANTHROPIC_STREAM));
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(CHAT_ASK, true),
+      {
+        'x-portkey-config': JSON.stringify(ANTHROPIC),
+        'x-portkey-strict-open-ai-compliance': 'true',
+      }
+    );
+    expect(res.status).toBe(200);
+    const chunks = (await res.text())
+      .split('\n\n')
+      .map((l) => l.replace(/^data: /, '').trim())
+      .filter((l) => l && l !== '[DONE]')
+      .map((l) => JSON.parse(l));
+    const content = chunks
+      .map((c) => c.choices?.[0]?.delta?.content ?? '')
+      .join('');
+    expect(content).toBe(PREFIX + ANSWER);
+    const withAnnotations = chunks.filter(
+      (c) => c.choices?.[0]?.delta?.annotations
+    );
+    expect(withAnnotations).toHaveLength(1);
+    expect(withAnnotations[0].choices[0].delta.annotations).toEqual([
+      EXPECTED_CHAT_ANNOTATION,
+    ]);
+    // after the cited text, before the rest
+    const at = chunks.indexOf(withAnnotations[0]);
+    const before = chunks
+      .slice(0, at)
+      .map((c) => c.choices?.[0]?.delta?.content ?? '')
+      .join('');
+    expect(before).toBe(PREFIX + SPAN);
+  });
+
+  test('history: annotations on a past assistant message are dropped', async () => {
+    upstream(ANTHROPIC_URL, () =>
+      json({
+        ...ANTHROPIC_SEARCH_ANSWER,
+        content: [{ type: 'text', text: 'Ok.' }],
+      })
+    );
+    await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(
+        [
+          ...CHAT_ASK,
+          {
+            role: 'assistant',
+            content: ANSWER,
+            annotations: [chatAnnotation(0, SPAN.length)],
+          },
+          { role: 'user', content: 'Thanks.' },
+        ],
+        false
+      ),
+      { 'x-portkey-config': JSON.stringify(ANTHROPIC) }
+    );
+    const sent = upstreamCalls[0].body;
+    expect(sent.messages[1]).toEqual({
+      role: 'assistant',
+      content: [{ type: 'text', text: ANSWER }],
+    });
+    expect(JSON.stringify(sent)).not.toContain('url_citation');
+  });
+});
+
+// ── (3) Pseudonymisation ────────────────────────────────────────────────────
+
+describe('pseudonymisation and citations on the Chat Completions route', () => {
+  const EMAIL = 'kari.nordmann@example.no';
+  const TOKEN = `${OPEN}EMAIL_1${CLOSE}`;
+  beforeEach(() =>
+    setCentralPolicy(
+      parsePolicyBundle(
+        {
+          schema: 'ps-policy-bundle.v1',
+          tenant: {
+            version: 'default@1',
+            sections: {
+              pseudonymisation: {
+                version: 1,
+                enabled: true,
+                categories: ['email'],
+              },
+            },
+          },
+        },
+        '"cc"'
+      )
+    )
+  );
+
+  test('Messages client: the cited text is restored', async () => {
+    const cited = `Write to ${TOKEN}.`;
+    upstream(OPENAI_URL, () =>
+      chatJSON(`${cited} Done.`, [chatAnnotation(0, Array.from(cited).length)])
+    );
+    const msg = await messagesJSON(OPENAI_SEARCH, [
+      { role: 'user', content: `Who handles ${EMAIL}?` },
+    ]);
+    expect(msg.content[0].text).toBe(`Write to ${EMAIL}.`);
+    expect(msg.content[0].citations[0].cited_text).toBe(`Write to ${EMAIL}.`);
+    expect(JSON.stringify(upstreamCalls[0].body)).not.toContain(EMAIL);
+  });
+
+  test('Chat client: annotation offsets follow the restored content', async () => {
+    const lead = `Ask ${TOKEN}: `;
+    upstream(ANTHROPIC_URL, () =>
+      json({
+        ...ANTHROPIC_SEARCH_ANSWER,
+        content: [
+          { type: 'text', text: lead },
+          ANTHROPIC_SEARCH_ANSWER.content[3],
+        ],
+      })
+    );
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest([{ role: 'user', content: `Who handles ${EMAIL}?` }], false),
+      { 'x-portkey-config': JSON.stringify(ANTHROPIC) }
+    );
+    const message = ((await res.json()) as any).choices[0].message;
+    expect(message.content).toBe(`Ask ${EMAIL}: ${SPAN}`);
+    const a = message.annotations[0].url_citation;
+    expect(message.content.slice(a.start_index, a.end_index)).toBe(SPAN);
+  });
+});
+
+// ── (4) Helpers ─────────────────────────────────────────────────────────────
+
+describe('citation helpers', () => {
+  test('citedTextBlocks counts code points (shared with the Responses route)', () => {
+    const text = '🚀 ' + SPAN;
+    expect(
+      citedTextBlocks(text, [
+        {
+          type: 'url_citation',
+          start_index: 2,
+          end_index: 2 + SPAN.length,
+          url: DOC_URL,
+          title: TITLE,
+        },
+      ])
+    ).toEqual([
+      { type: 'text', text: '🚀 ' },
+      { type: 'text', text: SPAN, citations: [CITATION] },
+    ]);
+  });
+
+  test('flatUrlCitations takes nested and flat url_citations and drops the rest', () => {
+    expect(
+      flatUrlCitations([
+        chatAnnotation(0, 3),
+        { type: 'url_citation', start_index: 1, end_index: 2, url: 'u' },
+        { type: 'file_citation', file_id: 'f' },
+        { type: 'url_citation', url_citation: { url: 'no-span' } },
+        null,
+      ])
+    ).toEqual([
+      {
+        type: 'url_citation',
+        start_index: 0,
+        end_index: 3,
+        url: DOC_URL,
+        title: TITLE,
+      },
+      {
+        type: 'url_citation',
+        start_index: 1,
+        end_index: 2,
+        url: 'u',
+        title: '',
+      },
+    ]);
+  });
+
+  test('anthropicChatAnnotations leaves document citations out', () => {
+    expect(
+      anthropicChatAnnotations([
+        {
+          type: 'text',
+          text: 'Ship on Friday.',
+          citations: [
+            {
+              type: 'char_location',
+              cited_text: 'Ship on Friday.',
+              document_index: 0,
+              start_char_index: 0,
+              end_char_index: 15,
+            },
+          ],
+        },
+      ])
+    ).toEqual([]);
+  });
+});

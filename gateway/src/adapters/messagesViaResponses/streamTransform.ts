@@ -25,6 +25,7 @@ import {
   webSearchBlocks,
   webSearchCitation,
 } from './responseTransform';
+import { codePointSlice } from '../responses/webSearchOutput';
 
 type BlockType = 'thinking' | 'text' | 'tool_use';
 
@@ -300,7 +301,7 @@ export function transformResponsesStreamChunk(
       const text = block.text ?? '';
       const cited =
         Number.isInteger(a?.start_index) && Number.isInteger(a?.end_index)
-          ? text.slice(a.start_index, a.end_index)
+          ? codePointSlice(text, a.start_index, a.end_index)
           : '';
       const citation = webSearchCitation(a, cited);
       if (citation) {

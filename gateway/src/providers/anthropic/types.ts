@@ -20,6 +20,13 @@ export type AnthropicStreamState = {
     speed?: string;
   };
   model?: string;
+  /** PS fork (#73): code points of text content streamed so far */
+  textLength?: number;
+  /**
+   * PS fork (#73): the open text block: where it starts in the content and
+   * its citations, sent as url_citation annotations when it closes
+   */
+  textBlock?: { start: number; citations: unknown[] };
 };
 
 // https://docs.anthropic.com/en/api/messages#response-stop-reason

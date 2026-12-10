@@ -267,7 +267,12 @@ function byteOffsetToCodePoint(text: string, bytes: number): number {
   return b === bytes ? i : -1;
 }
 
-function codePointSlice(text: string, start: number, end: number): string {
+/** `text` from code point `start` to code point `end`. */
+export function codePointSlice(
+  text: string,
+  start: number,
+  end: number
+): string {
   return Array.from(text).slice(start, end).join('');
 }
 

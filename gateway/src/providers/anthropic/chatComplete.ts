@@ -24,6 +24,14 @@ import {
   transformFinishReason,
 } from '../utils';
 import { AnthropicErrorResponseTransform } from './utils';
+import {
+  anthropicChatAnnotations,
+  chatAnnotations,
+} from '../../adapters/chatCitations';
+import {
+  anthropicBlockAnnotations,
+  codePointLength,
+} from '../../adapters/responses/webSearchOutput';
 
 // TODO: this configuration does not enforce the maximum token limit for the input parameter. If you want to enforce this, you might need to add a custom validation function or a max property to the ParameterConfig interface, and then use it in the input configuration. However, this might be complex because the token count is not a simple length check, but depends on the specific tokenization method used by the model.
 
@@ -655,6 +663,9 @@ export const getAnthropicChatCompleteResponseTransform = (provider: string) => {
         }
       });
 
+      // PS fork (#73): web search citations as url_citation annotations
+      const annotations = anthropicChatAnnotations(response.content);
+
       const toolCalls: any = [];
       response.content.forEach((item) => {
         if (item.type === 'tool_use') {
@@ -692,6 +703,7 @@ export const getAnthropicChatCompleteResponseTransform = (provider: string) => {
                 ),
               }),
               tool_calls: toolCalls.length ? toolCalls : undefined,
+              ...(annotations.length && { annotations }),
             },
             index: 0,
             logprobs: null,
@@ -746,9 +758,39 @@ export const getAnthropicStreamChunkTransform = (
       streamState.toolIndex = -1;
     }
     let chunk = responseChunk.trim();
+    // PS fork (#73): a text block's web search citations, as url_citation
+    // annotations over its span of the content, when the block closes
+    if (chunk.startsWith('event: content_block_stop')) {
+      const block = streamState.textBlock;
+      streamState.textBlock = undefined;
+      const spans = block
+        ? anthropicBlockAnnotations(
+            block.citations,
+            block.start,
+            streamState.textLength ?? 0
+          )
+        : [];
+      if (!spans.length) return;
+      return (
+        `data: ${JSON.stringify({
+          id: fallbackId,
+          object: 'chat.completion.chunk',
+          created: Math.floor(Date.now() / 1000),
+          model: streamState.model,
+          provider: provider,
+          choices: [
+            {
+              delta: { annotations: chatAnnotations(spans) },
+              index: 0,
+              logprobs: null,
+              finish_reason: null,
+            },
+          ],
+        })}` + '\n\n'
+      );
+    }
     if (
       chunk.startsWith('event: ping') ||
-      chunk.startsWith('event: content_block_stop') ||
       chunkPatternsToIgnore?.some((pattern) => chunk.startsWith(pattern))
     ) {
       return;
@@ -884,6 +926,27 @@ export const getAnthropicStreamChunkTransform = (
           },
         })}` + '\n\n'
       );
+    }
+
+    // PS fork (#73): text offsets and citations for the annotations above
+    if (parsedChunk.type === 'content_block_start') {
+      const cb: any = parsedChunk.content_block;
+      if (cb?.type === 'text') {
+        streamState.textBlock = {
+          start: streamState.textLength ?? 0,
+          citations: Array.isArray(cb.citations) ? [...cb.citations] : [],
+        };
+      } else {
+        streamState.textBlock = undefined;
+      }
+    } else if (parsedChunk.type === 'content_block_delta') {
+      const d: any = parsedChunk.delta;
+      if (typeof d?.text === 'string') {
+        streamState.textLength =
+          (streamState.textLength ?? 0) + codePointLength(d.text);
+      } else if (d?.type === 'citations_delta' && d.citation) {
+        streamState.textBlock?.citations.push(d.citation);
+      }
     }
 
     const toolCalls = [];

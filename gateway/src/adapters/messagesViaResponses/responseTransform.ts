@@ -162,12 +162,15 @@ export function webSearchCitation(
  * Output text with `url_citation` annotations as Anthropic text blocks:
  * split at every annotation boundary, each cited span its own block with
  * its citations (one per URL), the rest plain blocks. Text without usable
- * annotations is one plain block.
+ * annotations is one plain block. PS fork (#73): annotation indices count
+ * code points (as webSearchOutput.ts writes them), not UTF-16 units; the
+ * Chat Completions route (chatCitations.ts) shares this.
  */
 export function citedTextBlocks(
   text: string,
   annotations: unknown
 ): Record<string, any>[] {
+  const chars = Array.from(text);
   const spans = (Array.isArray(annotations) ? annotations : []).filter(
     (a: any) =>
       a?.type === 'url_citation' &&
@@ -175,11 +178,11 @@ export function citedTextBlocks(
       Number.isInteger(a.start_index) &&
       Number.isInteger(a.end_index) &&
       a.start_index >= 0 &&
-      a.end_index <= text.length &&
+      a.end_index <= chars.length &&
       a.start_index < a.end_index
   );
   if (!spans.length) return [{ type: 'text', text }];
-  const cuts = new Set<number>([0, text.length]);
+  const cuts = new Set<number>([0, chars.length]);
   for (const a of spans) {
     cuts.add(a.start_index);
     cuts.add(a.end_index);
@@ -188,7 +191,7 @@ export function citedTextBlocks(
   const blocks: Record<string, any>[] = [];
   for (let i = 0; i + 1 < points.length; i++) {
     const [from, to] = [points[i], points[i + 1]];
-    const segment = text.slice(from, to);
+    const segment = chars.slice(from, to).join('');
     const citations: Record<string, any>[] = [];
     for (const a of spans) {
       if (a.start_index > from || a.end_index < to) continue;

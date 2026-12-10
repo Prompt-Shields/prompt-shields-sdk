@@ -282,9 +282,14 @@ export class Pseudonymisation {
           choice.text = this.restore(choice.text);
         const message = isObj(choice) ? choice.message : undefined;
         if (!isObj(message)) continue;
-        for (const name of ['content', 'refusal'])
-          if (typeof message[name] === 'string')
-            message[name] = this.restore(message[name]);
+        // PS fork (#73): url_citation offsets follow the restored content
+        if (typeof message.content === 'string')
+          message.content = this.restoreAnnotated(
+            message.content,
+            message.annotations
+          );
+        if (typeof message.refusal === 'string')
+          message.refusal = this.restore(message.refusal);
         const fns = (
           Array.isArray(message.tool_calls) ? message.tool_calls : []
         ).map((tc: Json) => (isObj(tc) ? tc.function : undefined));
@@ -314,6 +319,57 @@ export class Pseudonymisation {
     return response;
   }
 
+  /**
+   * PS fork (#73): `text` restored, and the `url_citation` annotations over
+   * it (code point offsets; Chat Completions nests them under
+   * `url_citation`, Responses does not) moved to match the restored text.
+   * When a placeholder straddles an annotation boundary the offsets are
+   * left as they are.
+   */
+  restoreAnnotated(text: string, annotations: Json): string {
+    const spans = (Array.isArray(annotations) ? annotations : [])
+      .filter((a: Json) => isObj(a) && a.type === 'url_citation')
+      .map((a: Json) => (isObj(a.url_citation) ? a.url_citation : a))
+      .filter(
+        (c: Json) =>
+          Number.isInteger(c.start_index) && Number.isInteger(c.end_index)
+      );
+    if (!spans.length || !text.includes(OPEN)) return this.restore(text);
+    const chars = Array.from(text);
+    const cuts = [
+      ...new Set<number>([
+        0,
+        chars.length,
+        ...spans.flatMap((c: Json) => [c.start_index, c.end_index]),
+      ]),
+    ]
+      .filter((n) => n >= 0 && n <= chars.length)
+      .sort((x, y) => x - y);
+    // code point offset of every placeholder's first and last character
+    let straddles = false;
+    for (const m of text.matchAll(new RegExp(TOKEN.source, 'g'))) {
+      const from = Array.from(text.slice(0, m.index)).length;
+      const to = from + Array.from(m[0]).length;
+      if (cuts.some((c) => c > from && c < to)) straddles = true;
+    }
+    if (straddles) return this.restore(text);
+    const moved = new Map<number, number>();
+    let out = '';
+    let length = 0;
+    for (let i = 0; i < cuts.length; i++) {
+      moved.set(cuts[i], length);
+      if (i + 1 === cuts.length) break;
+      const part = this.restore(chars.slice(cuts[i], cuts[i + 1]).join(''));
+      out += part;
+      length += Array.from(part).length;
+    }
+    for (const c of spans) {
+      if (moved.has(c.start_index)) c.start_index = moved.get(c.start_index);
+      if (moved.has(c.end_index)) c.end_index = moved.get(c.end_index);
+    }
+    return out;
+  }
+
   /** An Anthropic text citation's `cited_text`, restored in place. */
   restoreCitation(citation: Json): void {
     if (isObj(citation) && typeof citation.cited_text === 'string')
@@ -338,7 +394,7 @@ export class Pseudonymisation {
       (item.type === 'output_text' || item.type === 'text') &&
       typeof item.text === 'string'
     )
-      item.text = this.restore(item.text);
+      item.text = this.restoreAnnotated(item.text, item.annotations);
     if (item.type === 'refusal' && typeof item.refusal === 'string')
       item.refusal = this.restore(item.refusal);
     if (item.type === 'function_call' && typeof item.arguments === 'string')

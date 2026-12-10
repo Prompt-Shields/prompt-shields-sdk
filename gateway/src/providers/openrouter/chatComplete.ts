@@ -127,6 +127,7 @@ interface OpenrouterChatCompleteResponse extends ChatCompletionResponse {
     message: Message & {
       reasoning: string;
       reasoning_details?: any[];
+      annotations?: any[];
     };
   })[];
   usage: OpenrouterUsageDetails;
@@ -220,6 +221,11 @@ export const OpenrouterChatCompleteResponseTransform: (
             ...(c.message.tool_calls && { tool_calls: c.message.tool_calls }),
             ...(c.message.reasoning_details && {
               reasoning_details: c.message.reasoning_details,
+            }),
+            // PS fork (#73): web search url_citation annotations (`:online`
+            // models, the web plugin), as OpenAI returns them
+            ...(Array.isArray(c.message.annotations) && {
+              annotations: c.message.annotations,
             }),
           },
           finish_reason: c.finish_reason,
