@@ -174,8 +174,9 @@ OpenAI-compatible provider that returns them) become
 is split at the cited spans in JSON, and in a stream each citation is a
 `citations_delta` on its text block, sent just before the block closes.
 Gemini Google Search grounding (`groundingMetadata`) maps the same way, as
-it does on `/v1/responses`. The other way, a Chat Completions client on an
-Anthropic target (also Vertex AI, Azure AI Inference and Claude Platform on
+it does on `/v1/responses`; in a stream it arrives with the last chunk and
+is mapped once when the turn finishes, so it cites the last text block.
+The other way, a Chat Completions client on an Anthropic target (also Vertex AI, Azure AI Inference and Claude Platform on
 AWS Claude models) gets web search citations as `message.annotations`
 (`{ type: "url_citation", url_citation: { start_index, end_index, url,
 title } }`, offsets in code points of `content`), and in a stream as a
@@ -185,9 +186,9 @@ carry only the URL and title, and a Messages client gets an empty
 client also gets the raw Anthropic blocks in `content_blocks`, including
 `encrypted_index`, as before; with strict compliance it never sees them.
 Citations from a provider are bounded, since the answer is untrusted: only
-`http:` / `https:` URLs, at most 256 per message, cited text and titles cut
-to 2,048 characters, and a cut never falls inside a pseudonymisation
-placeholder. Output guardrails scan `cited_text` and titles, and
+`http:` / `https:` URLs, at most 256 per message and 1 MiB of cited text and
+titles in total, cited text and titles cut to 2,048 characters, and a cut
+never falls inside a pseudonymisation placeholder. Output guardrails scan `cited_text` and titles, and
 pseudonymisation replaces them in the history sent upstream. Not mapped:
 
 - Perplexity's top-level `citations` (a URL list with no spans): the `[n]`

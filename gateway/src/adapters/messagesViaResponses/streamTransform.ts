@@ -25,7 +25,11 @@ import {
   webSearchBlocks,
   webSearchCitation,
 } from './responseTransform';
-import { MAX_CITATIONS, MAX_CITED_TEXT } from '../responses/webSearchOutput';
+import {
+  CodePointIndex,
+  MAX_CITATIONS,
+  MAX_CITED_TEXT,
+} from '../responses/webSearchOutput';
 
 type BlockType = 'thinking' | 'text' | 'tool_use';
 
@@ -42,12 +46,11 @@ export interface ResponsesToMessagesStreamState {
     itemId: string;
     summaryIndex?: number;
     sentArgs?: boolean;
-    /** Text streamed into a text block, for the cited text of citations. */
-    text?: string;
+    /** Text streamed into a text block, for the cited text of citations
+     * (PS fork #73: with sparse code point offsets, no per-character array) */
+    text?: CodePointIndex;
     /** PS fork (#73): citations seen on this text block */
     citations?: number;
-    /** PS fork (#73): `text` as code points, appended as it streams */
-    chars?: string[];
   } | null;
   hasToolUse: boolean;
   /** Provider that issued the encrypted reasoning (bound into signatures) */
@@ -283,9 +286,7 @@ export function transformResponsesStreamChunk(
       if (!ev.delta) break;
       start(state, events);
       const block = blockFor(state, events, 'text', ev.item_id ?? '');
-      block.text = (block.text ?? '') + ev.delta;
-      block.chars ??= [];
-      for (const ch of ev.delta) block.chars.push(ch);
+      (block.text ??= new CodePointIndex()).append(ev.delta);
       events.push(
         sse('content_block_delta', {
           index: block.index,
@@ -307,17 +308,15 @@ export function transformResponsesStreamChunk(
       // PS fork (#73): bounded per block (the stream is untrusted)
       block.citations = (block.citations ?? 0) + 1;
       if (block.citations > MAX_CITATIONS) break;
-      const chars = block.chars ?? [];
       const cited =
+        block.text &&
         Number.isInteger(a?.start_index) &&
         Number.isInteger(a?.end_index) &&
         a.start_index >= 0
-          ? chars
-              .slice(
-                a.start_index,
-                Math.min(a.end_index, a.start_index + MAX_CITED_TEXT)
-              )
-              .join('')
+          ? block.text.slice(
+              a.start_index,
+              Math.min(a.end_index, a.start_index + MAX_CITED_TEXT)
+            )
           : '';
       const citation = webSearchCitation(a, cited);
       if (citation) {

@@ -48,9 +48,12 @@ import {
   transformStreamChunk,
 } from '../../adapters/messages/streamTransform';
 import {
+  CodePointIndex,
   googleGroundingOutput,
   mergeGroundingMetadata,
 } from '../../adapters/responses/webSearchOutput';
+import { transformChatCompletionsToMessages } from '../../adapters/messages/responseTransform';
+import { transformResponsesToMessages } from '../../adapters/messagesViaResponses/responseTransform';
 
 beforeEach(() => resetHarness());
 afterEach(() => setCentralPolicy(undefined));
@@ -1113,5 +1116,211 @@ describe('citation work stays linear on hostile answers', () => {
     expect(out.annotations.length).toBeLessThanOrEqual(256);
     expect(out.annotations[1]).toMatchObject({ start_index: 6, end_index: 11 });
     expect(ms).toBeLessThan(2000);
+  });
+});
+
+// ── (7) Memory and shared budgets ───────────────────────────────────────────
+
+describe('citation memory and budgets', () => {
+  test('CodePointIndex matches a code point array, across split appends', () => {
+    const pieces = ['ab😀c', '\ud83d', '\ude00é漢字', 'x'.repeat(600), '🚀z'];
+    const idx = new CodePointIndex();
+    for (const p of pieces) idx.append(p);
+    const text = pieces.join('');
+    const cps = Array.from(text);
+    expect(idx.text).toBe(text);
+    expect(idx.length).toBe(cps.length);
+    const bytes = [0];
+    for (const c of cps)
+      bytes.push(bytes[bytes.length - 1] + Buffer.byteLength(c));
+    const units = [0];
+    for (const c of cps) units.push(units[units.length - 1] + c.length);
+    for (let i = 0; i <= cps.length; i++) {
+      expect(idx.unitAt(i)).toBe(units[i]);
+      expect(idx.cpAtByte(bytes[i])).toBe(i);
+      expect(idx.cpAtUnit(units[i])).toBe(i);
+    }
+    expect(idx.cpAtUnit(units[2] + 1)).toBe(-1); // inside a pair
+    expect(idx.cpAtByte(bytes[2] + 1)).toBe(-1); // inside a code point
+    expect(idx.slice(2, 8)).toBe(cps.slice(2, 8).join(''));
+    expect(idx.slice(600, 10_000)).toBe(cps.slice(600).join(''));
+  });
+
+  const chunk = (delta: any, extra: any = {}) =>
+    `data: ${JSON.stringify({
+      id: 'c',
+      object: 'chat.completion.chunk',
+      model: 'm',
+      choices: [{ index: 0, delta, ...extra }],
+    })}`;
+
+  test('a 5M-character stream without citations keeps no per-character arrays', () => {
+    const state: any = createStreamState('m');
+    const piece = '漢字かな'.repeat(2500); // 10k code points
+    for (let i = 0; i < 500; i++)
+      transformStreamChunk(chunk({ content: piece }), state);
+    transformStreamChunk(chunk({}, { finish_reason: 'stop' }), state);
+    expect(state.textIndex.length).toBe(5_000_000);
+    expect(state.textIndex.checkpoints).toBeLessThanOrEqual(
+      5_000_000 / 256 + 2
+    );
+    for (const v of Object.values(state))
+      if (Array.isArray(v)) expect(v.length).toBeLessThan(1000);
+  });
+
+  test('stream grounding over 10 MB with 64 chunks of mismatching supports stays fast', () => {
+    const state = createStreamState('m');
+    const piece = 'abcdefghij'.repeat(100_000); // 1 MB
+    for (let i = 0; i < 10; i++)
+      transformStreamChunk(chunk({ content: piece }), state);
+    const grounding = {
+      groundingChunks: [{ web: { uri: 'https://example.com/', title: 't' } }],
+      groundingSupports: Array.from({ length: 256 }, (_, i) => ({
+        segment: { startIndex: 3, endIndex: 9, text: `missing ${i}` },
+        groundingChunkIndices: [0],
+      })),
+    };
+    const t0 = Date.now();
+    for (let i = 0; i < 64; i++)
+      transformStreamChunk(chunk({}, { groundingMetadata: grounding }), state);
+    transformStreamChunk(chunk({}, { finish_reason: 'stop' }), state);
+    expect(Date.now() - t0).toBeLessThan(5000);
+  });
+
+  test('googleGroundingOutput over 10 MB with 256 mismatching supports stays fast', () => {
+    const text = 'abcdefghij'.repeat(1_000_000);
+    const grounding = {
+      groundingChunks: Array.from({ length: 64 }, (_, i) => ({
+        web: { uri: `https://example.com/${i}`, title: 't' },
+      })),
+      groundingSupports: Array.from({ length: 256 }, (_, i) => ({
+        segment: { startIndex: 3, endIndex: 9, text: `missing ${i}` },
+        groundingChunkIndices: [i % 64],
+      })),
+    };
+    const t0 = Date.now();
+    const out = googleGroundingOutput(grounding, text, false);
+    expect(out.annotations).toEqual([]);
+    expect(Date.now() - t0).toBeLessThan(5000);
+  });
+
+  const nestedChat = (length: number) =>
+    Array.from({ length: 256 }, (_, i) => ({
+      type: 'url_citation',
+      url_citation: {
+        start_index: i,
+        end_index: length - i,
+        url: `https://example.com/${i}`,
+        title: 't',
+      },
+    }));
+
+  test('one budget across choices: at most 256 citations per Messages response', () => {
+    const text = 'x'.repeat(10_000);
+    const choice = (index: number) => ({
+      index,
+      message: {
+        role: 'assistant',
+        content: text,
+        annotations: nestedChat(text.length),
+      },
+      finish_reason: 'stop',
+    });
+    const msg: any = transformChatCompletionsToMessages(
+      {
+        id: 'c',
+        object: 'chat.completion',
+        created: 1,
+        model: 'm',
+        choices: Array.from({ length: 40 }, (_, i) => choice(i)),
+        usage: USAGE,
+      } as any,
+      200,
+      'openai'
+    );
+    const n = msg.content.reduce(
+      (k: number, b: any) => k + (b.citations?.length ?? 0),
+      0
+    );
+    expect(n).toBeGreaterThan(0);
+    expect(n).toBeLessThanOrEqual(256);
+  });
+
+  test('one budget across output_text parts on the Responses route', () => {
+    const text = 'x'.repeat(10_000);
+    const flat = nestedChat(text.length).map((a) => ({
+      type: 'url_citation',
+      ...a.url_citation,
+    }));
+    const msg: any = transformResponsesToMessages(
+      {
+        id: 'r',
+        model: 'm',
+        status: 'completed',
+        output: Array.from({ length: 40 }, (_, i) => ({
+          id: `msg_${i}`,
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text, annotations: flat }],
+        })),
+        usage: {},
+      },
+      200,
+      'openai'
+    );
+    const n = msg.content.reduce(
+      (k: number, b: any) => k + (b.citations?.length ?? 0),
+      0
+    );
+    expect(n).toBeGreaterThan(0);
+    expect(n).toBeLessThanOrEqual(256);
+  });
+
+  test('the cited text budget is shared too', () => {
+    const text = 'y'.repeat(4000);
+    // cited text is cut to 2,048: the third citation finds the budget spent
+    const budget = { count: 1000, chars: 3000 };
+    const blocks = citedTextBlocks(
+      text,
+      [
+        {
+          type: 'url_citation',
+          start_index: 0,
+          end_index: 4000,
+          url: DOC_URL,
+          title: '',
+        },
+      ],
+      budget
+    );
+    const more = citedTextBlocks(
+      text,
+      [
+        {
+          type: 'url_citation',
+          start_index: 0,
+          end_index: 4000,
+          url: DOC_URL,
+          title: '',
+        },
+      ],
+      budget
+    );
+    expect(blocks[0].citations).toHaveLength(1);
+    expect(more[0].citations).toHaveLength(1);
+    const last = citedTextBlocks(
+      text,
+      [
+        {
+          type: 'url_citation',
+          start_index: 0,
+          end_index: 4000,
+          url: DOC_URL,
+          title: '',
+        },
+      ],
+      budget
+    );
+    expect(last[0].citations).toBeUndefined();
   });
 });

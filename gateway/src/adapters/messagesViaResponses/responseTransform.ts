@@ -23,6 +23,7 @@ import {
 import { NormalizedUsage, toMessagesError, toMessagesUsage } from '../shared';
 import { encodeReasoningSignature } from './reasoningSignature';
 import {
+  CodePointIndex,
   MAX_CITATIONS,
   capCitedText,
   isWebUrl,
@@ -176,18 +177,22 @@ export function webSearchCitation(
  * Chat Completions route (chatCitations.ts) shares this. At most
  * MAX_CITATIONS annotations are used and at most MAX_CITATIONS citations
  * are written across all blocks (nested spans would otherwise repeat each
- * citation per segment), and no cut falls inside a `⟦…⟧`
+ * citation per segment; pass one `budget` for every part of a message),
+ * and no cut falls inside a `⟦…⟧`
  * pseudonymisation placeholder (a span is widened to cover it), so the
  * placeholder can still be restored.
  */
 export function citedTextBlocks(
   text: string,
-  annotations: unknown
+  annotations: unknown,
+  budget: CitationBudget = newCitationBudget()
 ): Record<string, any>[] {
-  const chars = Array.from(text);
+  if (!Array.isArray(annotations) || !annotations.length)
+    return [{ type: 'text', text }];
+  const idx = new CodePointIndex(text);
   const spans: { start: number; end: number; a: any }[] = [];
-  const placeholders = placeholderRanges(chars);
-  for (const a of Array.isArray(annotations) ? annotations : []) {
+  let placeholders: [number, number][] | undefined;
+  for (const a of annotations) {
     if (spans.length >= MAX_CITATIONS) break;
     if (
       a?.type !== 'url_citation' ||
@@ -195,10 +200,11 @@ export function citedTextBlocks(
       !Number.isInteger(a.start_index) ||
       !Number.isInteger(a.end_index) ||
       a.start_index < 0 ||
-      a.end_index > chars.length ||
+      a.end_index > idx.length ||
       a.start_index >= a.end_index
     )
       continue;
+    placeholders ??= placeholderRanges(text);
     spans.push({
       start: snapOut(placeholders, a.start_index, false),
       end: snapOut(placeholders, a.end_index, true),
@@ -206,27 +212,27 @@ export function citedTextBlocks(
     });
   }
   if (!spans.length) return [{ type: 'text', text }];
-  const cuts = new Set<number>([0, chars.length]);
+  const cuts = new Set<number>([0, idx.length]);
   for (const sp of spans) {
     cuts.add(sp.start);
     cuts.add(sp.end);
   }
   const points = [...cuts].sort((x, y) => x - y);
   const blocks: Record<string, any>[] = [];
-  let budget = MAX_CITATIONS;
   for (let i = 0; i + 1 < points.length; i++) {
     const [from, to] = [points[i], points[i + 1]];
-    const segment = chars.slice(from, to).join('');
+    const segment = idx.slice(from, to);
     const citations: Record<string, any>[] = [];
     const urls = new Set<string>();
     for (const { start, end, a } of spans) {
-      if (budget <= 0) break;
+      if (budget.count <= 0 || budget.chars <= 0) break;
       if (start > from || end < to || urls.has(a.url)) continue;
       const c = webSearchCitation(a, segment);
       if (c) {
         urls.add(a.url);
         citations.push(c);
-        budget--;
+        budget.count--;
+        budget.chars -= c.cited_text.length + (c.title?.length ?? 0);
       }
     }
     const last = blocks[blocks.length - 1];
@@ -244,18 +250,37 @@ export function citedTextBlocks(
 }
 
 /**
- * PS fork (#73): code point ranges [start, end) of `⟦…⟧` runs (at most 64
- * code points; pseudonymisation placeholders), in order.
+ * PS fork (#73): what one Messages response may still spend on citations,
+ * shared by all of its choices / output_text parts: MAX_CITATIONS
+ * citations and MAX_CITATION_CHARS UTF-16 units of cited text and titles.
  */
-function placeholderRanges(chars: string[]): [number, number][] {
+export interface CitationBudget {
+  count: number;
+  chars: number;
+}
+export const MAX_CITATION_CHARS = 1 << 20;
+export function newCitationBudget(): CitationBudget {
+  return { count: MAX_CITATIONS, chars: MAX_CITATION_CHARS };
+}
+
+/**
+ * PS fork (#73): code point ranges [start, end) of `⟦…⟧` runs (at most 64
+ * code points; pseudonymisation placeholders), in order. One pass over the
+ * text, no per-character array.
+ */
+function placeholderRanges(text: string): [number, number][] {
   const out: [number, number][] = [];
   let open = -1;
-  for (let i = 0; i < chars.length; i++) {
-    if (chars[i] === '⟦') open = i;
-    else if (chars[i] === '⟧' && open >= 0) {
-      if (i - open < 64) out.push([open, i + 1]);
+  let cp = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c >= 0xdc00 && c <= 0xdfff) continue; // second half of a pair
+    if (c === 0x27e6) open = cp;
+    else if (c === 0x27e7 && open >= 0) {
+      if (cp - open < 64) out.push([open, cp + 1]);
       open = -1;
     }
+    cp++;
   }
   return out;
 }
@@ -300,6 +325,8 @@ export function transformResponsesToMessages(
   const content: ContentBlock[] = [];
   let hasToolUse = false;
   let webSearches = 0;
+  // PS fork (#73): one citation budget for the whole message
+  const budget = newCitationBudget();
   for (const item of response?.output || []) {
     switch (item?.type) {
       case 'reasoning': {
@@ -325,7 +352,8 @@ export function transformResponsesToMessages(
             content.push(
               ...(citedTextBlocks(
                 text,
-                part.type === 'output_text' ? part.annotations : undefined
+                part.type === 'output_text' ? part.annotations : undefined,
+                budget
               ) as any[])
             );
           }

@@ -25,6 +25,7 @@ import { flatUrlCitations } from '../chatCitations';
 import {
   MAX_CITATIONS,
   MAX_CITED_TEXT,
+  CodePointIndex,
   UrlCitation,
   googleGroundingOutput,
   mergeGroundingMetadata,
@@ -68,13 +69,16 @@ interface StreamState {
   hasToolUse: boolean;
   finishReason: string | null;
   stopReason: string | null;
-  /** PS fork (#73): the message content streamed so far (citation spans) */
-  text: string;
-  /** PS fork (#73): `text` as code points, appended as it streams */
-  chars: string[];
-  /** PS fork (#73): grounding annotations, recomputed when grounding arrives */
+  /**
+   * PS fork (#73): the message content streamed so far, with sparse code
+   * point offsets (citation spans); no per-character arrays
+   */
+  textIndex: CodePointIndex;
+  /** PS fork (#73): grounding annotations, mapped once when the turn ends */
   groundingAnnotations: UrlCitation[];
-  groundingDirty: boolean;
+  groundingDone: boolean;
+  /** PS fork (#73): the turn is finishing (finish_reason or [DONE]) */
+  finishing: boolean;
   /** PS fork (#73): code point offset in `text` where the open text block starts */
   textBlockStart: number;
   /** PS fork (#73): url_citation annotations seen in the stream */
@@ -103,20 +107,21 @@ function sse(event: string, data: Record<string, unknown>): string {
 function flushCitations(state: StreamState, events: string[]) {
   const block = state.openBlock;
   if (block?.type !== 'text') return;
-  // Grounding is mapped once per grounding chunk (it comes with the last
-  // text), not on every block close
-  if (state.groundingDirty) {
-    state.groundingDirty = false;
+  // Grounding comes with the last chunk: it is mapped once, when the turn
+  // finishes (on the last text block's close), against the whole text
+  if (state.finishing && state.grounding.length && !state.groundingDone) {
+    state.groundingDone = true;
     state.groundingAnnotations = googleGroundingOutput(
       mergeGroundingMetadata(state.grounding),
-      state.text,
-      false
+      state.textIndex.text,
+      false,
+      state.textIndex
     ).annotations;
   }
   if (!state.annotations.length && !state.groundingAnnotations.length) return;
   if (state.sentCitations.size >= MAX_CITATIONS) return;
-  const chars = state.chars;
-  const blockEnd = chars.length;
+  const idx = state.textIndex;
+  const blockEnd = idx.length;
   const candidates = state.annotations
     .concat(state.groundingAnnotations)
     .slice(0, MAX_CITATIONS);
@@ -129,7 +134,7 @@ function flushCitations(state: StreamState, events: string[]) {
     if (state.sentCitations.size >= MAX_CITATIONS) break;
     const citation = webSearchCitation(
       a,
-      chars.slice(from, Math.min(to, from + MAX_CITED_TEXT)).join('')
+      idx.slice(from, Math.min(to, from + MAX_CITED_TEXT))
     );
     if (!citation) continue;
     state.sentCitations.add(key);
@@ -218,6 +223,7 @@ export function transformStreamChunk(
     state.completed = true;
 
     const events: string[] = [];
+    state.finishing = true;
     closeOpenBlock(state, events);
     flushBufferedTools(state, events);
     state.stopReason = toAnthropicStopReason(
@@ -369,11 +375,10 @@ export function transformStreamChunk(
   // Text
   if (typeof delta?.content === 'string' && delta.content) {
     if (state.openBlock?.type !== 'text') {
-      state.textBlockStart = state.chars.length;
+      state.textBlockStart = state.textIndex.length;
     }
     const index = ensureBlock(state, events, 'text');
-    state.text += delta.content;
-    for (const ch of delta.content) state.chars.push(ch);
+    state.textIndex.append(delta.content);
     events.push(
       sse('content_block_delta', {
         index,
@@ -390,7 +395,6 @@ export function transformStreamChunk(
   }
   if (isRecord(choice?.groundingMetadata) && state.grounding.length < 64) {
     state.grounding.push(choice.groundingMetadata);
-    state.groundingDirty = true;
   }
 
   // Tool calls
@@ -450,6 +454,7 @@ export function transformStreamChunk(
       state.finishReason,
       state.hasToolUse
     );
+    state.finishing = true;
     closeOpenBlock(state, events);
     flushBufferedTools(state, events);
   }
@@ -478,10 +483,10 @@ export function createStreamState(requestedModel?: unknown): StreamState {
     hasToolUse: false,
     finishReason: null,
     stopReason: null,
-    text: '',
-    chars: [],
+    textIndex: new CodePointIndex(),
     groundingAnnotations: [],
-    groundingDirty: false,
+    groundingDone: false,
+    finishing: false,
     textBlockStart: 0,
     annotations: [],
     grounding: [],

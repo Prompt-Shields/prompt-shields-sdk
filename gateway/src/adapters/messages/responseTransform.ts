@@ -29,7 +29,10 @@ import {
   toMessagesUsage,
 } from '../shared';
 import { choiceUrlCitations } from '../chatCitations';
-import { citedTextBlocks } from '../messagesViaResponses/responseTransform';
+import {
+  citedTextBlocks,
+  newCitationBudget,
+} from '../messagesViaResponses/responseTransform';
 
 // Anthropic stop reasons a non-strict provider may already return as-is
 const NATIVE_STOP_REASONS = new Set<string>(
@@ -102,6 +105,8 @@ export function transformChatCompletionsToMessages(
   // Process choices. PS fork (#73): the provider's arrays may hold null or
   // badly typed entries; those are skipped, never dereferenced.
   const choices: unknown[] = Array.isArray(body.choices) ? body.choices : [];
+  // PS fork (#73): one citation budget across all choices
+  const citationBudget = newCitationBudget();
   for (const choice of choices) {
     if (!isRecord(choice)) continue;
     const msg: Record<string, any> = isRecord(choice.message)
@@ -175,7 +180,8 @@ export function transformChatCompletionsToMessages(
       textBlocks.push(
         ...(citedTextBlocks(
           text,
-          choiceUrlCitations(msg.annotations, choice.groundingMetadata, text)
+          choiceUrlCitations(msg.annotations, choice.groundingMetadata, text),
+          citationBudget
         ) as TextBlock[])
       );
     }
