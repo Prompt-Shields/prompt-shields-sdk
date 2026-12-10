@@ -455,6 +455,56 @@ tests:
           path: data.PS_VIRTUAL_KEYS_REDIS_URL
           value: redis://redis:6379/2
 
+  - it: renders the virtual key batch input cap and Redis timeout only when set
+    template: templates/configmap.yaml
+    documentIndex: 0
+    set:
+      gateway.virtualKeys.enabled: true
+      gateway.virtualKeys.batchInputMaxBytes: 524288000
+      gateway.virtualKeys.batchDefaultOutputTokens: 8192
+      gateway.virtualKeys.redis.timeoutMs: 500
+    asserts:
+      - equal:
+          path: data.PS_VIRTUAL_KEYS_BATCH_DEFAULT_OUTPUT_TOKENS
+          value: "8192"
+      - equal:
+          path: data.PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES
+          value: "524288000"
+      - equal:
+          path: data.PS_VIRTUAL_KEYS_REDIS_TIMEOUT_MS
+          value: "500"
+
+  - it: leaves the virtual key batch input cap and Redis timeout to the gateway by default
+    template: templates/configmap.yaml
+    documentIndex: 0
+    set:
+      gateway.virtualKeys.enabled: true
+    asserts:
+      - notExists:
+          path: data.PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES
+      - notExists:
+          path: data.PS_VIRTUAL_KEYS_REDIS_TIMEOUT_MS
+      - notExists:
+          path: data.PS_VIRTUAL_KEYS_BATCH_DEFAULT_OUTPUT_TOKENS
+
+  - it: refuses a virtual key batch input cap that is not a positive integer
+    template: templates/configmap.yaml
+    set:
+      gateway.virtualKeys.enabled: true
+      gateway.virtualKeys.batchInputMaxBytes: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: "gateway.virtualKeys.batchInputMaxBytes must be a positive integer"
+
+  - it: refuses a virtual key batch input cap above the largest safe integer
+    template: templates/configmap.yaml
+    set:
+      gateway.virtualKeys.enabled: true
+      gateway.virtualKeys.batchInputMaxBytes: 9007199254740993
+    asserts:
+      - failedTemplate:
+          errorPattern: "gateway.virtualKeys.batchInputMaxBytes must be a positive integer"
+
   - it: refuses a virtual key cache longer than 30 s
     template: templates/configmap.yaml
     set:

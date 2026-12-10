@@ -30,7 +30,10 @@ const EXPANSIONS: Record<string, string[]> = {
 
 /** Hono path syntax to an OpenAPI path template. */
 export function toOpenApiPath(honoPath: string): string {
-  const segments = honoPath.split('/');
+  // A trailing-slash alias (`/v1/batches/`) is the documented operation.
+  const segments = (
+    honoPath.length > 1 ? honoPath.replace(/\/$/, '') : honoPath
+  ).split('/');
   return segments
     .map((segment, i) => {
       if (segment === '*') return i === segments.length - 1 ? '{path}' : '{id}';

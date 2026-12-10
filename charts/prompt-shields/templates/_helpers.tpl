@@ -314,6 +314,11 @@ lifecycle:
 {{- if or (lt $secs 0.0) (gt $secs 30.0) -}}
 {{- fail "gateway.virtualKeys.cacheSeconds must be 0-30" -}}
 {{- end -}}
+{{- range $name, $v := dict "batchInputMaxBytes" $vk.batchInputMaxBytes "batchDefaultOutputTokens" $vk.batchDefaultOutputTokens "redis.timeoutMs" $vk.redis.timeoutMs -}}
+{{- if and (ne (toString $v) "") (or (not (regexMatch "^[1-9][0-9]*$" (toString (int64 $v)))) (gt (float64 $v) 9007199254740991.0)) -}}
+{{- fail (printf "gateway.virtualKeys.%s must be a positive integer up to 9007199254740991" $name) -}}
+{{- end -}}
+{{- end -}}
 {{- if and $vk.redis.url $vk.redis.existingSecret -}}
 {{- fail "set one of gateway.virtualKeys.redis.url and gateway.virtualKeys.redis.existingSecret" -}}
 {{- end -}}

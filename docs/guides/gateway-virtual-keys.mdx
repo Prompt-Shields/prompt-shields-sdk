@@ -20,9 +20,10 @@ allowlists, rate limits and a budget on the key itself, pools with
 provider's credentials (health shared between replicas through Redis),
 telemetry attribution and the serving credential's fingerprint, configs
 (fallback, loadbalance, conditional) with each target on its own provider's
-pool credentials, `allowed_models` on batches, batch creation counted
-against the key's limits, files, batches and other provider objects private
-to the key that created them. `/v1/realtime` refuses virtual keys.
+pool credentials, `allowed_models` on batches, batch creation and batch
+tokens counted against the key's limits, files, batches and other provider
+objects private to the key that created them. `/v1/realtime` refuses
+virtual keys.
 </Note>
 
 ## 1. Store provider keys in the vault
@@ -114,11 +115,13 @@ curl -X POST "$COLLECTOR/api/v1/admin/api-keys" \
 | `PS_VIRTUAL_KEYS_CACHE_SECONDS` | `30` | How long a replica caches an answer, active or not (0-30) |
 | `PS_VIRTUAL_KEYS_REDIS_URL` | `PS_RATELIMIT_REDIS_URL`, `PS_BUDGET_REDIS_URL`, `REDIS_CONNECTION_STRING` | The Redis replicas share pool credential health through; none: per replica |
 | `PS_VIRTUAL_KEYS_OBJECT_ISOLATION` | `true` | Keep provider objects private to the virtual key that created them (`false`: every key on a credential reaches its objects, as before) |
-| `PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES` | `209715200` (200 MiB) | The largest batch input file the gateway reads to check `allowed_models`; a larger one refuses the batch (502) |
+| `PS_VIRTUAL_KEYS_REDIS_TIMEOUT_MS` | `250` | Per-command timeout of that Redis |
+| `PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES` | `209715200` (200 MiB) | The largest batch input file the gateway reads to check `allowed_models` and the objects its lines reference, or to count a batch's tokens against `tpd`; a larger one refuses the batch (502) |
+| `PS_VIRTUAL_KEYS_BATCH_DEFAULT_OUTPUT_TOKENS` | `32768` | Output tokens counted against `tpd` for a batch line that sets no max tokens (times its `n`) |
 
 Helm: `gateway.virtualKeys` (`enabled`, `cacheSeconds`, `allowHttp`,
-`redis.url` / `redis.existingSecret`); put `PS_VIRTUAL_KEYS_API_KEY` in
-the gateway Secret.
+`batchInputMaxBytes`, `batchDefaultOutputTokens`, `redis.url` / `redis.existingSecret`,
+`redis.timeoutMs`); put `PS_VIRTUAL_KEYS_API_KEY` in the gateway Secret.
 
 Collector: `PS_VIRTUAL_KEY_CREDENTIAL_CACHE_SECONDS` (default 300) is how
 long a decrypted credential stays in the collector's memory. Each decrypt
@@ -186,8 +189,57 @@ A provider the pool has no credential for: 403
 ### Batches and files
 
 Creating a batch (`POST /v1/batches`) counts as one request against the
-key's own `rate_limits` (its tokens run later, at the provider, and are not
-counted; policy rules still do not count batches). With `allowed_models`:
+key's own `rate_limits` (`rpm`, and `concurrency` while the create call
+runs; policy rules still do not count batches).
+
+**Batch tokens and `tpd`.** When the key has a `tpd` limit, the batch's
+tokens are counted against it, by estimate, when the batch is created:
+
+- **OpenAI, Azure OpenAI:** the gateway first reads what the key's `tpd`
+  counter has left: nothing left refuses the batch (429) without reading
+  the file. Then it reads the input file (as for `allowed_models` below,
+  with the same size limit) and estimates every line. Every line must call
+  the batch's own `endpoint` (400 `virtual_key_batch_input_invalid`
+  otherwise). A line's input is its whole `body` at four characters a
+  token, so tools, images (by the length of their URL or data URI), instructions and `response_format` count (tokens a provider adds server-side, such as built-in tools' prompts, are not); on a
+  generative endpoint (anything but embeddings and moderations) its output
+  is the largest of its `max_tokens`, `max_completion_tokens` and `max_output_tokens`,
+  or, when it sets none, `PS_VIRTUAL_KEYS_BATCH_DEFAULT_OUTPUT_TOKENS`
+  (default 32768, a deliberately high ceiling), times its `n`. Reading
+  stops as soon as the running estimate passes what is left: 429
+  `rate_limit_exceeded` (`limit: "tpd"`), nothing charged or created.
+  Otherwise the sum is charged before the batch is created; if it no
+  longer fits (another call took the room meanwhile), the same 429. If the
+  provider then refuses the create, the tokens are given back. The
+  estimate stays charged otherwise: providers report a batch's usage when
+  it ends, if at all, and the gateway does not see that moment, so it is
+  not corrected to actual usage. Set `max_tokens` on each line to be
+  charged less than the ceiling. A file that cannot be read: 502
+  `virtual_key_batch_input_unverified`. `POST /v1/batches/` (trailing
+  slash) is the same route.
+- **Bedrock, Vertex AI, Cohere:** the input sits in S3, GCS or a Cohere
+  dataset that the gateway cannot read, so its tokens cannot be counted. A
+  key with `tpd` is refused there (403
+  `virtual_key_batch_tokens_uncountable`); use a key without `tpd` (with a
+  budget or `allowed_models` instead) for those batches.
+
+`tpm` does not count batch tokens: a batch runs at the provider over up to
+a day, not within any minute, and charging it to `tpm` would refuse every
+batch larger than one minute's allowance or block the key's live traffic
+for minutes. A key with only `rpm`, `tpm` or `concurrency` reads no file
+for this.
+
+A key with `tpd` is also refused (403 `virtual_key_tpd_unmetered_route`)
+where provider work starts that no token counter sees: fine-tuning job
+creation (`POST /v1/fine_tuning/jobs`), and on the pass-through proxy
+(`/v1/proxy/*` and other `/v1/*` POSTs) any path that names a batch or an
+asynchronous job (`batches`, `messages/batches`, Bedrock
+`model-invocation-job` and `model-customization-jobs`, Vertex AI
+`batchPredictionJobs` and `tuningJobs`, Gemini `:batch*`, Cohere
+`embed-jobs`, fine-tunes), however the path is spelled (`/v1/batches//`, `/v1/batches/x`, `/v1/fine_tuning//jobs` included; only `/v1/batches[/]` itself, which is counted, and the batch and fine-tuning job cancel routes pass). The match is deliberately broad; model calls
+through the proxy are counted per call as usual.
+
+With `allowed_models`:
 
 - **OpenAI, Azure OpenAI:** before the batch is created, the gateway reads
   the input file from the provider with the pool credential the batch will

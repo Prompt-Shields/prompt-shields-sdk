@@ -239,7 +239,7 @@ describe('files', () => {
 describe('batches', () => {
   const BATCH = {
     input_file_id: 'file-a1',
-    endpoint: '/v1/chat/completions',
+    endpoint: '/v1/responses',
     completion_window: '24h',
   };
   const lines = (...bodies: object[]) =>
