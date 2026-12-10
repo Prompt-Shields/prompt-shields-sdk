@@ -17,6 +17,17 @@
  * longer than MAX_LINE_BYTES) the batch is
  * refused too (502 `virtual_key_batch_input_unverified`), without the
  * provider's body. The file content is never kept, logged or forwarded.
+ *
+ * The same read counts the batch's tokens for a key with a tpd limit
+ * (psRateLimit BATCH_TOKEN_CHARGE_KEY), with or without `allowed_models`:
+ * each line is estimated as the call it describes (psRateLimit
+ * estimateTokens on the line's `url` and `body`: input estimate plus
+ * max_tokens, or the default output allowance on generative endpoints),
+ * and the sum is charged to the key's tpd counter before the batch is
+ * created; one that does not fit refuses the batch (429). For such a key,
+ * batch providers whose input the gateway cannot read (Bedrock's S3,
+ * Vertex AI's GCS, Cohere's datasets) are refused (403
+ * `virtual_key_batch_tokens_uncountable`; batchTokensUncountable).
  */
 import { Context } from 'hono';
 import { env } from 'hono/adapter';
@@ -28,6 +39,12 @@ import { stripPSInternalHeaders } from '../utils/psInternalHeaders';
 import { assertProxyURLOrigin } from './services/providerContext';
 import { errorBody } from '../middlewares/psOidc/identity';
 import { modelAllowed } from '../middlewares/psVirtualKeys/pool';
+import { BATCH_FILE_PROVIDERS } from '../middlewares/psVirtualKeys';
+import {
+  BatchTokenCharge,
+  batchTokenChargeOf,
+  estimateTokens,
+} from '../middlewares/psRateLimit';
 
 export const DEFAULT_BATCH_INPUT_MAX_BYTES = 200 * 1024 * 1024;
 const READ_TIMEOUT_MS = 60_000;
@@ -51,15 +68,62 @@ const denied = (c: Context, message: string) =>
   );
 
 /**
+ * The batch's tokens to charge on a create by a virtual key with a tpd
+ * limit (psRateLimit sets the charge), or undefined.
+ */
+export function batchTokenCharge(
+  c: Context,
+  fn: string
+): BatchTokenCharge | undefined {
+  return fn === 'createBatch' ? batchTokenChargeOf(c) : undefined;
+}
+
+/**
+ * A 403 for a batch create whose tokens must be counted (batchTokenCharge)
+ * on a provider whose input file the gateway cannot read, else undefined.
+ */
+export function batchTokensUncountable(
+  c: Context,
+  provider: string | undefined,
+  fn: string
+): Response | undefined {
+  if (!batchTokenCharge(c, fn)) return undefined;
+  if (BATCH_FILE_PROVIDERS.has((provider ?? '').toLowerCase()))
+    return undefined;
+  return c.json(
+    errorBody(
+      "This virtual key has a tokens-per-day limit, and this provider's batch input cannot be read to count its tokens",
+      'permission_error',
+      'virtual_key_batch_tokens_uncountable'
+    ),
+    403
+  );
+}
+
+/** The estimated tokens of one batch input line (the call it describes). */
+export function batchLineTokens(line: any): number {
+  let url =
+    typeof line?.url === 'string' && line.url
+      ? line.url
+      : '/v1/chat/completions';
+  // Azure OpenAI's lines name the path without /v1.
+  if (!url.startsWith('/v1/'))
+    url = `/v1${url.startsWith('/') ? '' : '/'}${url}`;
+  return estimateTokens(url.split('?')[0], line?.body);
+}
+
+/**
  * A Response refusing the batch, or undefined when every line of its input
- * file names a model in `allowed`. `providerOption` carries the pool
+ * file names a model in `allowed` (null: any model) and, with `charge`, the
+ * batch's estimated tokens were charged. `providerOption` carries the pool
  * credential the batch is about to be created with.
  */
 export async function batchInputDenied(
   c: Context,
   providerOption: Options,
   requestBody: unknown,
-  allowed: string[]
+  allowed: string[] | null,
+  charge?: BatchTokenCharge
 ): Promise<Response | undefined> {
   // What goes upstream: the body with the target's override_params on top
   // (RequestContext.params), so an override cannot swap the file checked.
@@ -77,19 +141,28 @@ export async function batchInputDenied(
       ),
       400
     );
+  let tokens = 0;
   try {
     let line = 0;
     let bad: string | undefined;
     await forEachLine(c, providerOption, fileId, (text) => {
       line++;
       if (!text.trim()) return true;
-      let model: unknown;
+      let parsed: any;
       try {
-        model = JSON.parse(text)?.body?.model;
+        parsed = JSON.parse(text);
       } catch {
+        if (allowed === null) {
+          // Only counting: the provider refuses the line; count its size.
+          tokens += Math.ceil(text.length / 4);
+          return true;
+        }
         bad = `Line ${line} of the batch input file is not JSON`;
         return false;
       }
+      tokens += batchLineTokens(parsed);
+      if (allowed === null) return true;
+      const model: unknown = parsed?.body?.model;
       if (typeof model !== 'string' || !model) {
         bad = `Line ${line} of the batch input file names no model`;
         return false;
@@ -100,20 +173,21 @@ export async function batchInputDenied(
       }
       return true;
     });
-    return bad === undefined ? undefined : denied(c, bad);
+    if (bad !== undefined) return denied(c, bad);
   } catch (e: any) {
     console.warn(
       `[PS virtual keys] batch input file not verified: ${String(e?.message ?? e).slice(0, 200)}`
     );
     return c.json(
       errorBody(
-        "The batch input file could not be read to check it against the virtual key's allowed_models",
+        "The batch input file could not be read to check it against the virtual key's allowed_models or token limits",
         'server_error',
         'virtual_key_batch_input_unverified'
       ),
       502
     );
   }
+  return charge ? charge(tokens) : undefined;
 }
 
 /** Streams the file's content line by line until `visit` returns false. */

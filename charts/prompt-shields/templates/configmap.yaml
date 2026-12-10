@@ -59,6 +59,12 @@ data:
   {{- with $vk.redis.url }}
   PS_VIRTUAL_KEYS_REDIS_URL: {{ . | quote }}
   {{- end }}
+  {{- if ne (toString $vk.batchInputMaxBytes) "" }}
+  PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES: {{ toString (int64 $vk.batchInputMaxBytes) | quote }}
+  {{- end }}
+  {{- if ne (toString $vk.redis.timeoutMs) "" }}
+  PS_VIRTUAL_KEYS_REDIS_TIMEOUT_MS: {{ toString (int64 $vk.redis.timeoutMs) | quote }}
+  {{- end }}
   {{- end }}
   {{- if .Values.gateway.routePolicy }}
   PS_ROUTE_POLICY_FILE: /etc/prompt-shields/route-policy/route-policy.json

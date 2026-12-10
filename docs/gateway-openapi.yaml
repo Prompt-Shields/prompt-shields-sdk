@@ -2825,8 +2825,12 @@ components:
         `rate_limits` section, or `PS_RATE_LIMITS`): `error.code` is
         `rate_limit_exceeded` with the rule's `rule_id`, `scope` and `limit`
         (`rpm`, `tpm`, `tpd` or `concurrency`). No `Retry-After` when the
-        request's estimated tokens exceed the limit on their own. Also an
-        OIDC group's rate limit, or a provider's own 429 passed through.
+        request's estimated tokens exceed the limit on their own. Also a
+        virtual key's own limits (`rule_id` `virtual-key`, scope
+        `virtual_key`; on `POST /v1/batches`, `limit: tpd` when the batch's
+        estimated tokens do not fit), a budget (`budget_exceeded`,
+        `budget_downgrade_unavailable`), an OIDC group's rate limit, or a
+        provider's own 429 passed through.
       headers:
         Retry-After:
           description: Seconds until the call would fit
@@ -3106,10 +3110,99 @@ components:
             param:
               type: [string, 'null']
             code:
+              description: |
+                A code the gateway issues itself (`GatewayErrorCode`), or,
+                on an error passed through from the provider, the
+                provider's own code (any string, or null).
               type: [string, 'null']
-              description: e.g. `unsupported_guardrail`
           additionalProperties: true
       additionalProperties: true
+    GatewayErrorCode:
+      type: string
+      description: |
+        `error.code` values the gateway issues itself (never a provider's).
+        Provider errors passed through keep the provider's own codes.
+
+        Virtual keys (`PS_VIRTUAL_KEYS_ENABLED`, docs/guides/gateway-virtual-keys.mdx):
+        - `invalid_virtual_key` (401): unknown, revoked or expired key.
+        - `virtual_keys_misconfigured` (500): the gateway's virtual-key
+          settings are invalid.
+        - `virtual_key_resolution_unavailable` (503): the collector could
+          not resolve the key (fail closed; `Retry-After`).
+        - `virtual_key_header_mode_only` (400): `x-portkey-custom-host` or a
+          URL-valued `x-portkey-*` header with a virtual key.
+        - `virtual_key_config_not_allowed` (400): an `x-portkey-config` that
+          fails validation with a virtual key (custom host or URL-like key,
+          caller credentials, hooks or guardrails, `override_params` other
+          than `model`, more than 10 targets, a 2xx in `on_status_codes`,
+          `retry.attempts` over the maximum).
+        - `virtual_key_unsupported_route` (400): `/v1/realtime`.
+        - `provider_required` (400): the pool holds several providers and
+          the call names none.
+        - `virtual_key_no_credentials` (503): the pool has no usable
+          credential.
+        - `virtual_key_provider_not_allowed` (403): a provider the pool has
+          no credential for.
+        - `virtual_key_model_not_allowed` (403): a model outside the key's
+          `allowed_models` (also a batch input line, or an endpoint whose
+          model cannot be checked).
+        - `virtual_key_credentials_rejected` (502): the provider rejected
+          every pool credential tried (its body is not passed on).
+        - `virtual_key_batch_input_invalid` (400): a batch without a valid
+          `input_file_id`.
+        - `virtual_key_batch_input_unverified` (502): the batch input file
+          could not be read to check `allowed_models` or count tokens.
+        - `virtual_key_batch_tokens_uncountable` (403): a key with a `tpd`
+          limit creating a batch on a provider whose input the gateway
+          cannot read (Bedrock, Vertex AI, Cohere).
+        - `virtual_key_budget_unmetered_route` (403): a key whose budget
+          can block or downgrade, on a route the budget does not meter.
+
+        Budgets and rate limits:
+        - `budget_exceeded` (429), `budget_downgrade_unavailable` (429: a
+          downgrade is needed but the call's config overrides the model),
+          `budget_store_unavailable` (503).
+        - `rate_limit_exceeded` (429), `rate_limit_store_unavailable` (503).
+
+        Identity and policy:
+        - `missing_token`, `invalid_token` (401), `policy_denied` (403),
+          `idp_unavailable` (503), `oidc_misconfigured` (500) with
+          `PS_OIDC_ENABLED`.
+        - `policy_violation` (403): the routing data policy refuses the call.
+        - `no_available_candidate` (503): every routed candidate's circuit
+          breaker is open.
+        - `unsupported_guardrail` (400), `ps_guardrail_denied` (guardrail
+          policy block).
+      enum:
+        - invalid_virtual_key
+        - virtual_keys_misconfigured
+        - virtual_key_resolution_unavailable
+        - virtual_key_header_mode_only
+        - virtual_key_config_not_allowed
+        - virtual_key_unsupported_route
+        - provider_required
+        - virtual_key_no_credentials
+        - virtual_key_provider_not_allowed
+        - virtual_key_model_not_allowed
+        - virtual_key_credentials_rejected
+        - virtual_key_batch_input_invalid
+        - virtual_key_batch_input_unverified
+        - virtual_key_batch_tokens_uncountable
+        - virtual_key_budget_unmetered_route
+        - budget_exceeded
+        - budget_downgrade_unavailable
+        - budget_store_unavailable
+        - rate_limit_exceeded
+        - rate_limit_store_unavailable
+        - missing_token
+        - invalid_token
+        - policy_denied
+        - idp_unavailable
+        - oidc_misconfigured
+        - policy_violation
+        - no_available_candidate
+        - unsupported_guardrail
+        - ps_guardrail_denied
     AnthropicErrorResponse:
       type: object
       description: Anthropic-shaped error

@@ -283,10 +283,19 @@ gateway:
     # PS_VIRTUAL_KEYS_ALLOW_HTTP: plain http to a collector that is not on
     # loopback or an in-cluster name (development only).
     allowHttp: false
+    # PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES: the largest batch input file
+    # (OpenAI, Azure OpenAI) the gateway reads to check its lines against a
+    # key's allowed_models and to count its tokens against a key's tpd
+    # limit; a larger file refuses the batch (502). Empty: the gateway's
+    # default, 200 MiB.
+    batchInputMaxBytes: ""
     redis:
       # PS_VIRTUAL_KEYS_REDIS_URL. Only for a URL without a password;
       # otherwise use existingSecret.
       url: ""
+      # PS_VIRTUAL_KEYS_REDIS_TIMEOUT_MS: per-command timeout of the shared
+      # pool health Redis. Empty: the gateway's default, 250.
+      timeoutMs: ""
       # A Secret key holding the Redis URL, rendered as
       # PS_VIRTUAL_KEYS_REDIS_URL.
       existingSecret: {}

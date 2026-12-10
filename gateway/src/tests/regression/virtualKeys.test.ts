@@ -33,6 +33,7 @@ import { parseRateLimitSection } from '../../middlewares/psRateLimit/config';
 import { Hono } from 'hono';
 import {
   batchInputDenied,
+  batchLineTokens,
   MAX_LINE_BYTES,
 } from '../../handlers/virtualKeyBatchInput';
 
@@ -933,6 +934,111 @@ describe('configs, realtime, batches and /v1/models (#343 remainder)', () => {
     upstream(/api\.openai\.com\/v1\/batches\/batch_1$/, batchOk);
     expect((await get('/v1/batches/batch_1', headers)).status).toBe(200);
     resetRateLimitRuntime();
+  });
+
+  describe("batch tokens count against the key's tpd", () => {
+    const headers = {
+      authorization: `Bearer ${VK}`,
+      'x-portkey-provider': 'openai',
+    };
+    const LINE = {
+      custom_id: 'r',
+      method: 'POST',
+      url: '/v1/chat/completions',
+      body: {
+        model: 'gpt-4o-mini',
+        messages: [{ role: 'user', content: 'hello there, batch' }],
+        max_tokens: 100,
+      },
+    };
+    const PER_LINE = batchLineTokens(LINE);
+    const twoLines = () =>
+      new Response(`${JSON.stringify(LINE)}\n${JSON.stringify(LINE)}\n`, {
+        status: 200,
+      });
+    const keyWith = (id: string, rateLimits: Record<string, number>) =>
+      virtualKeyCollector(() =>
+        json(resolution({ virtual_key: { id, rate_limits: rateLimits } }))
+      );
+    beforeEach(() => {
+      resetRateLimitRuntime();
+      setLocalRateLimits(null);
+    });
+    afterAll(() => resetRateLimitRuntime());
+
+    test('the estimate of every line is charged before the batch is created; one that does not fit is refused', async () => {
+      expect(PER_LINE).toBeGreaterThan(100);
+      keyWith('vk-batch-tpd', { tpd: PER_LINE * 3 });
+      upstream(FILE, twoLines);
+      upstream(BATCHES, batchOk);
+      expect((await post(app, '/v1/batches', BATCH, headers)).status).toBe(200);
+      expect(upstreamCalls.map((u) => u.method)).toEqual(['GET', 'POST']);
+      upstreamCalls.length = 0;
+      const second = await post(app, '/v1/batches', BATCH, headers);
+      expect(second.status).toBe(429);
+      expect(((await second.json()) as any).error).toMatchObject({
+        code: 'rate_limit_exceeded',
+        rule_id: 'virtual-key',
+        limit: 'tpd',
+      });
+      // The file was read, the batch never created.
+      expect(upstreamCalls.map((u) => u.method)).toEqual(['GET']);
+    });
+
+    test('tpm does not count batch tokens, and no file is read for it', async () => {
+      keyWith('vk-batch-tpm', { tpm: 1 });
+      upstream(BATCHES, batchOk);
+      expect((await post(app, '/v1/batches', BATCH, headers)).status).toBe(200);
+      expect(upstreamCalls.map((u) => u.method)).toEqual(['POST']);
+    });
+
+    test('a create the provider refuses gives the tokens back', async () => {
+      keyWith('vk-batch-refund', { tpd: PER_LINE * 3 });
+      upstream(FILE, twoLines);
+      upstream(BATCHES, () => json({ error: { message: 'bad' } }, 400));
+      expect((await post(app, '/v1/batches', BATCH, headers)).status).toBe(400);
+      upstream(BATCHES, batchOk);
+      expect((await post(app, '/v1/batches', BATCH, headers)).status).toBe(200);
+    });
+
+    test('a provider whose batch input cannot be read is refused for a key with tpd', async () => {
+      virtualKeyCollector(() =>
+        json(
+          resolution({
+            virtual_key: { id: 'vk-batch-bedrock', rate_limits: { tpd: 1e6 } },
+            credentials: [cred('c4', 'bedrock', 'bedrock-pool-key')],
+          })
+        )
+      );
+      const res = await post(
+        app,
+        '/v1/batches',
+        { ...BATCH, model: 'anthropic.claude-3-haiku' },
+        {
+          authorization: `Bearer ${VK}`,
+          'x-portkey-provider': 'bedrock',
+          'x-portkey-aws-region': 'us-east-1',
+        }
+      );
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as any).error.code).toBe(
+        'virtual_key_batch_tokens_uncountable'
+      );
+      expect(upstreamCalls).toHaveLength(0);
+    });
+
+    test('lines are estimated as the call they describe', () => {
+      const embed = { url: '/v1/embeddings', body: { input: 'a'.repeat(40) } };
+      expect(batchLineTokens(embed)).toBe(10);
+      // Azure OpenAI's paths have no /v1; a line without max_tokens gets
+      // the default output allowance.
+      const azure = batchLineTokens({ ...LINE, url: '/chat/completions' });
+      expect(azure).toBe(PER_LINE);
+      const { max_tokens: _, ...noMax } = LINE.body;
+      expect(batchLineTokens({ ...LINE, body: noMax })).toBeGreaterThan(
+        PER_LINE - 100
+      );
+    });
   });
 
   describe('review fixes: overrides, fan-out, credentials, limits', () => {
