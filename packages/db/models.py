@@ -1003,6 +1003,11 @@ class VirtualKey(Base):
     ``rate_limits`` (``{rpm?, tpm?, tpd?, concurrency?}``) and ``budget`` (a
     budget.v1 entry without id/scope/subject) are the key's own limits,
     enforced by the gateway on the key id (migration 061); NULL = none.
+
+    ``tags`` are cost tags pinned on the key: the gateway stamps them on
+    every call made with it, over the caller's X-PS-Tags (which are merged
+    in for other keys, or dropped when ``allow_caller_tags`` is false;
+    migration 080).
     """
 
     __tablename__ = "virtual_keys"
@@ -1022,6 +1027,11 @@ class VirtualKey(Base):
     strategy = Column(Text, nullable=False, default="round_robin", server_default="round_robin")
     rate_limits = Column(JSONB)
     budget = Column(JSONB)
+    # Cost tags pinned on the key ({key: value}, at most 20; NULL = none)
+    # and whether the caller's own X-PS-Tags are merged under them
+    # (migration 080, #347).
+    tags = Column(JSONB)
+    allow_caller_tags = Column(Boolean, nullable=False, default=True, server_default=text("true"))
     created_by = Column(Text)
     expires_at = Column(TIMESTAMP(timezone=True))
     revoked_at = Column(TIMESTAMP(timezone=True))

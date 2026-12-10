@@ -52,7 +52,9 @@ curl -X POST "$COLLECTOR/api/v1/admin/virtual-keys" \
     "strategy": "round_robin",
     "expires_at": "2027-06-30T00:00:00Z",
     "rate_limits": {"rpm": 600, "tpm": 200000, "concurrency": 20},
-    "budget": {"window": "month", "limit_usd": 500, "mode": "block", "warn_at": 0.8}
+    "budget": {"window": "month", "limit_usd": 500, "mode": "block", "warn_at": 0.8},
+    "tags": {"cost-center": "CC 42", "env": "prod"},
+    "allow_caller_tags": true
   }'
 ```
 
@@ -68,11 +70,21 @@ only its SHA-256. Fields:
 | `strategy` | `round_robin` (rotate the first credential per call) or `least_recently_limited` (credentials that never got 429 first, then the one limited longest ago). |
 | `rate_limits` | The key's own limits: any of `rpm` (requests per minute), `tpm` (tokens per minute), `tpd` (tokens per UTC day), `concurrency` (calls in flight), positive integers. `null` or omitted: none. |
 | `budget` | The key's own budget: `window` (`day`, `week`, `month`, UTC), exactly one of `limit_usd` and `limit_tokens`, `mode` (`warn`, `downgrade`, `block`; a token budget cannot downgrade) and `warn_at` (share of the limit, default 0.8), as a budget.v1 entry (`schemas/budget/`). `null` or omitted: none. |
+| `tags` | Cost tags pinned on the key, `{key: value}`, at most 20, under the `X-PS-Tags` rules (an invalid or repeated tag is refused). Stamped on every call made with the key; the caller cannot change or remove them. `null`, `{}` or omitted: none. See [Cost tags pinned on a virtual key](/guides/cost-attribution#cost-tags-pinned-on-a-virtual-key). |
+| `allow_caller_tags` | `true` (default): the caller's own `X-PS-Tags` are merged in after the key's tags (a caller tag with a pinned key is dropped). `false`: the caller's tags are dropped. |
+
+<Warning>
+`tags` and `allow_caller_tags` only take effect on gateways running this
+release or later. An older gateway ignores both silently: it passes the
+caller's `X-PS-Tags` through unchanged, so a caller could still pick the tags
+its spend is counted under. Upgrade every gateway replica before pinning tags
+on a key.
+</Warning>
 
 `PATCH /virtual-keys/{id}` changes the name, pool, models, strategy,
-expiry, limits and budget (gateways pick up the change within their
+expiry, limits, budget and tags (gateways pick up the change within their
 30-second cache; spend already counted this period is kept, and the audit
-row records the new limits); `POST /virtual-keys/{id}/revoke` revokes; `DELETE` deletes. A team
+row records the new limits and tags); `POST /virtual-keys/{id}/revoke` revokes; `DELETE` deletes. A team
 or project cannot be deleted while a virtual key is bound to it. Disabling
 or deleting a principal also revokes the virtual keys its tokens issued.
 Every change is on the audit trail (`virtual_key.*`).
@@ -245,6 +257,13 @@ check, failover, rate limits and budget could not hold for it.
   (sensitivity and data-policy stages), which calls without a key never
   get. The
   `virtual_key` rate-limit scope uses the key's id.
+- **Cost tags.** `X-PS-Tags` is rewritten from the key's `tags` first, then
+  the caller's own tags that do not collide with them (or none, with
+  `allow_caller_tags: false`), at most 20. `tag:<key>` budgets, telemetry,
+  rollups and showback all read the rewritten header, so a caller cannot
+  move spend out of a tag the key pins. A key without tags that allows
+  caller tags leaves the header as sent. A resolution whose `tags` the
+  gateway cannot read fails the call closed (503).
 - **Limits and budget on the key.** `rate_limits` apply as one more rate
   limit rule (`rule_id` `virtual-key`, scope `virtual_key`) and `budget` as
   one more budget (`budget_id` `virtual-key`, scope `virtual_key`), both
