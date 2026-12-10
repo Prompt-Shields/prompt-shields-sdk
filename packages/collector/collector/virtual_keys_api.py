@@ -9,13 +9,15 @@ Through RBAC (#338) the owner and admin roles hold it.
   POST   /virtual-keys                issue {name, credential_ids, team_id?,
                                       project_id?, principal_id?,
                                       allowed_models?, strategy?, expires_at?,
-                                      rate_limits?, budget?};
+                                      rate_limits?, budget?, tags?,
+                                      allow_caller_tags?};
                                       the key is in this response only
   GET    /virtual-keys/{id}           read
   PATCH  /virtual-keys/{id}           {name?, credential_ids?, allowed_models?,
                                       strategy?, expires_at?, rate_limits?,
-                                      budget?} (the binding is fixed: issue a
-                                      new key to change it)
+                                      budget?, tags?, allow_caller_tags?}
+                                      (the binding is fixed: issue a new key
+                                      to change it)
   POST   /virtual-keys/{id}/revoke    revoke (gateways stop accepting it
                                       within their 30 s cache)
   DELETE /virtual-keys/{id}           delete
@@ -102,6 +104,9 @@ class CreateVirtualKeyBody(BaseModel):
     expires_at: datetime | None = None
     rate_limits: VirtualKeyRateLimitsBody | None = None
     budget: VirtualKeyBudgetBody | None = None
+    # Cost tags pinned on the key (#347); validated by vk.validate_tags.
+    tags: dict[str, str] | None = Field(default=None, max_length=vk.ca.MAX_TAGS * 5)
+    allow_caller_tags: bool = Field(default=True, strict=True)
 
 
 class UpdateVirtualKeyBody(BaseModel):
@@ -114,6 +119,8 @@ class UpdateVirtualKeyBody(BaseModel):
     expires_at: datetime | None = None
     rate_limits: VirtualKeyRateLimitsBody | None = None
     budget: VirtualKeyBudgetBody | None = None
+    tags: dict[str, str] | None = Field(default=None, max_length=vk.ca.MAX_TAGS * 5)
+    allow_caller_tags: bool | None = Field(default=None, strict=True)
 
 
 class ResolveVirtualKeyBody(BaseModel):
@@ -230,6 +237,7 @@ async def create_virtual_key(
             expires_at = vk.validate_expires_at(body.expires_at)
             rate_limits = vk.validate_rate_limits(_limits(body.rate_limits))
             budget = vk.validate_budget(_limits(body.budget))
+            tags = vk.validate_tags(body.tags)
             binding = await vk.check_binding(
                 db, tenant_id, body.team_id, body.project_id, body.principal_id
             )
@@ -254,6 +262,8 @@ async def create_virtual_key(
             created_by=created_by(request, principal),
             rate_limits=rate_limits,
             budget=budget,
+            tags=tags,
+            allow_caller_tags=body.allow_caller_tags,
         )
         await db.flush()
         out = await _view(db, tenant_id, row)
@@ -268,6 +278,8 @@ async def create_virtual_key(
         "credential_ids": sorted({str(i) for i in body.credential_ids}),
         "rate_limits": _limits(body.rate_limits),
         "budget": _limits(body.budget),
+        "tags": body.tags,
+        "allow_caller_tags": body.allow_caller_tags,
     }
     status, out = await _audited(request, principal, "virtual_key.create", None, details, work)
     response.status_code = status
@@ -290,7 +302,7 @@ async def get_virtual_key(key_id: UUID, request: Request, principal: AdminPrinci
 
 @router.patch(
     _ONE,
-    summary="Change a virtual key's name, pool, models, strategy, expiry, limits or budget",
+    summary="Change a virtual key's name, pool, models, strategy, expiry, limits, budget or tags",
 )
 async def update_virtual_key(
     key_id: UUID,
@@ -324,6 +336,12 @@ async def update_virtual_key(
                 row.rate_limits = vk.validate_rate_limits(_limits(body.rate_limits))
             if "budget" in fields:
                 row.budget = vk.validate_budget(_limits(body.budget))
+            if "tags" in fields:
+                row.tags = vk.validate_tags(body.tags)
+            if "allow_caller_tags" in fields:
+                if body.allow_caller_tags is None:
+                    raise ValueError("allow_caller_tags cannot be null")
+                row.allow_caller_tags = body.allow_caller_tags
             if "credential_ids" in fields:
                 if body.credential_ids is None:
                     raise ValueError("credential_ids cannot be null")
@@ -342,6 +360,11 @@ async def update_virtual_key(
         details["rate_limits"] = _limits(body.rate_limits)
     if "budget" in fields:
         details["budget"] = _limits(body.budget)
+    # Tags move spend between budgets and showback rows: record them too.
+    if "tags" in fields:
+        details["tags"] = body.tags
+    if "allow_caller_tags" in fields:
+        details["allow_caller_tags"] = body.allow_caller_tags
     _, out = await _audited(request, principal, "virtual_key.update", key_id, details, work)
     return out
 
