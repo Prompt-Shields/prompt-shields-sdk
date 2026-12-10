@@ -175,7 +175,12 @@ export class Tally {
 // Response keys whose string values are model output: chat `content`,
 // Anthropic / Gemini / Bedrock `text`, Responses `output_text`, tool-call
 // `arguments` (and tool `input` objects), refusals and reasoning text.
+// PS fork (#73): a citation's quoted text and titles repeat the answer or
+// the cited page (Anthropic `citations` / `citations_delta`, url_citation).
 const OUTPUT_TEXT_KEYS = new Set([
+  'cited_text',
+  'title',
+  'document_title',
   'content',
   'text',
   'output_text',
