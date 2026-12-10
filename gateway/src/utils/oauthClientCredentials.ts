@@ -15,7 +15,8 @@
  *   `public`), so `10-0-0-5.nip.io` cannot reach the private network. On
  *   Node the connection is pinned to the checked addresses (#377). Behind an
  *   outbound proxy (not pinned) a host that does not resolve locally is
- *   refused rather than left to the proxy. Only a host the operator lists in
+ *   refused rather than left to the proxy; "refused address" and "does not
+ *   resolve" give the caller the same 400. Only a host the operator lists in
  *   both OAUTH_TOKEN_URL_ALLOWED_HOSTS and TRUSTED_CUSTOM_HOSTS skips this.
  *   Redirects are not followed. AWS `awsAuthType: oauth`
  *   (./awsOAuthWebIdentity.ts) fetches its token through here as well.
@@ -34,7 +35,12 @@ import {
   isSafeUpstreamURL,
   isTrustedUpstreamHost,
 } from '../middlewares/requestValidator';
-import { EgressPolicy, isEgressRefused, withEgressGuard } from './egressGuard';
+import {
+  EgressPolicy,
+  isEgressRefused,
+  isLookupFailure,
+  withEgressGuard,
+} from './egressGuard';
 import { Environment } from './env';
 import { externalServiceFetch } from './fetch';
 
@@ -192,10 +198,38 @@ async function guardTokenRequest(
       refuseUnresolved: true,
     });
   } catch (err) {
-    if (isEgressRefused(err))
-      throw new GatewayError('Invalid OAuth token URL', 400);
-    throw new GatewayError('OAuth token request failed', 502);
+    throw tokenEgressError(err, tokenUrl);
   }
+}
+
+/**
+ * #377: the caller gets one answer for "resolves to a refused address" and
+ * "does not resolve" (400 `Invalid OAuth token URL`), so the token URL cannot
+ * be used to learn which names resolve, internally, to refused addresses.
+ * Only the log tells them apart. Other errors are a 502.
+ */
+function tokenEgressError(err: unknown, tokenUrl: string): GatewayError {
+  const refused = isEgressRefused(err);
+  if (refused || isLookupFailure(err)) {
+    console.warn(
+      `[oauth] token URL host ${new URL(tokenUrl).host} ${
+        refused
+          ? 'resolves to a refused address'
+          : `does not resolve (${lookupCode(err)})`
+      }`
+    );
+    return new GatewayError('Invalid OAuth token URL', 400);
+  }
+  return new GatewayError('OAuth token request failed', 502);
+}
+
+function lookupCode(err: unknown): string {
+  let e: any = err;
+  for (let i = 0; e && i < 5; i++) {
+    if (typeof e?.code === 'string') return e.code;
+    e = e.cause;
+  }
+  return 'unknown';
 }
 
 async function requestToken(
@@ -231,10 +265,9 @@ async function requestToken(
   try {
     response = await externalServiceFetch(tokenUrl, init);
   } catch (err) {
-    // With a pinning dispatcher the refusal surfaces as a network error.
-    if (isEgressRefused(err))
-      throw new GatewayError('Invalid OAuth token URL', 400);
-    throw new GatewayError('OAuth token request failed', 502);
+    // With a pinning dispatcher a refusal or failed lookup surfaces as a
+    // network error.
+    throw tokenEgressError(err, tokenUrl);
   }
   if (!response.ok) {
     // Deliberately drop the body (some servers echo request parameters) and

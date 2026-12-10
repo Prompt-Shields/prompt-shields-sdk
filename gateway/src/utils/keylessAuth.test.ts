@@ -308,14 +308,82 @@ describe('OAuth client credentials for OpenAI-compatible upstreams', () => {
           throw Object.assign(new Error('lookup failed'), { code });
         });
         setEgressResolverForTests(resolver);
-        const err: any = await openaiHeaders(oauth).catch((e: unknown) => e);
-        expect(err).toBeInstanceOf(GatewayError);
-        expect(err.status).toBe(502);
-        expect(err.message).toBe('OAuth token request failed');
-        expect(resolver).toHaveBeenCalledWith('idp.example.com');
-        expect(fetchSpy).not.toHaveBeenCalled();
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+          const err: any = await openaiHeaders(oauth).catch((e: unknown) => e);
+          expect(err).toBeInstanceOf(GatewayError);
+          expect(err.status).toBe(400);
+          expect(err.message).toBe('Invalid OAuth token URL');
+          expect(resolver).toHaveBeenCalledWith('idp.example.com');
+          expect(fetchSpy).not.toHaveBeenCalled();
+          // Only the log says why.
+          const logged = warn.mock.calls.map((a) => a.join(' ')).join('\n');
+          expect(logged).toContain(`does not resolve (${code})`);
+        } finally {
+          warn.mockRestore();
+        }
       }
     );
+
+    test('"refused address" and "does not resolve" look the same to the caller', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        setEgressResolverForTests(resolveTo('10.0.0.5'));
+        const refused: any = await openaiHeaders(oauth).catch(
+          (e: unknown) => e
+        );
+        setEgressResolverForTests(async () => {
+          throw Object.assign(new Error('nx'), { code: 'ENOTFOUND' });
+        });
+        const unresolved: any = await openaiHeaders({
+          ...oauth,
+          oauthTokenUrl: 'https://nx.example.com/token',
+        }).catch((e: unknown) => e);
+        expect(refused).toBeInstanceOf(GatewayError);
+        expect(unresolved).toBeInstanceOf(GatewayError);
+        expect([unresolved.status, unresolved.message]).toEqual([
+          refused.status,
+          refused.message,
+        ]);
+        expect(fetchSpy).not.toHaveBeenCalled();
+        const logged = warn.mock.calls.map((a) => a.join(' ')).join('\n');
+        expect(logged).toContain(
+          'idp.example.com resolves to a refused address'
+        );
+        expect(logged).toContain('nx.example.com does not resolve (ENOTFOUND)');
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    test('a lookup failure on the pinned path (fetch error cause) is the same 400', async () => {
+      fetchSpy.mockRejectedValue(
+        new TypeError('fetch failed', {
+          cause: Object.assign(new Error('nx'), { code: 'ENOTFOUND' }),
+        })
+      );
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await expect(openaiHeaders(oauth)).rejects.toMatchObject({
+          status: 400,
+          message: 'Invalid OAuth token URL',
+        });
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    test('other network errors stay a 502', async () => {
+      fetchSpy.mockRejectedValue(
+        new TypeError('fetch failed', {
+          cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }),
+        })
+      );
+      await expect(openaiHeaders(oauth)).rejects.toMatchObject({
+        status: 502,
+        message: 'OAuth token request failed',
+      });
+    });
 
     test('an allowlisted host is still resolved and checked', async () => {
       mockEnv.OAUTH_TOKEN_URL_ALLOWED_HOSTS = 'idp.example.com';
@@ -374,6 +442,43 @@ describe('OAuth client credentials for OpenAI-compatible upstreams', () => {
       expect(logged).toContain(`status ${status}`);
       expect(logged).toContain('idp.example.com');
       expect(logged).not.toContain(SECRET);
+    });
+  });
+
+  describe('status mapping beyond 4xx/5xx', () => {
+    let warn: jest.SpyInstance;
+    beforeEach(() => {
+      warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => warn.mockRestore());
+
+    test('a 3xx is not followed and reads as failed, without the Location', async () => {
+      fetchSpy.mockResolvedValue(
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://169.254.169.254/latest' },
+        })
+      );
+      const err: any = await openaiHeaders(oauth).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GatewayError);
+      expect(err.status).toBe(502);
+      expect(err.message).toBe('OAuth token request failed');
+      expect(err.message).not.toContain('169.254');
+      expect(err.message).not.toContain('302');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+      ['not JSON', `<html>${SECRET}</html>`],
+      ['no access_token', JSON.stringify({ error: SECRET })],
+      ['empty access_token', JSON.stringify({ access_token: '' })],
+    ])('a 2xx with %s reads as invalid', async (_, body) => {
+      fetchSpy.mockResolvedValue(new Response(body, { status: 200 }));
+      const err: any = await openaiHeaders(oauth).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GatewayError);
+      expect(err.status).toBe(502);
+      expect(err.message).toBe('OAuth token response was invalid');
+      expect(err.message).not.toContain(SECRET);
     });
   });
 

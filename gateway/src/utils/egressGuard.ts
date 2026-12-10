@@ -13,7 +13,7 @@
  * Policies:
  *  - `metadata` (operator-configured URLs: OTLP exporters, OIDC discovery /
  *    JWKS, telemetry): refuse link-local (169.254.0.0/16, fe80::/10), cloud
- *    metadata (fd00:ec2::254, 100.100.100.200), "this network" 0.0.0.0/8,
+ *    metadata (fd00:ec2::254, 100.100.100.200, 192.0.0.192), "this network" 0.0.0.0/8,
  *    unspecified, multicast, broadcast and reserved addresses, and IPv6 forms
  *    embedding a refused IPv4 address (IPv4-mapped, IPv4-compatible, SIIT,
  *    NAT64 64:ff9b::/96, 6to4, Teredo) and the local-use NAT64 prefix
@@ -26,8 +26,12 @@
  *    client-credentials token URLs when OAUTH_TOKEN_URL_ALLOWED_HOSTS is
  *    unset): the above plus private and shared ranges (10.0.0.0/8,
  *    172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 198.18.0.0/15,
- *    fc00::/7, fec0::/10), so a name such as 10-0-0-5.nip.io cannot reach
- *    the private network (#377).
+ *    192.0.0.0/24, fc00::/7, fec0::/10), so on the pinned path a name such
+ *    as 10-0-0-5.nip.io cannot reach the private network (#377). `public`
+ *    means "none of these known ranges", not "internet only": internal
+ *    networks on NAT64 network-specific prefixes, internal global-unicast
+ *    IPv6, or reused public/documentation ranges are not detected. Such
+ *    deployments need an explicit allowlist and egress filtering.
  * `metadata` and `local` never refuse private ranges, so private-network
  * deployments are unaffected. Hosts the operator trusts (TRUSTED_CUSTOM_HOSTS,
  * checked by the caller) are not guarded.
@@ -130,6 +134,7 @@ function refusedIPv4(n: number, policy: EgressPolicy): boolean {
   if (inV4(n, v4(169, 254, 0, 0), 16)) return true; // link-local, metadata
   if (inV4(n, v4(224, 0, 0, 0), 3)) return true; // multicast, reserved, broadcast
   if (n === v4(100, 100, 100, 200)) return true; // Alibaba Cloud metadata
+  if (n === v4(192, 0, 0, 192)) return true; // Oracle Cloud metadata alias
   if (policy === 'metadata') return false;
   if (inV4(n, v4(127, 0, 0, 0), 8)) return true; // loopback
   if (policy === 'local') return false;
@@ -138,6 +143,7 @@ function refusedIPv4(n: number, policy: EgressPolicy): boolean {
   if (inV4(n, v4(192, 168, 0, 0), 16)) return true; // RFC 1918
   if (inV4(n, v4(100, 64, 0, 0), 10)) return true; // shared address space (CGNAT)
   if (inV4(n, v4(198, 18, 0, 0), 15)) return true; // benchmarking
+  if (inV4(n, v4(192, 0, 0, 0), 24)) return true; // IETF protocol assignments
   return false;
 }
 
@@ -437,6 +443,28 @@ export function egressLookupFor(
     return undefined;
   }
   return checkedLookup(policy);
+}
+
+const LOOKUP_FAILURE_CODES = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_NONAME',
+  'EAI_FAIL',
+  'EAI_NODATA',
+  'ENODATA',
+  'ETIMEOUT', // resolveCached's own timeout
+]);
+
+/** True when `err` (or its cause chain) is a failed DNS lookup, as thrown
+ * with `refuseUnresolved` or by a pinned connection's lookup. */
+export function isLookupFailure(err: unknown): boolean {
+  let e: any = err;
+  for (let i = 0; e && i < 5; i++) {
+    if (typeof e?.code === 'string' && LOOKUP_FAILURE_CODES.has(e.code))
+      return true;
+    e = e.cause;
+  }
+  return false;
 }
 
 /** True when `err` (or its cause chain) is an egress refusal. */
