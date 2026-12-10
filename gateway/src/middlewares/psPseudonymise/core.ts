@@ -52,6 +52,19 @@ const PARTIAL_JSON = new RegExp(
 const MAX_PENDING = 40;
 // Nesting deeper than this is not walked (a request body is not that deep).
 const MAX_DEPTH = 64;
+// PS fork (#73): bounds on moving url_citation offsets (restoreAnnotated).
+const MAX_ANNOTATIONS = 256;
+const MAX_PLACEHOLDERS = 100_000;
+
+/** Number of Unicode code points in `s` (low surrogates are not counted). */
+function codePoints(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0xdc00 || c > 0xdfff) n++;
+  }
+  return n;
+}
 /** Highest placeholder number: the restore pattern reads at most 6 digits. */
 const MAX_NUMBER = 999_999;
 
@@ -311,9 +324,14 @@ export class Pseudonymisation {
           choice.text = this.restore(choice.text);
         const message = isObj(choice) ? choice.message : undefined;
         if (!isObj(message)) continue;
-        for (const name of ['content', 'refusal'])
-          if (typeof message[name] === 'string')
-            message[name] = this.restore(message[name]);
+        // PS fork (#73): url_citation offsets follow the restored content
+        if (typeof message.content === 'string')
+          message.content = this.restoreAnnotated(
+            message.content,
+            message.annotations
+          );
+        if (typeof message.refusal === 'string')
+          message.refusal = this.restore(message.refusal);
         const fns = (
           Array.isArray(message.tool_calls) ? message.tool_calls : []
         ).map((tc: Json) => (isObj(tc) ? tc.function : undefined));
@@ -343,6 +361,99 @@ export class Pseudonymisation {
     return response;
   }
 
+  /**
+   * PS fork (#73): `text` restored, and the `url_citation` annotations over
+   * it (code point offsets; Chat Completions nests them under
+   * `url_citation`, Responses does not) moved to match the restored text.
+   * Each annotation moves on its own; one with an offset inside a
+   * placeholder, out of range or not a span is removed from `annotations`.
+   * One pass over the text (placeholders found once, offsets moved by
+   * binary search). Above MAX_ANNOTATIONS annotations or MAX_PLACEHOLDERS
+   * placeholders the text is restored and the offsets are left as they are.
+   */
+  restoreAnnotated(text: string, annotations: Json): string {
+    if (!Array.isArray(annotations) || !annotations.length)
+      return this.restore(text);
+    const spanOf = (a: Json): Json =>
+      isObj(a) && a.type === 'url_citation'
+        ? isObj(a.url_citation)
+          ? a.url_citation
+          : a
+        : undefined;
+    const count = annotations.reduce(
+      (n: number, a: Json) => n + (spanOf(a) ? 1 : 0),
+      0
+    );
+    if (!count || !text.includes(OPEN) || count > MAX_ANNOTATIONS)
+      return this.restore(text);
+
+    // Placeholders in code points: [start, end) and the length change.
+    const starts: number[] = [];
+    const ends: number[] = [];
+    const shift: number[] = []; // cumulative change after placeholder i
+    let out = '';
+    let last = 0; // UTF-16 index of the text after the previous match
+    let cp = 0; // code points before `last`
+    let delta = 0;
+    // Placeholders found first, so the fallback restores (and counts)
+    // each one once
+    const matches: RegExpMatchArray[] = [];
+    for (const m of text.matchAll(new RegExp(TOKEN.source, 'g'))) {
+      if (matches.length >= MAX_PLACEHOLDERS) return this.restore(text);
+      matches.push(m);
+    }
+    for (const m of matches) {
+      const at = m.index as number;
+      const before = text.slice(last, at);
+      cp += codePoints(before);
+      const length = codePoints(m[0]);
+      const value = this.restore(m[0]);
+      out += before + value;
+      starts.push(cp);
+      ends.push(cp + length);
+      delta += codePoints(value) - length;
+      shift.push(delta);
+      cp += length;
+      last = at + m[0].length;
+    }
+    const tail = text.slice(last);
+    out += tail;
+    const total = cp + codePoints(tail);
+
+    // The restored offset of `i`, or -1 inside a placeholder / out of range.
+    const move = (i: unknown): number => {
+      if (!Number.isInteger(i) || (i as number) < 0 || (i as number) > total)
+        return -1;
+      const n = i as number;
+      // last placeholder starting before n
+      let lo = 0;
+      let hi = starts.length - 1;
+      let k = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (starts[mid] < n) {
+          k = mid;
+          lo = mid + 1;
+        } else hi = mid - 1;
+      }
+      if (k >= 0 && n < ends[k]) return -1;
+      return n + (k >= 0 ? shift[k] : 0);
+    };
+    const kept = annotations.filter((a: Json) => {
+      const c = spanOf(a);
+      if (!c) return true;
+      const from = move(c.start_index);
+      const to = move(c.end_index);
+      if (from < 0 || to < 0 || from >= to) return false;
+      c.start_index = from;
+      c.end_index = to;
+      return true;
+    });
+    annotations.length = 0;
+    for (const a of kept) annotations.push(a);
+    return out;
+  }
+
   /** An Anthropic text citation's `cited_text`, restored in place. */
   restoreCitation(citation: Json): void {
     if (isObj(citation) && typeof citation.cited_text === 'string')
@@ -367,7 +478,7 @@ export class Pseudonymisation {
       (item.type === 'output_text' || item.type === 'text') &&
       typeof item.text === 'string'
     )
-      item.text = this.restore(item.text);
+      item.text = this.restoreAnnotated(item.text, item.annotations);
     if (item.type === 'refusal' && typeof item.refusal === 'string')
       item.refusal = this.restore(item.refusal);
     if (item.type === 'function_call' && typeof item.arguments === 'string')
@@ -503,6 +614,9 @@ export function walkContent(content: Json, text: TextFn, depth = 0): Json {
     if (typeof p.text === 'string') p = { ...p, text: text(p.text) };
     if (p.type === 'refusal' && typeof p.refusal === 'string')
       p = { ...p, refusal: text(p.refusal) };
+    // PS fork (#73): citations quote the answer (and name documents)
+    if (Array.isArray(p.citations))
+      p = { ...p, citations: p.citations.map((c: Json) => citation(c, text)) };
     if (
       (p.type === 'tool_result' || p.type === 'search_result') &&
       'content' in p
@@ -517,6 +631,16 @@ export function walkContent(content: Json, text: TextFn, depth = 0): Json {
       p = { ...p, input: jsonValue(p.input, text) };
     return p;
   });
+}
+
+/** PS fork (#73): a text block citation's quoted text and titles. */
+function citation(c: Json, text: TextFn): Json {
+  if (!isObj(c)) return c;
+  let out = c;
+  for (const name of ['cited_text', 'title', 'document_title'])
+    if (typeof out[name] === 'string')
+      out = { ...out, [name]: text(out[name]) };
+  return out;
 }
 
 function walkDocumentSource(source: Json, text: TextFn, depth: number): Json {

@@ -166,6 +166,47 @@ Azure OpenAI (whose Chat Completions API takes PDFs only as data); on Gemini
 3 and later, a tool result's images and documents go inside the
 `functionResponse` (`parts`) rather than a user message after it.
 
+**Citations on the Chat Completions route.** For a Messages client on a
+Chat Completions target, `url_citation` annotations on the answer (OpenAI
+search models, OpenRouter `:online` and its web plugin, any
+OpenAI-compatible provider that returns them) become
+`web_search_result_location` citations, as on the Responses route: the text
+is split at the cited spans in JSON, and in a stream each citation is a
+`citations_delta` on its text block, sent just before the block closes.
+Gemini Google Search grounding (`groundingMetadata`) maps the same way, as
+it does on `/v1/responses`; in a stream it arrives with the last chunk and
+is mapped once when the turn finishes, so it cites the last text block.
+The other way, a Chat Completions client on an Anthropic target (also Vertex AI, Azure AI Inference and Claude Platform on
+AWS Claude models) gets web search citations as `message.annotations`
+(`{ type: "url_citation", url_citation: { start_index, end_index, url,
+title } }`, offsets in code points of `content`), and in a stream as a
+`delta.annotations` chunk right after the cited text block. Annotations
+carry only the URL and title, and a Messages client gets an empty
+`encrypted_index`. Without strict OpenAI compliance a Chat Completions
+client also gets the raw Anthropic blocks in `content_blocks`, including
+`encrypted_index`, as before; with strict compliance it never sees them.
+Citations from a provider are bounded, since the answer is untrusted: only
+`http:` / `https:` URLs, at most 256 per message and 1 MiB of cited text and
+titles in total, cited text and titles cut to 2,048 characters, and a cut
+never falls inside a pseudonymisation placeholder. Output guardrails scan `cited_text` and titles, and
+pseudonymisation replaces them in the history sent upstream. Not mapped:
+
+- Perplexity's top-level `citations` (a URL list with no spans): the `[n]`
+  markers stay in the text.
+- Citations on past assistant turns, both ways: OpenAI takes no annotations
+  on input messages, and Anthropic needs the `encrypted_index` it issued.
+  The text is kept.
+- Document citations (`char_location`, `page_location`,
+  `content_block_location`): no Chat Completions equivalent.
+- In a Messages stream, an annotation that arrives after its text block has
+  closed (e.g. after a tool call started).
+- With pseudonymisation on, a stream's annotation offsets refer to the
+  provider's (pseudonymised) text. In JSON they follow the restored text,
+  and an annotation with an offset inside a placeholder is removed. Output
+  guardrail redaction does not move offsets.
+
+Annotation offsets count Unicode code points on both routes.
+
 ## Adding a New Adapter
 
 1. Create a folder: `src/adapters/{api-name}/`

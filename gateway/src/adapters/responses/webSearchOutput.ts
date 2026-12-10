@@ -82,6 +82,164 @@ export function webSearchCallItem(
   };
 }
 
+/**
+ * PS fork (#73): bounds on citations taken from a provider answer, which is
+ * untrusted (a custom host, or text a prompt injection steered): at most
+ * MAX_CITATIONS per message, cited text cut to MAX_CITED_TEXT UTF-16 units.
+ */
+export const MAX_CITATIONS = 256;
+export const MAX_CITED_TEXT = 2048;
+
+/** PS fork (#73): an http(s) URL; citations to anything else are dropped. */
+export function isWebUrl(url: unknown): url is string {
+  return typeof url === 'string' && /^https?:\/\//i.test(url);
+}
+
+/** PS fork (#73): `text` cut to MAX_CITED_TEXT, never inside a pair. */
+export function capCitedText(text: string): string {
+  if (text.length <= MAX_CITED_TEXT) return text;
+  let end = MAX_CITED_TEXT;
+  const c = text.charCodeAt(end - 1);
+  if (c >= 0xd800 && c <= 0xdbff) end--;
+  return text.slice(0, end);
+}
+
+/**
+ * PS fork (#73): a text with sparse offsets, for citation spans counted in
+ * code points (and Google grounding offsets counted in UTF-8 bytes). It
+ * keeps the text, the code point count, and the UTF-16 index and UTF-8
+ * byte offset of every CODE_POINT_STEP-th code point, so memory stays a
+ * small fraction of the text; a lookup walks at most CODE_POINT_STEP code
+ * points from the nearest checkpoint. Built incrementally (`append`) for a
+ * stream.
+ */
+const CODE_POINT_STEP = 256;
+
+export class CodePointIndex {
+  text = '';
+  /** Number of code points in `text`. */
+  length = 0;
+  /** UTF-16 index of code point k * CODE_POINT_STEP */
+  #units: number[] = [0];
+  /** UTF-8 byte offset of code point k * CODE_POINT_STEP */
+  #bytes: number[] = [0];
+  #byteLength = 0;
+  #endsHigh = false;
+
+  constructor(text = '') {
+    if (text) this.append(text);
+  }
+
+  /** Checkpoints kept (for tests: about length / CODE_POINT_STEP). */
+  get checkpoints(): number {
+    return this.#units.length;
+  }
+
+  append(s: string): void {
+    // Reads `s` only: reading `text` would flatten the growing string on
+    // every append.
+    const base = this.text.length;
+    this.text += s;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      const prevHigh = i > 0 ? isHigh(s.charCodeAt(i - 1)) : this.#endsHigh;
+      // a low surrogate continues the code point before it (whose width
+      // was counted as a lone surrogate's 3 bytes when split across chunks)
+      if (c >= 0xdc00 && c <= 0xdfff && prevHigh) {
+        if (i === 0) this.#byteLength += 1;
+        continue;
+      }
+      if (this.length > 0 && this.length % CODE_POINT_STEP === 0) {
+        this.#units.push(base + i);
+        this.#bytes.push(this.#byteLength);
+      }
+      this.length++;
+      this.#byteLength += utf8Width(s, i);
+    }
+    if (s.length) this.#endsHigh = isHigh(s.charCodeAt(s.length - 1));
+  }
+
+  /** UTF-16 index of code point `cp` (0..length), or -1 out of range. */
+  unitAt(cp: number): number {
+    if (!Number.isInteger(cp) || cp < 0 || cp > this.length) return -1;
+    if (cp === this.length) return this.text.length;
+    const k = Math.floor(cp / CODE_POINT_STEP);
+    let u = this.#units[k];
+    for (let n = k * CODE_POINT_STEP; n < cp; n++) u += unitWidth(this.text, u);
+    return u;
+  }
+
+  /** `text` from code point `from` to code point `to` (clamped). */
+  slice(from: number, to: number): string {
+    const a = this.unitAt(Math.max(0, Math.min(from, this.length)));
+    const b = this.unitAt(Math.max(0, Math.min(to, this.length)));
+    return b > a ? this.text.slice(a, b) : '';
+  }
+
+  /** The code point starting at UTF-16 index `unit` (or the end), or -1. */
+  cpAtUnit(unit: number): number {
+    return this.#find(this.#units, unit, (u) => unitWidth(this.text, u), true);
+  }
+
+  /** The code point starting at UTF-8 byte offset `byte` (or the end), or -1. */
+  cpAtByte(byte: number): number {
+    return this.#find(this.#bytes, byte, (u) => utf8Width(this.text, u), false);
+  }
+
+  #find(
+    marks: number[],
+    target: number,
+    width: (unit: number) => number,
+    unitsAreTarget: boolean
+  ): number {
+    if (!Number.isInteger(target) || target < 0) return -1;
+    // last checkpoint at or before target
+    let lo = 0;
+    let hi = marks.length - 1;
+    let k = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (marks[mid] <= target) {
+        k = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    let cp = k * CODE_POINT_STEP;
+    let u = this.#units[k];
+    let pos = marks[k];
+    while (pos < target && cp < this.length) {
+      const w = width(u);
+      pos += w;
+      u += unitsAreTarget ? w : unitWidth(this.text, u);
+      cp++;
+    }
+    return pos === target ? cp : -1;
+  }
+}
+
+function isHigh(c: number): boolean {
+  return c >= 0xd800 && c <= 0xdbff;
+}
+
+/** UTF-16 units of the code point at `i` of `s`. */
+function unitWidth(s: string, i: number): number {
+  const c = s.charCodeAt(i);
+  if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+    const d = s.charCodeAt(i + 1);
+    if (d >= 0xdc00 && d <= 0xdfff) return 2;
+  }
+  return 1;
+}
+
+/** UTF-8 bytes of the code point at `i` of `s`. */
+function utf8Width(s: string, i: number): number {
+  const c = s.codePointAt(i)!;
+  if (c < 0x80) return 1;
+  if (c < 0x800) return 2;
+  if (c < 0x10000) return 3;
+  return 4;
+}
+
 /** Number of Unicode code points in `s` (low surrogates are not counted). */
 export function codePointLength(s: string): number {
   let n = 0;
@@ -140,7 +298,7 @@ export function anthropicCitation(
 ): UrlCitation | null {
   if (
     citation?.type !== 'web_search_result_location' ||
-    typeof citation.url !== 'string'
+    !isWebUrl(citation.url)
   ) {
     return null;
   }
@@ -161,9 +319,14 @@ export function anthropicBlockAnnotations(
 ): UrlCitation[] {
   const out: UrlCitation[] = [];
   if (!Array.isArray(citations) || end <= start) return out;
+  const seen = new Set<string>();
   for (const c of citations) {
+    if (out.length >= MAX_CITATIONS) break;
     const a = anthropicCitation(c, start, end);
-    if (a && !out.some((o) => o.url === a.url)) out.push(a);
+    if (a && !seen.has(a.url)) {
+      seen.add(a.url);
+      out.push(a);
+    }
   }
   return out;
 }
@@ -247,32 +410,20 @@ export function anthropicWebSearchSegments(
 
 // ── Google ──────────────────────────────────────────────────────────────────
 
-function utf8Length(codePoint: number): number {
-  if (codePoint < 0x80) return 1;
-  if (codePoint < 0x800) return 2;
-  if (codePoint < 0x10000) return 3;
-  return 4;
-}
-
-/** The code point index at UTF-8 byte offset `bytes` of `text`, or -1. */
-function byteOffsetToCodePoint(text: string, bytes: number): number {
-  let b = 0;
-  let i = 0;
-  for (const ch of text) {
-    if (b === bytes) return i;
-    if (b > bytes) return -1;
-    b += utf8Length(ch.codePointAt(0)!);
-    i++;
-  }
-  return b === bytes ? i : -1;
-}
-
-function codePointSlice(text: string, start: number, end: number): string {
-  return Array.from(text).slice(start, end).join('');
-}
+/**
+ * PS fork (#73): text searches a grounding mapping may make when a
+ * segment's offsets do not match (each scans the text), and the longest
+ * segment text searched for.
+ */
+const MAX_SEGMENT_SEARCHES = 16;
+const MAX_SEGMENT_TEXT = 4096;
 
 /** A grounding segment's [start, end) code point range in `text`, or null. */
-function segmentRange(text: string, segment: any): [number, number] | null {
+function segmentRange(
+  idx: CodePointIndex,
+  segment: any,
+  searches: { left: number }
+): [number, number] | null {
   if (!segment || typeof segment !== 'object') return null;
   const segText = typeof segment.text === 'string' ? segment.text : undefined;
   // proto3 JSON leaves out a zero startIndex
@@ -280,26 +431,34 @@ function segmentRange(text: string, segment: any): [number, number] | null {
     ? segment.startIndex
     : 0;
   if (Number.isInteger(segment.endIndex)) {
-    const start = byteOffsetToCodePoint(text, startByte);
-    const end = byteOffsetToCodePoint(text, segment.endIndex);
-    if (
-      start >= 0 &&
-      end > start &&
-      (segText === undefined || codePointSlice(text, start, end) === segText)
-    ) {
-      return [start, end];
+    const start = idx.cpAtByte(startByte);
+    const end = start >= 0 ? idx.cpAtByte(segment.endIndex) : -1;
+    if (start >= 0 && end > start) {
+      if (segText === undefined) return [start, end];
+      const from = idx.unitAt(start);
+      if (
+        idx.unitAt(end) - from === segText.length &&
+        idx.text.startsWith(segText, from)
+      )
+        return [start, end];
     }
   }
   // Offsets relative to another part, or not matching: find the text
-  if (segText) {
-    const at = text.indexOf(segText);
+  // (bounded: each search scans the whole text)
+  if (segText && segText.length <= MAX_SEGMENT_TEXT && searches.left > 0) {
+    searches.left--;
+    const at = idx.text.indexOf(segText);
     if (at >= 0) {
-      const start = codePointLength(text.slice(0, at));
-      return [start, start + codePointLength(segText)];
+      const start = idx.cpAtUnit(at);
+      const end = start >= 0 ? idx.cpAtUnit(at + segText.length) : -1;
+      if (start >= 0 && end > start) return [start, end];
     }
   }
   return null;
 }
+
+/** PS fork (#73): entries taken from each grounding list (untrusted). */
+const MAX_GROUNDING = 256;
 
 /**
  * Grounding metadata from several stream chunks as one: queries and web
@@ -307,35 +466,37 @@ function segmentRange(text: string, segment: any): [number, number] | null {
  */
 export function mergeGroundingMetadata(list: any[]): any {
   if (list.length === 1) return list[0];
-  const queries: string[] = [];
+  // PS fork (#73): Set / Map dedupe and MAX_GROUNDING bounds (untrusted)
+  const queries = new Set<string>();
   const chunks: any[] = [];
+  const chunkAt = new Map<string, number>();
   const supports: any[] = [];
   for (const g of list) {
     for (const q of Array.isArray(g?.webSearchQueries)
-      ? g.webSearchQueries
+      ? g.webSearchQueries.slice(0, MAX_GROUNDING)
       : []) {
-      if (typeof q === 'string' && !queries.includes(q)) queries.push(q);
+      if (typeof q === 'string' && queries.size < MAX_GROUNDING) queries.add(q);
     }
     const local: any[] = Array.isArray(g?.groundingChunks)
-      ? g.groundingChunks
+      ? g.groundingChunks.slice(0, MAX_GROUNDING)
       : [];
     const remap = local.map((c) => {
       const uri = c?.web?.uri;
-      const at =
-        typeof uri === 'string'
-          ? chunks.findIndex((x) => x?.web?.uri === uri)
-          : -1;
-      if (at >= 0) return at;
+      const at = typeof uri === 'string' ? chunkAt.get(uri) : undefined;
+      if (at !== undefined) return at;
+      if (chunks.length >= MAX_GROUNDING) return undefined;
       chunks.push(c);
+      if (typeof uri === 'string') chunkAt.set(uri, chunks.length - 1);
       return chunks.length - 1;
     });
-    for (const s of Array.isArray(g?.groundingSupports)
-      ? g.groundingSupports
+    for (const sp of Array.isArray(g?.groundingSupports)
+      ? g.groundingSupports.slice(0, MAX_GROUNDING)
       : []) {
+      if (supports.length >= MAX_GROUNDING) break;
       supports.push({
-        ...s,
-        groundingChunkIndices: (Array.isArray(s?.groundingChunkIndices)
-          ? s.groundingChunkIndices
+        ...sp,
+        groundingChunkIndices: (Array.isArray(sp?.groundingChunkIndices)
+          ? sp.groundingChunkIndices.slice(0, MAX_GROUNDING)
           : []
         ).map((i: unknown) =>
           // an index, not a key such as "length"
@@ -345,7 +506,7 @@ export function mergeGroundingMetadata(list: any[]): any {
     }
   }
   return {
-    webSearchQueries: queries,
+    webSearchQueries: [...queries],
     groundingChunks: chunks,
     groundingSupports: supports,
   };
@@ -355,13 +516,16 @@ export function mergeGroundingMetadata(list: any[]): any {
 export function googleGroundingOutput(
   grounding: any,
   text: string,
-  includeSources: boolean
+  includeSources: boolean,
+  /** PS fork (#73): an index of `text` the caller already keeps */
+  index?: CodePointIndex
 ): { calls: WebSearchCallItem[]; annotations: UrlCitation[] } {
   if (!grounding || typeof grounding !== 'object') {
     return { calls: [], annotations: [] };
   }
+  // PS fork (#73): bounded (untrusted), text offsets indexed once
   const chunks: any[] = Array.isArray(grounding.groundingChunks)
-    ? grounding.groundingChunks
+    ? grounding.groundingChunks.slice(0, MAX_GROUNDING)
     : [];
   const web = (i: unknown) => {
     const w = typeof i === 'number' ? chunks[i]?.web : undefined;
@@ -369,14 +533,18 @@ export function googleGroundingOutput(
   };
 
   const annotations: UrlCitation[] = [];
-  if (text) {
-    for (const support of Array.isArray(grounding.groundingSupports)
-      ? grounding.groundingSupports
-      : []) {
-      const range = segmentRange(text, support?.segment);
+  const supports: any[] = Array.isArray(grounding.groundingSupports)
+    ? grounding.groundingSupports.slice(0, MAX_GROUNDING)
+    : [];
+  if (text && supports.length) {
+    const idx = index && index.text === text ? index : new CodePointIndex(text);
+    const searches = { left: MAX_SEGMENT_SEARCHES };
+    for (const support of supports) {
+      if (annotations.length >= MAX_CITATIONS) break;
+      const range = segmentRange(idx, support?.segment, searches);
       if (!range) continue;
       const indices = Array.isArray(support.groundingChunkIndices)
-        ? support.groundingChunkIndices
+        ? support.groundingChunkIndices.slice(0, MAX_GROUNDING)
         : [];
       const seen = new Set<string>();
       for (const i of indices) {
@@ -395,13 +563,16 @@ export function googleGroundingOutput(
     annotations.sort((a, b) => a.start_index - b.start_index);
   }
 
-  const urls: string[] = [];
+  const urlSet = new Set<string>();
   for (let i = 0; i < chunks.length; i++) {
     const w = web(i);
-    if (w && !urls.includes(w.uri)) urls.push(w.uri);
+    if (w) urlSet.add(w.uri);
   }
+  const urls = [...urlSet];
   const queries: string[] = (
-    Array.isArray(grounding.webSearchQueries) ? grounding.webSearchQueries : []
+    Array.isArray(grounding.webSearchQueries)
+      ? grounding.webSearchQueries.slice(0, MAX_GROUNDING)
+      : []
   ).filter((q: unknown): q is string => typeof q === 'string');
   if (!queries.length && urls.length) queries.push('');
   // Sources are not reported per query: they go on the first call

@@ -7,7 +7,9 @@
  * they appear (thinking, text, tool_use), each block gets its own
  * content_block_stop, reasoning streams as `thinking` blocks, the final
  * message_delta carries cache token usage, and stop reasons share the
- * non-streaming mapping.
+ * non-streaming mapping. url_citation annotations (and Google Search
+ * grounding) become `citations_delta` events on the text block they cover,
+ * sent when that block closes (chatCitations.ts).
  */
 
 import { randomUUID } from 'crypto';
@@ -18,6 +20,16 @@ import {
   toolCallKey,
 } from '../shared';
 import { toAnthropicStopReason } from './responseTransform';
+import { webSearchCitation } from '../messagesViaResponses/responseTransform';
+import { flatUrlCitations } from '../chatCitations';
+import {
+  MAX_CITATIONS,
+  MAX_CITED_TEXT,
+  CodePointIndex,
+  UrlCitation,
+  googleGroundingOutput,
+  mergeGroundingMetadata,
+} from '../responses/webSearchOutput';
 
 type BlockType = 'thinking' | 'text' | 'tool_use';
 
@@ -57,6 +69,24 @@ interface StreamState {
   hasToolUse: boolean;
   finishReason: string | null;
   stopReason: string | null;
+  /**
+   * PS fork (#73): the message content streamed so far, with sparse code
+   * point offsets (citation spans); no per-character arrays
+   */
+  textIndex: CodePointIndex;
+  /** PS fork (#73): grounding annotations, mapped once when the turn ends */
+  groundingAnnotations: UrlCitation[];
+  groundingDone: boolean;
+  /** PS fork (#73): the turn is finishing (finish_reason or [DONE]) */
+  finishing: boolean;
+  /** PS fork (#73): code point offset in `text` where the open text block starts */
+  textBlockStart: number;
+  /** PS fork (#73): url_citation annotations seen in the stream */
+  annotations: UrlCitation[];
+  /** PS fork (#73): Google grounding metadata seen in the stream */
+  grounding: any[];
+  /** PS fork (#73): citations already sent (url|start|end) */
+  sentCitations: Set<string>;
 }
 
 /** PS fork (#73): a plain (non-null, non-array) object. */
@@ -68,8 +98,58 @@ function sse(event: string, data: Record<string, unknown>): string {
   return `event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`;
 }
 
+/**
+ * PS fork (#73): citations_delta events for the open text block: every
+ * url_citation (from annotations or grounding) overlapping the block's span
+ * of the message, cited text clipped to the block. Spans of blocks already
+ * closed cannot be cited any more and are skipped.
+ */
+function flushCitations(state: StreamState, events: string[]) {
+  const block = state.openBlock;
+  if (block?.type !== 'text') return;
+  // Grounding comes with the last chunk: it is mapped once, when the turn
+  // finishes (on the last text block's close), against the whole text
+  if (state.finishing && state.grounding.length && !state.groundingDone) {
+    state.groundingDone = true;
+    state.groundingAnnotations = googleGroundingOutput(
+      mergeGroundingMetadata(state.grounding),
+      state.textIndex.text,
+      false,
+      state.textIndex
+    ).annotations;
+  }
+  if (!state.annotations.length && !state.groundingAnnotations.length) return;
+  if (state.sentCitations.size >= MAX_CITATIONS) return;
+  const idx = state.textIndex;
+  const blockEnd = idx.length;
+  const candidates = state.annotations
+    .concat(state.groundingAnnotations)
+    .slice(0, MAX_CITATIONS);
+  for (const a of candidates) {
+    const from = Math.max(a.start_index, state.textBlockStart);
+    const to = Math.min(a.end_index, blockEnd);
+    if (from >= to) continue;
+    const key = `${a.url}|${from}|${to}`;
+    if (state.sentCitations.has(key)) continue;
+    if (state.sentCitations.size >= MAX_CITATIONS) break;
+    const citation = webSearchCitation(
+      a,
+      idx.slice(from, Math.min(to, from + MAX_CITED_TEXT))
+    );
+    if (!citation) continue;
+    state.sentCitations.add(key);
+    events.push(
+      sse('content_block_delta', {
+        index: block.index,
+        delta: { type: 'citations_delta', citation },
+      })
+    );
+  }
+}
+
 function closeOpenBlock(state: StreamState, events: string[]) {
   if (!state.openBlock) return;
+  flushCitations(state, events);
   events.push(sse('content_block_stop', { index: state.openBlock.index }));
   state.openBlock = null;
 }
@@ -143,6 +223,7 @@ export function transformStreamChunk(
     state.completed = true;
 
     const events: string[] = [];
+    state.finishing = true;
     closeOpenBlock(state, events);
     flushBufferedTools(state, events);
     state.stopReason = toAnthropicStopReason(
@@ -293,13 +374,27 @@ export function transformStreamChunk(
 
   // Text
   if (typeof delta?.content === 'string' && delta.content) {
+    if (state.openBlock?.type !== 'text') {
+      state.textBlockStart = state.textIndex.length;
+    }
     const index = ensureBlock(state, events, 'text');
+    state.textIndex.append(delta.content);
     events.push(
       sse('content_block_delta', {
         index,
         delta: { type: 'text_delta', text: delta.content },
       })
     );
+  }
+
+  // PS fork (#73): citations, sent when their text block closes
+  // (bounded: the provider's stream is untrusted)
+  for (const a of flatUrlCitations(delta?.annotations)) {
+    if (state.annotations.length >= MAX_CITATIONS) break;
+    state.annotations.push(a);
+  }
+  if (isRecord(choice?.groundingMetadata) && state.grounding.length < 64) {
+    state.grounding.push(choice.groundingMetadata);
   }
 
   // Tool calls
@@ -359,6 +454,7 @@ export function transformStreamChunk(
       state.finishReason,
       state.hasToolUse
     );
+    state.finishing = true;
     closeOpenBlock(state, events);
     flushBufferedTools(state, events);
   }
@@ -387,5 +483,13 @@ export function createStreamState(requestedModel?: unknown): StreamState {
     hasToolUse: false,
     finishReason: null,
     stopReason: null,
+    textIndex: new CodePointIndex(),
+    groundingAnnotations: [],
+    groundingDone: false,
+    finishing: false,
+    textBlockStart: 0,
+    annotations: [],
+    grounding: [],
+    sentCitations: new Set(),
   };
 }
