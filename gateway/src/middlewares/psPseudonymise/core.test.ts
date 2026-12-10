@@ -31,6 +31,19 @@ describe('Pseudonymisation', () => {
     expect(messages[0].content).toBe(tok('EMAIL_4'));
   });
 
+  test('fails closed past placeholder number 999999', () => {
+    const p = new Pseudonymisation();
+    const many = Array.from({ length: 1000 }, (_, i) =>
+      tok(`EMAIL_${999_000 + i}`)
+    ).join(' ');
+    p.reserveAll(Array.from({ length: 999 }, (_, i) => tok(`EMAIL_${i + 1}`)));
+    // Reserve 1..998999 cheaply: everything below 999000 except the gap.
+    for (let n = 1000; n < 999_000; n++) p.reserve(tok(`EMAIL_${n}`));
+    expect(() =>
+      p.pseudonymiseChat([{ role: 'user', content: `${many} ${EMAIL}` }])
+    ).toThrow(RangeError);
+  });
+
   test('pseudonymiseBody reserves placeholders anywhere in the body', () => {
     const p = new Pseudonymisation();
     const out = p.pseudonymiseBody('messages', {

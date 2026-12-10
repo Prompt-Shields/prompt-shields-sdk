@@ -52,6 +52,8 @@ const PARTIAL_JSON = new RegExp(
 const MAX_PENDING = 40;
 // Nesting deeper than this is not walked (a request body is not that deep).
 const MAX_DEPTH = 64;
+/** Highest placeholder number: the restore pattern reads at most 6 digits. */
+const MAX_NUMBER = 999_999;
 
 type Json = any;
 type TextFn = (s: string) => string;
@@ -169,6 +171,10 @@ export class Pseudonymisation {
     const kind = category.toUpperCase();
     let n = this.#next.get(kind) ?? 1;
     while (this.#reserved.has(`${kind}_${n}`)) n++;
+    // A longer number would never be restored: fail closed (the middleware
+    // refuses the call).
+    if (n > MAX_NUMBER)
+      throw new RangeError(`too many ${kind} placeholders in one request`);
     this.#next.set(kind, n + 1);
     const token = `${OPEN}${kind}_${n}${CLOSE}`;
     this.#byValue.set(value, token);
@@ -208,6 +214,9 @@ export class Pseudonymisation {
     }
     walkContent(system, this.reserve);
     walkPrediction(prediction, this.reserve);
+    // Every other string in them too (server tool results, citations, a
+    // message `name` ...), as the SDK does.
+    this.reserveAll([list, system, prediction]);
     return {
       system: walkContent(system, this.replace),
       messages: list.map((m) => walkMessage(m, this.replace)),

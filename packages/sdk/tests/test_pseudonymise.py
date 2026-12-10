@@ -846,6 +846,53 @@ def test_reserve_from_walks_any_depth_and_skips_other_objects():
     assert p.messages[0]["content"] == f"{OPEN}EMAIL_4{CLOSE}"
 
 
+def test_unknown_blocks_and_message_fields_in_history_are_reserved():
+    history = [
+        {"role": "assistant", "content": [
+            {"type": "web_search_tool_result", "tool_use_id": "s", "content": [
+                {"type": "web_search_result", "url": "u", "title": f"{OPEN}EMAIL_1{CLOSE}"}]},
+            {"type": "mcp_tool_result", "content": [{"type": "unknown", "x": f"{OPEN}EMAIL_2{CLOSE}"}]},
+        ]},
+        {"role": "user", "name": f"{OPEN}EMAIL_3{CLOSE}", "content": f"mail {EMAIL}"},
+    ]
+    p = pseudonymise(history)
+    assert p.messages[1]["content"] == f"mail {OPEN}EMAIL_4{CLOSE}"
+
+
+def test_reserve_from_handles_cycles_and_pydantic_objects():
+    from pydantic import BaseModel
+
+    class Tool(BaseModel):
+        description: str
+
+    cyclic: dict = {"tool": Tool(description=f"{OPEN}EMAIL_1{CLOSE}")}
+    cyclic["self"] = cyclic
+    loop: list = [f"{OPEN}EMAIL_2{CLOSE}"]
+    loop.append(loop)
+    p = pseudonymise([{"role": "user", "content": EMAIL}],
+                     reserve_from={"a": cyclic, "b": loop})
+    assert p.messages[0]["content"] == f"{OPEN}EMAIL_3{CLOSE}"
+
+
+def test_placeholder_digits_are_ascii_only():
+    # Python's \\d matches other scripts' digits; the gateway's JS does not.
+    arabic_one = "١"
+    p = pseudonymise([{"role": "user", "content": f"{OPEN}EMAIL_{arabic_one}{CLOSE} {EMAIL}"}])
+    assert p.messages[0]["content"].endswith(f"{OPEN}EMAIL_1{CLOSE}")
+    assert p.restore(f"{OPEN}EMAIL_{arabic_one}{CLOSE}") == f"{OPEN}EMAIL_{arabic_one}{CLOSE}"
+
+
+def test_too_many_placeholders_fails_closed():
+    from prompt_shields.pseudonymise import PseudonymisationError
+
+    reserved = " ".join(f"{OPEN}EMAIL_{n}{CLOSE}" for n in range(999_990, 1_000_000))
+    p = pseudonymise([{"role": "user", "content": reserved}])
+    p._next["EMAIL"] = 999_990
+    with pytest.raises(PseudonymisationError):
+        p._token(EMAIL, "email")
+    assert issubclass(PseudonymisationError, ValueError)
+
+
 def test_router_reserves_placeholders_in_tools():
     def reply(kwargs):
         return _completion(kwargs["model"], f"cc {OPEN}EMAIL_1{CLOSE}")

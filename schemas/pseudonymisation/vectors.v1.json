@@ -541,6 +541,117 @@
      "iban": 1
     }
    }
+  },
+  {
+   "name": "messages: placeholders in blocks the walk does not know (server tool results, citations, name) are never minted",
+   "surface": "messages",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Search for the press contact"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "server_tool_use",
+       "id": "srvtoolu_1",
+       "name": "web_search",
+       "input": {
+        "query": "press contact"
+       }
+      },
+      {
+       "type": "web_search_tool_result",
+       "tool_use_id": "srvtoolu_1",
+       "content": [
+        {
+         "type": "web_search_result",
+         "url": "https://example.com/p",
+         "title": "Write to ⟦EMAIL_1⟧",
+         "encrypted_content": "abc",
+         "page_age": null
+        }
+       ]
+      },
+      {
+       "type": "text",
+       "text": "Found it.",
+       "citations": [
+        {
+         "type": "web_search_result_location",
+         "url": "https://example.com/p",
+         "title": "p",
+         "cited_text": "or ⟦ phone_1 ⟧",
+         "encrypted_index": "x"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "name": "⟦IBAN_1⟧",
+     "content": "Now mail kari@example.no, call +47 912 34 567, IBAN GB82 WEST 1234 5698 7654 32"
+    }
+   ],
+   "expected": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Search for the press contact"
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "server_tool_use",
+        "id": "srvtoolu_1",
+        "name": "web_search",
+        "input": {
+         "query": "press contact"
+        }
+       },
+       {
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_1",
+        "content": [
+         {
+          "type": "web_search_result",
+          "url": "https://example.com/p",
+          "title": "Write to ⟦EMAIL_1⟧",
+          "encrypted_content": "abc",
+          "page_age": null
+         }
+        ]
+       },
+       {
+        "type": "text",
+        "text": "Found it.",
+        "citations": [
+         {
+          "type": "web_search_result_location",
+          "url": "https://example.com/p",
+          "title": "p",
+          "cited_text": "or ⟦ phone_1 ⟧",
+          "encrypted_index": "x"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "name": "⟦IBAN_1⟧",
+      "content": "Now mail ⟦EMAIL_2⟧, call ⟦PHONE_2⟧, IBAN ⟦IBAN_2⟧"
+     }
+    ],
+    "entities": {
+     "email": 1,
+     "phone": 1,
+     "iban": 1
+    }
+   }
   }
  ],
  "restore": [

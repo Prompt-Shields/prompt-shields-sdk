@@ -43,21 +43,29 @@ OPEN = "\u27e6"  # ⟦
 CLOSE = "\u27e7"  # ⟧
 
 #: A placeholder, tolerating case and spaces inside the brackets.
-_BODY = r"\s*([A-Za-z][A-Za-z_]*?)_(\d{1,6})\s*"
+#: Digits are ASCII only (``[0-9]``, not ``\d``, which also matches other
+#: scripts' digits in Python but not in the gateway's JavaScript).
+_BODY = r"\s*([A-Za-z][A-Za-z_]*?)_([0-9]{1,6})\s*"
 _TOKEN = re.compile(OPEN + _BODY + CLOSE)
 #: Inside JSON (tool-call arguments) the brackets may also be ``\u`` escapes.
 _JSON_OPEN = r"(?:" + OPEN + r"|\\u27[eE]6)"
 _JSON_CLOSE = r"(?:" + CLOSE + r"|\\u27[eE]7)"
 _TOKEN_JSON = re.compile(_JSON_OPEN + _BODY + _JSON_CLOSE)
 #: What a placeholder looks like before its closing bracket has arrived.
-_PARTIAL = re.compile(OPEN + r"\s*(?:[A-Za-z][A-Za-z_]*\d*\s*)?")
+_PARTIAL = re.compile(OPEN + r"\s*(?:[A-Za-z][A-Za-z_]*[0-9]*\s*)?")
 _ESC_PREFIX = r"\\(?:u(?:2(?:7(?:[eE])?)?)?)?"
 _PARTIAL_JSON = re.compile(
     _ESC_PREFIX + "|" + _JSON_OPEN
-    + r"\s*(?:[A-Za-z][A-Za-z_]*\d*\s*(?:" + _ESC_PREFIX + r")?)?"
+    + r"\s*(?:[A-Za-z][A-Za-z_]*[0-9]*\s*(?:" + _ESC_PREFIX + r")?)?"
 )
 #: Longest tail a stream holds back while waiting for a closing bracket.
 _MAX_PENDING = 40
+#: Highest placeholder number: the restore pattern reads at most 6 digits.
+_MAX_NUMBER = 999_999
+
+
+class PseudonymisationError(ValueError):
+    """The call cannot be pseudonymised safely; nothing should be sent."""
 
 
 @dataclass(frozen=True)
@@ -123,6 +131,10 @@ class Pseudonymisation:
                 reserve(signed)
         _walk_content(system, reserve)
         _walk_prediction(prediction, reserve)
+        # Every other string in them too (blocks the walk does not know,
+        # such as server tool results, citations or a message ``name``):
+        # the model sees them, and the gateway reserves the whole body.
+        _reserve_everywhere([messages, system, prediction], reserve)
         # The rest of the request (tool definitions, response formats,
         # metadata ...) is sent as it is, so the model sees placeholder-
         # shaped text there too: reserve it, so an echo of it is never
@@ -184,6 +196,9 @@ class Pseudonymisation:
         n = self._next.get(kind, 1)
         while (kind, n) in self._reserved:
             n += 1
+        if n > _MAX_NUMBER:
+            # A longer number would never be restored: refuse instead.
+            raise PseudonymisationError(f"too many {kind} placeholders in one call")
         self._next[kind] = n + 1
         token = f"{OPEN}{kind}_{n}{CLOSE}"
         self._by_value[value] = token
@@ -299,19 +314,30 @@ def pseudonymise(messages: Iterable[Any] | None, *,
 
 def _reserve_everywhere(value: Any, reserve: Callable[[str], str]) -> None:
     """``reserve`` applied to every string, keys included, in a JSON-like
-    value of any depth (iterative, so deep nesting cannot overflow). Other
-    objects (SDK sentinels, timeouts) are skipped."""
+    value of any depth (iterative, so deep nesting cannot overflow; each
+    container is visited once, so a cycle ends). SDK objects with
+    ``model_dump`` (pydantic) are read as their dump; other objects (SDK
+    sentinels, timeouts) are skipped."""
     stack = [value]
+    seen: set[int] = set()
     while stack:
         item = stack.pop()
         if isinstance(item, str):
             reserve(item)
-        elif isinstance(item, Mapping):
+            continue
+        if isinstance(item, (Mapping, list, tuple)) or callable(getattr(item, "model_dump", None)):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+        if isinstance(item, Mapping):
             for k, v in item.items():
                 stack.append(k)
                 stack.append(v)
         elif isinstance(item, (list, tuple)):
             stack.extend(item)
+        elif callable(getattr(item, "model_dump", None)):
+            with contextlib.suppress(Exception):
+                stack.append(item.model_dump())
 
 
 def _json_value(value: Any, text: Callable[[str], str]) -> Any:
