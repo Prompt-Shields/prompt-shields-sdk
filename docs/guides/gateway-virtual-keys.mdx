@@ -288,8 +288,13 @@ The gateway keeps them private to the key that created them (unless
 - **References.** Ids named in a request body (`input_file_id`,
   `file_id`, `file_ids`, `training_file`, `validation_file`,
   `previous_response_id`, `vector_store_ids`, `assistant_id`, `thread_id`,
-  `conversation`, `container`, a custom skill's `skill_id`, the `id` of a
-  `{"type": "file_id"}` source, ...) must be the key's (404). Any body that
+  `conversation`, `container`, a skill's `skill_id` other than Anthropic's
+  prebuilt `pptx`, `xlsx`, `docx` and `pdf`, the `id` of a
+  `{"type": "file_id"}` source, and any string that is an S3 or GCS URI
+  (`s3://`, `gs://`, as sent or URL-encoded) or a Gemini Files API URL,
+  wherever it appears, such as a Bedrock `file_url` or a Vertex AI
+  `image_url`) must be the key's (404). A public `gs://` sample is not
+  recorded, so it answers 404 too. Any body that
   looks like JSON is checked as JSON whatever its Content-Type (the handlers
   parse it that way); one that looks like JSON but does not parse, more than
   1000 references, or a body too deep to check: 400
@@ -305,13 +310,26 @@ The gateway keeps them private to the key that created them (unless
   config override, a batch line or a grader (404 otherwise). The model is
   recorded when an answer about the job names it (retrieving or listing
   the job after it finished); until then it answers only to `pool` keys.
+  Detection is by name: a fine-tune behind an Azure OpenAI deployment with
+  a custom name, a Bedrock custom or provisioned model ARN, or a Vertex AI
+  tuned endpoint is not recognised and is governed by `allowed_models`
+  only.
+- **Upload names.** The provider picks a random storage name for an
+  uploaded file. A caller-chosen name (`x-portkey-aws-s3-object-key`,
+  `x-portkey-provider-file-name`, or the same in a config) is refused (400
+  `virtual_key_object_name_not_allowed`): on Bedrock and Vertex AI the name
+  is the file's id, so another key could take a name first and read what is
+  later uploaded under it.
+- **Content types.** An `audio/*` body outside `/v1/audio/*` is refused
+  (400 `virtual_key_object_content_type_not_allowed`).
 - **Refused routes** (403 `virtual_key_object_route_not_allowed`):
   `/v1/realtime/*` (sessions and client secrets mint provider credentials
   usable without the gateway), provider admin APIs (`/v1/organization*`),
-  and object routes under an API version other than `v1` (Gemini's
-  `/v1beta/files`, `/upload/v1beta/files`, ...), whose objects are not
-  recorded. A Gemini `fileUri` naming a Files API URL is a reference, so it
-  answers 404 to key-scoped keys.
+  and every path under an API version other than `v1` (Gemini's
+  `/v1beta/files`, `cachedContents`, `fileSearchStores`, `corpora`,
+  `tunedModels`, `/upload/v1beta/files`, ...), whose objects are not
+  recorded, except model calls (`models/{model}:generateContent`,
+  `:streamGenerateContent`, `:countTokens`).
 - **Ambiguous paths** on these routes (encoded `.`, `\` or, outside
   batches, `/`; `.` or `..` segments; `/v1/proxy` other than at the start):
   400 `virtual_key_object_path_invalid`.

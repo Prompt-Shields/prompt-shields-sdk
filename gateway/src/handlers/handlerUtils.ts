@@ -74,6 +74,7 @@ import {
   batchRefsToCheck,
   refsDenied,
   targetRefsDenied,
+  uploadNameDenied,
 } from '../middlewares/psVirtualKeys/objects';
 import { reportPayloadRejected } from '../middlewares/psSecurityEvents';
 import {
@@ -428,6 +429,8 @@ export async function tryPost(
     targetModels(providerOption, requestBody)
   );
   if (refsBlocked) return refsBlocked;
+  const nameBlocked = uploadNameDenied(c, fn, providerOption);
+  if (nameBlocked) return nameBlocked;
   const uncountable =
     batchTokensUncountable(c, providerOption.provider, fn) ??
     tpdUnmeteredCall(c, fn, method);

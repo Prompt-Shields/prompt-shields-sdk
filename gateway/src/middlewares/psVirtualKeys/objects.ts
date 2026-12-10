@@ -38,10 +38,14 @@
  *   checked again in tryPost on what each target sends (targetRefsDenied),
  *   and on every line of an OpenAI / Azure OpenAI batch input file, whose
  *   own id is checked before it is read (handlers/virtualKeyBatchInput.ts).
+ * - S3 / GCS URIs and Gemini file URLs are references wherever they are.
+ *   A caller-chosen storage name for an upload (the id on Bedrock and
+ *   Vertex AI) is refused (400), so ids cannot be claimed before upload;
+ *   so is an `audio/*` body outside `/v1/audio/*`.
  * - Routes that cannot be isolated are refused (403): provider admin APIs
  *   (`organization(s)`), `realtime/*` (sessions and client secrets mint
- *   provider credentials that work without the gateway), and object routes
- *   under another API version (Gemini `v1beta/files`, `upload/...`).
+ *   provider credentials that work without the gateway), and every path
+ *   under another API version (Gemini `v1beta/...`) but model calls.
  * - Ambiguous paths (encoded `.`, `\` or, outside batches, `/`, dot
  *   segments, `/v1/proxy` anywhere but the start) on these routes: 400.
  * - The collector unreachable when an owner must be read: 503 (fail closed).
@@ -159,6 +163,10 @@ function decodeSegment(s: string): string {
   }
 }
 
+/** The model calls allowed under another API version (Gemini). */
+const VERSIONED_MODEL_CALL =
+  /^[^:]+:(?:generatecontent|streamgeneratecontent|counttokens)$/;
+
 /** An API version segment: v1, v2, v1beta, v1alpha2, ... */
 const VERSION = /^v\d+(?:[a-z]+\d*)?$/;
 
@@ -215,12 +223,20 @@ export function classifyObjectRoute(
   if (dsegs.some((s) => s === '.' || s === '..')) return INVALID;
   const lower = dsegs.map((s) => s.toLowerCase());
   if (REFUSED_PREFIXES.some((p) => startsWith(lower, p))) return REFUSE;
+  // APIs under another version (Gemini's v1beta: files, cachedContents,
+  // fileSearchStores, corpora, tunedModels, ...) keep objects the gateway
+  // does not record: only model calls pass, the rest is refused rather
+  // than shared.
+  if (stripped.other)
+    return m === 'POST' &&
+      lower.length === 2 &&
+      lower[0] === 'models' &&
+      VERSIONED_MODEL_CALL.test(lower[1])
+      ? NONE
+      : REFUSE;
   const family = FAMILIES.find((f) => startsWith(lower, f.path));
   if (!family) return NONE;
   if (family.methods && !family.methods.includes(m)) return NONE;
-  // Objects of APIs under another version (Gemini's v1beta files, ...)
-  // are not recorded: refused rather than shared.
-  if (stripped.other) return REFUSE;
   // On an object route, only the ids are compared, so nothing may make the
   // provider read the path differently from how it is split here.
   if (
@@ -280,13 +296,23 @@ export const REF_KEYS = new Set([
   'container',
   'container_id',
   'batch_id',
-  // Anthropic skills in a container (`container.skills[].skill_id`); a
-  // prebuilt skill (`type: "anthropic"`) is not an object of the key.
+  // Anthropic skills in a container (`container.skills[].skill_id`);
+  // Anthropic's prebuilt skills (PREBUILT_SKILLS) are not objects of a key.
   'skill_id',
 ]);
+const PREBUILT_SKILLS = new Set(['pptx', 'xlsx', 'docx', 'pdf']);
 /** Gemini file references (`fileData.fileUri`): a Files API URL. */
 const FILE_URI_KEYS = new Set(['file_uri', 'fileUri']);
 const GEMINI_FILE_URI = /^https:\/\/generativelanguage\.googleapis\.com\//i;
+/**
+ * A storage location used as a reference wherever it appears (Bedrock
+ * `file_url` -> s3Location, Vertex AI / Gemini `image_url.url` ->
+ * fileUri, ...), as sent or URL-encoded: an S3 or GCS URI, or a Gemini
+ * Files API URL. Bedrock and Vertex AI file ids are these URIs, encoded.
+ */
+const STORAGE_REF =
+  /^(?:(?:s3|gs):\/\/|(?:s3|gs)%3a%2f%2f|https:\/\/generativelanguage\.googleapis\.com\/[^?#]*\/files\/)/i;
+export const isStorageRef = (v: string) => STORAGE_REF.test(v.trim());
 
 /**
  * The object id that owns a fine-tuned model, or undefined for a model
@@ -334,6 +360,10 @@ export function collectRefs(
       for (const item of node) walk(item, depth + 1);
       return;
     }
+    if (typeof node === 'string') {
+      if (isStorageRef(node)) add(node.trim());
+      return;
+    }
     if (!node || typeof node !== 'object') return;
     const obj = node as Record<string, unknown>;
     // A tool call's input (Anthropic tool_use, server_tool_use, ...) is the
@@ -351,10 +381,15 @@ export function collectRefs(
         continue;
       }
       if (FILE_URI_KEYS.has(k) && typeof v === 'string') {
-        if (GEMINI_FILE_URI.test(v)) add(v);
+        if (GEMINI_FILE_URI.test(v) || isStorageRef(v)) add(v.trim());
         continue;
       }
-      if (k === 'skill_id' && obj.type === 'anthropic') continue;
+      if (
+        k === 'skill_id' &&
+        typeof v === 'string' &&
+        PREBUILT_SKILLS.has(v.toLowerCase())
+      )
+        continue;
       if (REF_KEYS.has(k)) {
         if (typeof v === 'string') {
           if (!(k === 'container' && v === 'auto')) add(v);
@@ -425,17 +460,24 @@ function unavailable(c: Context, e: unknown): Response {
   );
 }
 
-/** Lookup candidates for one referenced id: as sent, and URL-encoded
- * (Bedrock and Vertex AI file ids are encoded storage URIs, which a
- * caller may send decoded). */
+/** Lookup candidates for one referenced id: as sent, URL-encoded and
+ * decoded (Bedrock and Vertex AI file ids are encoded storage URIs, which
+ * a caller may send either way). */
 function candidates(id: string): string[] {
-  let enc = id;
+  const out = new Set([id]);
   try {
-    enc = encodeURIComponent(id);
+    out.add(encodeURIComponent(id));
   } catch {
     /* lone surrogate: as sent only */
   }
-  return enc === id ? [id] : [id, enc];
+  try {
+    const dec = decodeURIComponent(id);
+    out.add(dec);
+    out.add(encodeURIComponent(dec));
+  } catch {
+    /* not encoded */
+  }
+  return [...out];
 }
 
 /**
@@ -793,7 +835,7 @@ function looksLikeJson(buf: ArrayBuffer): boolean {
   const bytes = new Uint8Array(buf);
   // Whitespace and a UTF-8 byte order mark may come first.
   const skip = new Set([0x20, 0x09, 0x0a, 0x0d, 0xef, 0xbb, 0xbf]);
-  for (let i = 0; i < bytes.length && i < 1024; i++)
+  for (let i = 0; i < bytes.length; i++)
     if (!skip.has(bytes[i])) return bytes[i] === 0x7b || bytes[i] === 0x5b;
   return false;
 }
@@ -897,6 +939,72 @@ export async function targetRefsDenied(
   return refsDenied(c, refs, store);
 }
 
+/** Headers that let a caller choose an uploaded file's storage name, and
+ * so its id (Bedrock `s3://bucket/key`, Vertex AI `gs://bucket/name`). */
+export const FILE_NAME_HEADERS = [
+  'x-portkey-aws-s3-object-key',
+  'x-portkey-provider-file-name',
+];
+
+const refusedRequest = (c: Context, message: string, code: string) =>
+  c.json(errorBody(message, 'invalid_request_error', code), 400);
+
+/**
+ * For a `key`-scoped key: a 400 for a caller-chosen storage name on a file
+ * upload (another key could take a name first, own its id, and read what
+ * the rightful owner uploads there; the provider picks a random name
+ * instead), or for an `audio/*` body outside `/v1/audio/*` (only audio
+ * routes read one).
+ */
+function uploadOrAudioRefused(
+  c: Context,
+  route: ObjectRoute
+): Response | undefined {
+  const named = FILE_NAME_HEADERS.find((h) => c.req.header(h));
+  if (named && route.kind === 'create' && route.type === 'file')
+    return refusedRequest(
+      c,
+      `${named} cannot be used with this virtual key: the provider names uploaded files`,
+      'virtual_key_object_name_not_allowed'
+    );
+  const type = (c.req.header('content-type') ?? '').trim().toLowerCase();
+  if (type.startsWith('audio/')) {
+    const path = new URL(c.req.url).pathname.toLowerCase();
+    const rest = path.startsWith('/v1/proxy/')
+      ? path.slice('/v1/proxy/'.length)
+      : path.slice('/v1/'.length);
+    if (!/^(?:v1\/)*audio\//.test(rest))
+      return refusedRequest(
+        c,
+        'An audio body can only be sent to /v1/audio routes with this virtual key',
+        'virtual_key_object_content_type_not_allowed'
+      );
+  }
+  return undefined;
+}
+
+/**
+ * For a `key`-scoped key, a 400 when a target sets the storage name of an
+ * uploaded file (config `aws_s3_object_key` / `filename`), as for the
+ * headers (uploadOrAudioRefused).
+ */
+export function uploadNameDenied(
+  c: Context,
+  fn: string,
+  providerOption: Record<string, any>
+): Response | undefined {
+  if (fn !== 'uploadFile') return undefined;
+  const iso = isolationOf(c);
+  if (!iso || iso.pool) return undefined;
+  if (providerOption.awsS3ObjectKey || providerOption.filename)
+    return refusedRequest(
+      c,
+      'A file name cannot be chosen for an upload with this virtual key: the provider names uploaded files',
+      'virtual_key_object_name_not_allowed'
+    );
+  return undefined;
+}
+
 /**
  * The middleware (mounted right after psVirtualKeys). Calls without a
  * virtual key, or with isolation off, pass through untouched.
@@ -912,6 +1020,8 @@ export function psVirtualKeyObjects(
       new URL(c.req.url).pathname
     );
     if (!iso.pool) {
+      const refused = uploadOrAudioRefused(c, route);
+      if (refused) return refused;
       if (route.kind === 'invalid')
         return c.json(
           errorBody(

@@ -727,7 +727,11 @@ describe('references the middleware must not miss', () => {
     ],
   ];
 
-  for (const contentType of ['audio/wav', undefined]) {
+  for (const contentType of [
+    'text/plain',
+    'application/octet-stream',
+    undefined,
+  ]) {
     for (const [path, body, ref] of CASES) {
       test(`${path} with ${contentType ?? 'no'} Content-Type is checked`, async () => {
         objectOwners.set('resp_a9', A);
@@ -744,11 +748,29 @@ describe('references the middleware must not miss', () => {
     const res = await raw(
       '/v1/responses',
       '{"previous_response_id": "resp_a9",',
-      KEY_B,
-      'audio/wav'
+      KEY_B
     );
     expect(res.status).toBe(400);
     expect(await errorCode(res)).toBe('virtual_key_object_refs_unverified');
+    expect(upstreamCalls).toHaveLength(0);
+  });
+
+  test('an audio body is refused outside /v1/audio routes', async () => {
+    for (const [path] of CASES) {
+      objectOwners.set('file-a9', A);
+      const res = await raw(path, CASES[0][1], KEY_B, 'audio/wav');
+      expect(res.status).toBe(400);
+      expect(await errorCode(res)).toBe(
+        'virtual_key_object_content_type_not_allowed'
+      );
+    }
+    const proxied = await raw(
+      '/v1/proxy/responses',
+      CASES[0][1],
+      KEY_B,
+      'audio/wav'
+    );
+    expect(proxied.status).toBe(400);
     expect(upstreamCalls).toHaveLength(0);
   });
 
@@ -952,6 +974,129 @@ describe('Gemini native files', () => {
       as(KEY_A, { 'x-portkey-provider': 'openai' })
     );
     expect(res.status).toBe(404);
+    expect(upstreamCalls).toHaveLength(0);
+  });
+});
+
+describe('upload names', () => {
+  const uploadWith = (headers: Record<string, string>) => {
+    const form = new FormData();
+    form.append('purpose', 'batch');
+    form.append('file', new Blob(['{}'], { type: 'text/plain' }), 'x.jsonl');
+    const req = new Request('http://gateway.test/v1/files', {
+      method: 'POST',
+      body: form,
+    });
+    return req.arrayBuffer().then((body) =>
+      app.request('/v1/files', {
+        method: 'POST',
+        headers: as(KEY_B, {
+          'content-type': req.headers.get('content-type') as string,
+          ...headers,
+        }),
+        body,
+      })
+    );
+  };
+
+  test('a caller-chosen storage name (Bedrock S3 key, Vertex AI file name) is refused', async () => {
+    // KEY_B's pool also holds Bedrock and Vertex AI credentials here.
+    virtualKeyCollector((body) => {
+      const r: any = resolutionFor(body.key);
+      r.credentials.push(
+        {
+          id: '01900000-0000-7000-8000-0000000000c2',
+          provider: 'bedrock',
+          label: 'bedrock',
+          key_fingerprint: sha16('aws'),
+          api_key: 'AKIAEXAMPLE:secret',
+        },
+        {
+          id: '01900000-0000-7000-8000-0000000000c3',
+          provider: 'vertex-ai',
+          label: 'vertex',
+          key_fingerprint: sha16('gcp'),
+          api_key: 'ya29.example',
+        }
+      );
+      return json(r);
+    });
+    const variants: Record<string, string>[] = [
+      {
+        'x-portkey-provider': 'bedrock',
+        'x-portkey-aws-s3-bucket': 'shared',
+        'x-portkey-aws-s3-object-key': 'victim.jsonl',
+      },
+      {
+        'x-portkey-provider': 'bedrock',
+        'x-portkey-aws-s3-bucket': 'shared',
+        'x-portkey-provider-file-name': 'victim.jsonl',
+      },
+      {
+        'x-portkey-provider': 'vertex-ai',
+        'x-portkey-vertex-storage-bucket-name': 'shared',
+        'x-portkey-provider-file-name': 'victim.jsonl',
+      },
+    ];
+    for (const headers of variants) {
+      const res = await uploadWith(headers);
+      expect(res.status).toBe(400);
+      expect(await errorCode(res)).toBe('virtual_key_object_name_not_allowed');
+    }
+    expect(upstreamCalls).toHaveLength(0);
+    expect(objectOwners.size).toBe(0);
+  });
+
+  test('a config cannot name the upload either', async () => {
+    const res = await uploadWith({
+      'x-portkey-config': JSON.stringify({
+        provider: 'openai',
+        aws_s3_object_key: 'victim.jsonl',
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(await errorCode(res)).toBe('virtual_key_object_name_not_allowed');
+    expect(upstreamCalls).toHaveLength(0);
+  });
+
+  test('a pool key may still name its uploads', async () => {
+    upstream(OPENAI('files'), () => json(fileObj('file-named')));
+    const form = new FormData();
+    form.append('purpose', 'batch');
+    form.append('file', new Blob(['{}'], { type: 'text/plain' }), 'x.jsonl');
+    const req = new Request('http://gateway.test/v1/files', {
+      method: 'POST',
+      body: form,
+    });
+    const res = await app.request('/v1/files', {
+      method: 'POST',
+      headers: as(KEY_ADMIN, {
+        'content-type': req.headers.get('content-type') as string,
+        'x-portkey-provider-file-name': 'mine.jsonl',
+      }),
+      body: await req.arrayBuffer(),
+    });
+    expect(res.status).toBe(200);
+  });
+});
+
+describe('storage URLs as references', () => {
+  test('an S3 or GCS URI anywhere in the body must be the key’s', async () => {
+    const s3 = 's3://shared/victim.jsonl';
+    objectOwners.set(encodeURIComponent(s3), A);
+    for (const content of [
+      [{ type: 'file', file: { file_url: s3 } }],
+      [{ type: 'image_url', image_url: { url: 'gs://shared/unknown.png' } }],
+      [{ type: 'file', file: { file_url: encodeURIComponent(s3) } }],
+    ]) {
+      const res = await post(
+        app,
+        '/v1/chat/completions',
+        { model: 'gpt-4o-mini', messages: [{ role: 'user', content }] },
+        as(KEY_B)
+      );
+      expect(res.status).toBe(404);
+    }
     expect(upstreamCalls).toHaveLength(0);
   });
 });

@@ -99,6 +99,26 @@ describe('classifyObjectRoute', () => {
       { kind: 'none' },
     ],
     ['DELETE', '/v1/proxy/v1beta/models/tuned', { kind: 'refuse' }],
+    ['GET', '/v1/proxy/v1beta/cachedContents', { kind: 'refuse' }],
+    ['POST', '/v1/proxy/v1beta/fileSearchStores', { kind: 'refuse' }],
+    ['GET', '/v1/proxy/v1beta/corpora/c1', { kind: 'refuse' }],
+    ['POST', '/v1/proxy/v1beta/tunedModels', { kind: 'refuse' }],
+    ['GET', '/v1/proxy/v1beta/models', { kind: 'refuse' }],
+    [
+      'POST',
+      '/v1/proxy/v1beta/models/gemini-2.5-flash:streamGenerateContent',
+      { kind: 'none' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1beta/models/gemini-2.5-flash:countTokens',
+      { kind: 'none' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1beta/tunedModels/t1:generateContent',
+      { kind: 'refuse' },
+    ],
     ['DELETE', '/v1/files', { kind: 'refuse' }],
     ['POST', '/v1/embeddings', { kind: 'none' }],
     // Spellings a provider or Hono may normalise.
@@ -235,6 +255,17 @@ describe('collectRefs', () => {
           ],
         },
       ],
+      messages: [
+        {
+          content: [
+            { type: 'file', file: { file_url: 's3://b/k.pdf' } },
+            { type: 'image_url', image_url: { url: 'GS://b/img.png' } },
+            { type: 'text', text: 'see s3://b/not-a-ref' },
+            { type: 'file', file: { file_data: 's3%3A%2F%2Fb%2Fenc.pdf' } },
+          ],
+        },
+      ],
+      extra_skill: { type: 'anthropic', skill_id: 'custom_x' },
     });
     expect([...refs].sort()).toEqual(
       [
@@ -242,6 +273,11 @@ describe('collectRefs', () => {
         'skill_1',
         'ft:gpt-4o-mini:org::abc',
         'https://generativelanguage.googleapis.com/v1beta/files/x',
+        'gs://bucket/public.pdf',
+        's3://b/k.pdf',
+        'GS://b/img.png',
+        's3%3A%2F%2Fb%2Fenc.pdf',
+        'custom_x',
       ].sort()
     );
     expect(fineTunedModelRef('gpt-4o')).toBeUndefined();
