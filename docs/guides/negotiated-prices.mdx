@@ -64,6 +64,16 @@ applies the other sections without `prices`.
 - **Gateway**: with the [policy pull](/guides/central-policy) on, telemetry
   events and `ps_gateway_cost_usd_total` use the negotiated cost, with
   `cost_source: negotiated`.
+- **Gateway budgets**: USD [spend budgets](/guides/routing#spend-budgets)
+  enforced by the gateway estimate each call at the negotiated price before
+  it is sent (the reservation, the `block` check and the `downgrade` ceiling,
+  including the cost of each cheaper model the downgrade considers) and count
+  the negotiated cost after it. The estimate is the call's estimated input
+  tokens plus its output cap, priced with the same override the collector
+  would apply to that usage at the call's time. Without a `prices` section,
+  or before the gateway has pulled it, budgets use list prices as before.
+  SDK processes that share the gateway's budget counters keep counting at
+  their own price (list, or `pricing_table=`).
 - **Collector ingest**: an event whose cost is a list price
   (`cost_source` `pricing_table…`, or none) or that has no cost is priced at
   the override in force when it is stored and marked `negotiated`. So SDK
@@ -242,6 +252,10 @@ the cost data. Team and project prices can be revisited if the collector
 gets a credential-bound team on events and a separate chargeback rate that
 leaves the contract cost untouched.
 
-## Not done yet
+### Mixed gateway versions
 
-- Budget pre-checks in the gateway still estimate at list price.
+The `prices` section is unchanged, so a gateway release that does not apply
+it to budgets (or does not know it at all) keeps working: its budgets
+estimate and count at list price, and the collector still stores the
+negotiated cost of its events. During a rolling upgrade, replicas sharing a
+budget counter may briefly count the same kind of call at different prices.
