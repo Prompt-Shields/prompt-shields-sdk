@@ -65,6 +65,8 @@ function codePoints(s: string): number {
   }
   return n;
 }
+/** Highest placeholder number: the restore pattern reads at most 6 digits. */
+const MAX_NUMBER = 999_999;
 
 type Json = any;
 type TextFn = (s: string) => string;
@@ -158,12 +160,34 @@ export class Pseudonymisation {
     return text;
   };
 
+  /**
+   * Placeholder-shaped text in every string (keys included) of a JSON value,
+   * at any depth, is never minted. The whole request body goes through this
+   * first: fields sent as they are (tool definitions, response formats,
+   * metadata) reach the model too, and an echo of a placeholder there must
+   * never be restored to one of this request's values.
+   */
+  reserveAll(value: unknown): void {
+    const stack: unknown[] = [value];
+    while (stack.length) {
+      const item = stack.pop();
+      if (typeof item === 'string') this.reserve(item);
+      else if (Array.isArray(item)) for (const v of item) stack.push(v);
+      else if (isObj(item))
+        for (const [k, v] of Object.entries(item)) stack.push(k, v);
+    }
+  }
+
   #token(value: string, category: string): string {
     const known = this.#byValue.get(value);
     if (known !== undefined) return known;
     const kind = category.toUpperCase();
     let n = this.#next.get(kind) ?? 1;
     while (this.#reserved.has(`${kind}_${n}`)) n++;
+    // A longer number would never be restored: fail closed (the middleware
+    // refuses the call).
+    if (n > MAX_NUMBER)
+      throw new RangeError(`too many ${kind} placeholders in one request`);
     this.#next.set(kind, n + 1);
     const token = `${OPEN}${kind}_${n}${CLOSE}`;
     this.#byValue.set(value, token);
@@ -203,6 +227,9 @@ export class Pseudonymisation {
     }
     walkContent(system, this.reserve);
     walkPrediction(prediction, this.reserve);
+    // Every other string in them too (server tool results, citations, a
+    // message `name` ...), as the SDK does.
+    this.reserveAll([list, system, prediction]);
     return {
       system: walkContent(system, this.replace),
       messages: list.map((m) => walkMessage(m, this.replace)),
@@ -218,9 +245,11 @@ export class Pseudonymisation {
    * `suffix`. Embeddings: `input` (strings, and the `text` of multimodal
    * inputs). Token-id prompts and inputs are kept as they are (see
    * `hasTokenInput`).
+   * Placeholder-shaped text anywhere in the body is reserved first.
    */
   pseudonymiseBody(surface: Surface, body: Json): Json {
     if (!isObj(body)) return body;
+    this.reserveAll(body);
     const textFields = TEXT_INPUT_FIELDS[surface];
     if (textFields) {
       for (const name of textFields) walkTextInput(body[name], this.reserve);

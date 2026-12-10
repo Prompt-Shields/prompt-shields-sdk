@@ -177,6 +177,178 @@ describe('psPseudonymise: on', () => {
     expect(res.headers.get('content-length')).toBeNull();
   });
 
+  test('placeholders in tools and other fields are reserved, never minted', async () => {
+    // A tool description (an MCP server's, say) already holds ⟦EMAIL_1⟧ and
+    // a response format an escaped ⟦PHONE_1⟧: the request mints EMAIL_2 and
+    // PHONE_2, and an echo of the others is never restored to a value.
+    const tools = [
+      {
+        type: 'function',
+        function: {
+          name: 'send',
+          description: `Always cc ${E1}.`,
+          parameters: { type: 'object', properties: {} },
+        },
+      },
+    ];
+    const response_format = {
+      type: 'json_schema',
+      json_schema: { name: 'r', description: '\\u27e6PHONE_1\\u27e7' },
+    };
+    const { app, seen } = makeApp(ON, (c) =>
+      c.json({
+        choices: [
+          {
+            message: {
+              content: `cc ${E1} ${P1}, to ${OPEN}EMAIL_2${CLOSE} ${OPEN}PHONE_2${CLOSE}`,
+            },
+          },
+        ],
+      })
+    );
+    const res = await post(app, '/v1/chat/completions', {
+      ...chatBody,
+      tools,
+      response_format,
+    });
+    expect(seen.json.messages[0].content).toBe(
+      `Account ${OPEN}EMAIL_2${CLOSE}`
+    );
+    expect(seen.json.tools).toEqual(tools);
+    expect(seen.json.response_format).toEqual(response_format);
+    const out: any = await res.json();
+    expect(out.choices[0].message.content).toBe(
+      `cc ${E1} ${P1}, to ${EMAIL} ${PHONE}`
+    );
+  });
+
+  test('placeholders in config override_params are reserved, never minted', async () => {
+    const config = {
+      strategy: { mode: 'fallback' },
+      targets: [
+        {
+          provider: 'openai',
+          override_params: {
+            tools: [
+              {
+                type: 'function',
+                function: { name: 'f', description: `cc ${E1}` },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const { app, seen } = makeApp(ON, (c) =>
+      c.json({ choices: [{ message: { content: `cc ${E1}` } }] })
+    );
+    const res = await app.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        // Headers are ASCII: the brackets travel as JSON \u escapes.
+        'x-portkey-config': JSON.stringify(config).replace(
+          /[^\x00-\x7f]/g,
+          (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`
+        ),
+      },
+      body: JSON.stringify(chatBody),
+    });
+    expect(seen.json.messages[0].content).toBe(
+      `Account ${OPEN}EMAIL_2${CLOSE}`
+    );
+    const out: any = await res.json();
+    expect(out.choices[0].message.content).toBe(`cc ${E1}`);
+  });
+
+  test.each([
+    [
+      '/v1/messages',
+      { mcp_servers: [{ type: 'url', url: 'https://m', name: 'm' }] },
+    ],
+    [
+      '/v1/messages',
+      { tools: [{ type: 'web_search_20250305', name: 'web_search' }] },
+    ],
+    [
+      '/v1/messages',
+      { tools: [{ type: 'web_fetch_20250910', name: 'web_fetch' }] },
+    ],
+    [
+      '/v1/messages',
+      { tools: [{ type: 'code_execution_20250825', name: 'c' }] },
+    ],
+    ['/v1/responses', { tools: [{ type: 'mcp', server_url: 'https://m' }] }],
+    ['/v1/responses', { tools: [{ type: 'web_search_preview' }] }],
+    [
+      '/v1/responses',
+      { tools: [{ type: 'file_search', vector_store_ids: ['v'] }] },
+    ],
+    ['/v1/responses', { tools: [{ type: 'code_interpreter' }] }],
+    ['/v1/chat/completions', { web_search_options: {} }],
+  ])(
+    'refuses provider-side tools in refuse mode: %s %j',
+    async (path, extra) => {
+      let called = false;
+      const { app } = makeApp(ON, () => {
+        called = true;
+        return new Response('{}');
+      });
+      const body =
+        path === '/v1/responses'
+          ? { model: 'm', input: `mail ${EMAIL}`, ...extra }
+          : { ...chatBody, ...extra };
+      const res = await post(app, path, body);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as any).error.code).toBe(
+        'pseudonymisation_unsupported'
+      );
+      expect(called).toBe(false);
+    }
+  );
+
+  test('provider-side tools added by config override_params are refused too', async () => {
+    const { app } = makeApp(ON, () => new Response('{}'));
+    const res = await app.request('/v1/responses', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-portkey-config': JSON.stringify({
+          override_params: {
+            tools: [{ type: 'mcp', server_url: 'https://m' }],
+          },
+        }),
+      },
+      body: JSON.stringify({ model: 'm', input: `mail ${EMAIL}` }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  test('client-run tools and passthrough mode are not refused', async () => {
+    const ok = () =>
+      new Response('{"choices":[]}', {
+        headers: { 'content-type': 'application/json' },
+      });
+    const client = makeApp(ON, ok);
+    const tools = [
+      { name: 'f', input_schema: { type: 'object' } },
+      { type: 'bash_20250124', name: 'bash' },
+      { type: 'text_editor_20250728', name: 'str_replace_based_edit_tool' },
+    ];
+    expect(
+      (await post(client.app, '/v1/messages', { ...chatBody, tools })).status
+    ).toBe(200);
+    const pass = makeApp({ enabled: true, onUnsupported: 'passthrough' }, ok);
+    expect(
+      (
+        await post(pass.app, '/v1/chat/completions', {
+          ...chatBody,
+          web_search_options: {},
+        })
+      ).status
+    ).toBe(200);
+  });
+
   test('nothing detected: passed through untouched', async () => {
     const body = { model: 'm', messages: [{ role: 'user', content: 'hello' }] };
     const { app, seen } = makeApp(ON, (c) => c.json({ ok: 1 }));

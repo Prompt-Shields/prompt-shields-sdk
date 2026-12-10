@@ -26,6 +26,7 @@ const STREAM: [string, any][] = VECTORS.stream.map((c: any) => [c.name, c]);
 
 function run(c: any) {
   const p = new Pseudonymisation(c.categories);
+  if (c.reserve_from) p.reserveAll(c.reserve_from);
   const out = p.pseudonymiseChat(c.messages, c.system, c.prediction);
   return { p, out };
 }
@@ -42,7 +43,8 @@ describe('pseudonymisation vectors (shared with the SDK)', () => {
 
   test.each(PSEUDO)('request body for its surface: %s', (_name, c) => {
     const p = new Pseudonymisation(c.categories);
-    const body: any = { model: 'm', messages: c.messages };
+    // The rest of the request rides along in the body, as on the wire.
+    const body: any = { model: 'm', ...c.reserve_from, messages: c.messages };
     if (c.surface === 'messages' && 'system' in c) body.system = c.system;
     if (c.surface === 'chat' && 'prediction' in c)
       body.prediction = c.prediction;
