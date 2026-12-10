@@ -171,6 +171,7 @@ export type {
   SovereignShareTotals,
   SpendAlert,
   SpendAlertGroupBy,
+  SpendAnomalyGroupBy,
   SpendAlertList,
   CostReconciliation,
   CostReconciliationBasis,

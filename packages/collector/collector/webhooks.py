@@ -21,9 +21,13 @@ Events
                   `attested_by` (usually an email) are left out.
   spend.anomaly   the spend anomaly job (collector.spend_anomalies) found a
                   day's spend for a use case or asset far above its EWMA
-                  baseline. Subscribe with `spend.anomaly`; the partner
+                  baseline, or (with `team_project`, #347) for a team or
+                  project. Subscribe with `spend.anomaly`; the partner
                   needs `spend-alerts:read`. The event id is the alert id;
-                  the payload is the alert (numbers only).
+                  the payload is the alert (numbers only), plus the team
+                  and project (id, name) and the team's owners (principal
+                  id, email, display name, as `spend.team_digest`) for
+                  team and project alerts.
   credential.expiring
                   an inference credential (collector.credential_vault)
                   expires within PS_CREDENTIAL_EXPIRY_NOTICE_DAYS (14 and
@@ -956,14 +960,17 @@ async def enqueue_spend_anomaly_event(
     alert_id: UUID,
     alert: dict,
     created_at: datetime,
+    *,
+    context: dict | None = None,
 ) -> int:
     """Queue one `spend.anomaly` event (collector.spend_anomalies). Does not
     commit. The event id is the alert id, so a receiver can de-duplicate
     retries and acknowledge the alert through the Partner API with it.
+    ``context`` adds ``team``, ``project`` and ``owners`` next to ``alert``
+    (spend_anomalies.alert_context).
     """
-    return await enqueue_tenant_event(
-        db, tenant_id, SPEND_ANOMALY, alert_id, {"alert": alert}, created_at
-    )
+    data = {"alert": alert, **(context or {})}
+    return await enqueue_tenant_event(db, tenant_id, SPEND_ANOMALY, alert_id, data, created_at)
 
 
 async def enqueue_cost_reconciliation_gap_event(
