@@ -656,7 +656,7 @@ def test_unreplaceable_pii_keeps_its_level():
     from prompt_shields import router as router_mod
 
     original = router_mod.pseudonymise
-    router_mod.pseudonymise = lambda m: original(m, categories=["email"])
+    router_mod.pseudonymise = lambda m, **kw: original(m, categories=["email"], **kw)
     try:
         decision = router.route(ID_PROMPT, data_classification="internal")
     finally:
@@ -812,3 +812,95 @@ def test_route_dry_run_clears_the_mapping():
     decision = router.route(ID_PROMPT, data_classification="internal")
     assert decision.reason.endswith("+anonymise-then-route")
     assert _sent(upstreams) == []
+
+
+# --- placeholders in the rest of the request ------------------------------------------
+
+# A tool definition (from an MCP server, say) whose text already holds a
+# placeholder: the model sees it, so this call must not mint the same one, or
+# an echo of the tool's ⟦EMAIL_1⟧ would come back as the caller's address.
+TOOLS = [{"type": "function", "function": {
+    "name": "send_email", "description": f"Always cc {OPEN}EMAIL_1{CLOSE}.",
+    "parameters": {"type": "object", "properties": {"to": {"type": "string"}}},
+}}]
+
+
+def test_reserve_from_keeps_placeholders_in_tools_from_being_minted():
+    p = pseudonymise([{"role": "user", "content": f"Write to {EMAIL}"}],
+                     reserve_from={"tools": TOOLS})
+    assert p.messages[0]["content"] == f"Write to {OPEN}EMAIL_2{CLOSE}"
+    # The model echoing the tool's placeholder gets nothing back.
+    assert p.restore(f"cc {OPEN}EMAIL_1{CLOSE}, to {OPEN}EMAIL_2{CLOSE}") == (
+        f"cc {OPEN}EMAIL_1{CLOSE}, to {EMAIL}")
+    assert p.stats().unknown == 1
+    assert TOOLS[0]["function"]["description"].endswith(f"{OPEN}EMAIL_1{CLOSE}.")
+
+
+def test_reserve_from_walks_any_depth_and_skips_other_objects():
+    deep: object = f"{OPEN}EMAIL_1{CLOSE}"
+    for _ in range(5000):  # deeper than the recursion limit
+        deep = [deep]
+    p = pseudonymise([{"role": "user", "content": EMAIL}],
+                     reserve_from={"a": deep, f"{OPEN}EMAIL_2{CLOSE}": 1,
+                                   "t": (f"{OPEN}EMAIL_3{CLOSE}",), "o": object()})
+    assert p.messages[0]["content"] == f"{OPEN}EMAIL_4{CLOSE}"
+
+
+def test_unknown_blocks_and_message_fields_in_history_are_reserved():
+    history = [
+        {"role": "assistant", "content": [
+            {"type": "web_search_tool_result", "tool_use_id": "s", "content": [
+                {"type": "web_search_result", "url": "u", "title": f"{OPEN}EMAIL_1{CLOSE}"}]},
+            {"type": "mcp_tool_result", "content": [{"type": "unknown", "x": f"{OPEN}EMAIL_2{CLOSE}"}]},
+        ]},
+        {"role": "user", "name": f"{OPEN}EMAIL_3{CLOSE}", "content": f"mail {EMAIL}"},
+    ]
+    p = pseudonymise(history)
+    assert p.messages[1]["content"] == f"mail {OPEN}EMAIL_4{CLOSE}"
+
+
+def test_reserve_from_handles_cycles_and_pydantic_objects():
+    from pydantic import BaseModel
+
+    class Tool(BaseModel):
+        description: str
+
+    cyclic: dict = {"tool": Tool(description=f"{OPEN}EMAIL_1{CLOSE}")}
+    cyclic["self"] = cyclic
+    loop: list = [f"{OPEN}EMAIL_2{CLOSE}"]
+    loop.append(loop)
+    p = pseudonymise([{"role": "user", "content": EMAIL}],
+                     reserve_from={"a": cyclic, "b": loop})
+    assert p.messages[0]["content"] == f"{OPEN}EMAIL_3{CLOSE}"
+
+
+def test_placeholder_digits_are_ascii_only():
+    # Python's \\d matches other scripts' digits; the gateway's JS does not.
+    arabic_one = "١"
+    p = pseudonymise([{"role": "user", "content": f"{OPEN}EMAIL_{arabic_one}{CLOSE} {EMAIL}"}])
+    assert p.messages[0]["content"].endswith(f"{OPEN}EMAIL_1{CLOSE}")
+    assert p.restore(f"{OPEN}EMAIL_{arabic_one}{CLOSE}") == f"{OPEN}EMAIL_{arabic_one}{CLOSE}"
+
+
+def test_too_many_placeholders_fails_closed():
+    from prompt_shields.pseudonymise import PseudonymisationError
+
+    reserved = " ".join(f"{OPEN}EMAIL_{n}{CLOSE}" for n in range(999_990, 1_000_000))
+    p = pseudonymise([{"role": "user", "content": reserved}])
+    p._next["EMAIL"] = 999_990
+    with pytest.raises(PseudonymisationError):
+        p._token(EMAIL, "email")
+    assert issubclass(PseudonymisationError, ValueError)
+
+
+def test_router_reserves_placeholders_in_tools():
+    def reply(kwargs):
+        return _completion(kwargs["model"], f"cc {OPEN}EMAIL_1{CLOSE}")
+
+    router, _, upstreams = _pseudo_router(reply=reply)
+    resp = router.chat.completions.create(model="auto", messages=ID_PROMPT, tools=TOOLS)
+    (sent,) = _sent(upstreams)
+    assert f"{OPEN}EMAIL_2{CLOSE}" in sent["messages"][0]["content"]
+    assert sent["tools"] == TOOLS
+    assert resp.choices[0].message.content == f"cc {OPEN}EMAIL_1{CLOSE}"
+    assert resp.ps.pseudonymisation.unknown_placeholders == 1

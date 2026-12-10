@@ -215,8 +215,20 @@ vars in brackets):
   the text they spell), and Responses calls with
   `previous_response_id` or `conversation`. The provider holds earlier turns
   with placeholders minted by an earlier request, so `⟦EMAIL_1⟧` could mean
-  two people: send the conversation in `input` instead. Reads, deletes,
-  `/v1/feedback` and MCP proxy traffic are not affected.
+  two people: send the conversation in `input` instead. Also refused: calls
+  that turn on tools the provider runs itself (`provider_side_tools`):
+  Anthropic `mcp_servers` and server tools (`web_search_*`, `web_fetch_*`,
+  `code_execution_*`, `tool_search_tool_*`), Responses hosted tools (`mcp`,
+  `web_search*`, `file_search`, `code_interpreter`) and Chat Completions
+  `web_search_options`, in the body or added by the gateway config's
+  `override_params`. What such a tool fetches or computes reaches the model
+  without passing through the gateway. It is not pseudonymised, and
+  placeholder-shaped text in it is not reserved, so a fetched page saying
+  `⟦EMAIL_1⟧` would be restored to this call's first email address. Tools
+  your application runs (function tools, Anthropic `bash` / `text_editor`
+  / `computer`) are not affected, because their results come back through
+  the gateway. Reads, deletes, `/v1/feedback` and MCP proxy traffic are not
+  affected.
 - **Where:** after the router and budgets, so the data policy classifies and
   routes on the original prompt (a pseudonymised call is never routed lower);
   before telemetry, OpenTelemetry, guardrail hooks and the response cache, so
@@ -329,12 +341,24 @@ Only placeholders minted for this call are restored:
 
 - A placeholder the model invents (`⟦EMAIL_9⟧`) is left as it is and counted
   in `unknown_placeholders`.
-- Placeholder-shaped text that was already in the prompt, such as a document
+- Placeholder-shaped text that was already in the request, such as a document
   that contains `⟦EMAIL_1⟧`, is never minted. Echoing it gives nothing back.
+  This covers every field the model sees, not only the ones that are
+  pseudonymised: earlier turns' server tool results, citations and message
+  `name`s, tool definitions (an MCP server's tool description, say),
+  `response_format` and other request parameters. The instrumented clients
+  and `ShieldsRouter` pass their other keyword arguments for this; with
+  `pseudonymise()`, pass them as `reserve_from` (`pseudonymise(messages,
+  reserve_from={"tools": tools})`). The gateway checks the whole request
+  body.
 - Text that only looks like a placeholder (`[EMAIL_1]`, `EMAIL_1`) is left.
 - Small changes inside the brackets are tolerated: case (`⟦email_1⟧`) and
   spaces (`⟦ EMAIL_1 ⟧`). Inside tool-call arguments, `⟦` / `⟧`
-  escapes of the brackets are also accepted.
+  escapes of the brackets are also accepted. Digits must be ASCII `0-9`
+  (`⟦EMAIL_١⟧` is left), in the SDK and the gateway alike.
+- A call that would need a placeholder number above 999999 for one
+  category is refused instead of sent (`PseudonymisationError` in the SDK,
+  `pseudonymisation_failed` at the gateway).
 
 The same value gets the same placeholder everywhere in one call. Placeholders
 are numbered per call, so they do not identify a person across calls.
@@ -358,6 +382,15 @@ are numbered per call, so they do not identify a person across calls.
   Function names are not changed. Request parameters such as `user` and
   `metadata` are sent as they are. Floats in tool arguments are not
   scanned.
+- **Content the provider reads by itself is not seen.** File-id and URL
+  documents, the text inside base64 files (PDFs) and images, and in `passthrough`
+  mode or in the SDK the results of provider-side tools (MCP servers, web
+  search or fetch, code execution) never pass through the SDK or the
+  gateway. Placeholders are numbered from 1 in each call, so such content
+  could contain one that matches a placeholder this call minted, and the
+  model's echo of it would be restored to the caller's value. The SDK
+  does not refuse those calls; the gateway refuses provider-side tools in
+  `refuse` mode (see above).
 - **The answer is restored for whoever reads it.** Restored output can hold
   any value from the prompt. Do not pass it on to someone who should not see
   the prompt.

@@ -108,7 +108,11 @@ from prompt_shields.otlp import (
 from prompt_shields.pii import detect_pii_categories, scan_messages
 from prompt_shields.pii_extended import detect_pii_categories_extended
 from prompt_shields.pricing import estimate_cost, estimate_unit_cost
-from prompt_shields.pseudonymise import Pseudonymisation, pseudonymise
+from prompt_shields.pseudonymise import (
+    Pseudonymisation,
+    PseudonymisationError,
+    pseudonymise,
+)
 from prompt_shields.route_policy import PolicyViolation
 from prompt_shields.router import (
     AsyncRoutedStream,
@@ -154,6 +158,7 @@ __all__ = [
     "PSMetadata",
     "PolicyViolation",
     "Pseudonymisation",
+    "PseudonymisationError",
     "Quality",
     "RedisBudgetStore",
     "RouteHint",
