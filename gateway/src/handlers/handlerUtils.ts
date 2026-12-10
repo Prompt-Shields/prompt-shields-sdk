@@ -70,6 +70,13 @@ import {
   batchTokenCharge,
   batchTokensUncountable,
 } from './virtualKeyBatchInput';
+import {
+  batchRefsToCheck,
+  refsDenied,
+  targetRefsDenied,
+  uploadNameDenied,
+  pinBatchOutput,
+} from '../middlewares/psVirtualKeys/objects';
 import { reportPayloadRejected } from '../middlewares/psSecurityEvents';
 import {
   isSafeUpstreamURL,
@@ -414,6 +421,21 @@ export async function tryPost(
     method
   );
   if (vkDenied) return vkDenied;
+  // The objects this target references, and a fine-tuned model it runs,
+  // must be the key's own (#343), on what is actually sent.
+  const refsBlocked = await targetRefsDenied(
+    c,
+    requestBody,
+    providerOption.overrideParams,
+    targetModels(providerOption, requestBody)
+  );
+  if (refsBlocked) return refsBlocked;
+  const nameBlocked = uploadNameDenied(c, fn, providerOption);
+  if (nameBlocked) return nameBlocked;
+  // A Bedrock batch by a key-scoped key writes to a folder of its own.
+  const pinned = pinBatchOutput(c, fn, providerOption, requestBody);
+  if (pinned instanceof Response) return pinned;
+  requestBody = pinned as typeof requestBody;
   const uncountable =
     batchTokensUncountable(c, providerOption.provider, fn) ??
     tpdUnmeteredCall(c, fn, method);
@@ -426,6 +448,8 @@ export async function tryPost(
   // are counted for a key with a tpd limit (psRateLimit).
   const batchAllowed = batchInputToCheck(c, providerOption.provider, fn);
   const batchCharge = batchTokenCharge(c, fn);
+  // ...and the ids its lines reference must be the key's own (#343).
+  const batchRefs = batchRefsToCheck(c, providerOption.provider, fn);
   return withPoolCredentials(
     c,
     providerOption.provider,
@@ -434,13 +458,14 @@ export async function tryPost(
       const option = credential
         ? { ...providerOption, apiKey: credential.api_key }
         : providerOption;
-      if (batchAllowed || batchCharge) {
+      if (batchAllowed || batchCharge || batchRefs) {
         const denied = await batchInputDenied(
           c,
           option,
           requestBody,
           batchAllowed,
-          batchCharge
+          batchCharge,
+          batchRefs ? (ids) => refsDenied(c, ids) : undefined
         );
         if (denied) return denied;
       }

@@ -3124,6 +3124,15 @@ components:
           allOf:
             - $ref: '#/components/schemas/VirtualKeyBudget'
           nullable: true
+        object_scope:
+          type: string
+          enum: [key, pool]
+          description: >-
+            Which provider objects (files, batches, stored responses,
+            fine-tuning jobs, vector stores, ...) the gateway lets the key
+            reach: `key`, only those it created; `pool`, every object its
+            pool's credentials reach, including objects of unknown owner (the
+            pool's admin key)
         tags:
           allOf:
             - $ref: '#/components/schemas/VirtualKeyTags'
@@ -3187,6 +3196,7 @@ components:
         - strategy
         - rate_limits
         - budget
+        - object_scope
         - tags
         - allow_caller_tags
         - credentials
@@ -3345,6 +3355,14 @@ components:
             - $ref: '#/components/schemas/VirtualKeyBudget'
           nullable: true
           description: Omitted or `null` = no budget of its own
+        object_scope:
+          type: string
+          enum: [key, pool]
+          default: key
+          description: >-
+            `key`: the key reaches only the provider objects it created
+            through the gateway. `pool`: every object its credentials reach
+            (give it to the pool's admin key only)
         tags:
           allOf:
             - $ref: '#/components/schemas/VirtualKeyTags'
@@ -3394,6 +3412,10 @@ components:
             - $ref: '#/components/schemas/VirtualKeyBudget'
           nullable: true
           description: Replaces the key's budget (spend already counted this period is kept); `null` removes it
+        object_scope:
+          type: string
+          enum: [key, pool]
+          description: Takes effect within the gateways' 30 s cache; the change is audited with its new value
         tags:
           allOf:
             - $ref: '#/components/schemas/VirtualKeyTags'
@@ -3405,6 +3427,103 @@ components:
         allow_caller_tags:
           type: boolean
           description: Not nullable
+
+    VirtualKeyObject:
+      type: object
+      description: A provider object a virtual key created through the gateway (ids only)
+      required: [object_id, object_type, provider, virtual_key_id, credential_id, created_at]
+      properties:
+        object_id:
+          type: string
+          description: The id the gateway returned to the caller (Bedrock batch ids are URL-encoded ARNs)
+        object_type:
+          type: string
+          example: file
+          description: file, batch, response, fine_tuning.job, vector_store, model, ...
+        provider:
+          type: string
+          nullable: true
+        virtual_key_id:
+          type: string
+          format: uuid
+        credential_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The pool credential that created it, when known
+        created_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    AssignVirtualKeyObjectRequest:
+      type: object
+      additionalProperties: false
+      required: [object_id, object_type]
+      properties:
+        object_id:
+          type: string
+          maxLength: 512
+        object_type:
+          type: string
+          maxLength: 64
+        provider:
+          type: string
+          nullable: true
+        reassign:
+          type: boolean
+          default: false
+          description: Move the object from the key that owns it (else 409)
+
+    RecordVirtualKeyObjectsRequest:
+      type: object
+      additionalProperties: false
+      required: [virtual_key_id, objects]
+      properties:
+        virtual_key_id:
+          type: string
+          format: uuid
+        objects:
+          type: array
+          maxItems: 500
+          items:
+            type: object
+            additionalProperties: false
+            required: [object_id, object_type]
+            properties:
+              object_id:
+                type: string
+              object_type:
+                type: string
+              provider:
+                type: string
+                nullable: true
+              credential_id:
+                type: string
+                format: uuid
+                nullable: true
+
+    LookupVirtualKeyObjectsRequest:
+      type: object
+      additionalProperties: false
+      required: [object_ids]
+      properties:
+        object_ids:
+          type: array
+          maxItems: 500
+          items:
+            type: string
+
+    VirtualKeyObjectOwners:
+      type: object
+      required: [owners]
+      properties:
+        owners:
+          type: object
+          additionalProperties:
+            type: string
+            format: uuid
+          description: Object id -> owning virtual key id; unknown ids are left out
 
     ResolveVirtualKeyRequest:
       type: object
@@ -3433,7 +3552,7 @@ components:
           description: How long the gateway may cache this answer (30)
         virtual_key:
           type: object
-          required: [id, name, team_id, project_id, principal_id, user_id, allowed_models, strategy, expires_at, rate_limits, budget, tags, allow_caller_tags]
+          required: [id, name, team_id, project_id, principal_id, user_id, allowed_models, strategy, expires_at, rate_limits, budget, object_scope, tags, allow_caller_tags]
           properties:
             id:
               type: string
@@ -3476,6 +3595,10 @@ components:
               allOf:
                 - $ref: '#/components/schemas/VirtualKeyBudget'
               nullable: true
+            object_scope:
+              type: string
+              enum: [key, pool]
+              description: Any other value (or none) is treated as `key` by the gateway
             tags:
               allOf:
                 - $ref: '#/components/schemas/VirtualKeyTags'
@@ -11513,6 +11636,82 @@ paths:
         '422':
           description: Malformed body; the error lists type, location and message without the submitted values
 
+  /api/v1/virtual-keys/objects:
+    post:
+      operationId: recordVirtualKeyObjects
+      tags: [Virtual Keys]
+      summary: Record the virtual key that created provider objects (gateway)
+      description: |
+        Called by the gateway after a create made with a virtual key
+        succeeds (a file, batch, stored response, ...), and for objects a
+        provider made for an owned one (a batch's output file). An object
+        that already has an owner keeps it (first writer wins); the answer
+        gives every object's owner after the write. Needs an ingest key
+        holding `virtual-keys:resolve`. See
+        docs/guides/gateway-virtual-keys.mdx.
+      security:
+        - TenantApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecordVirtualKeyObjectsRequest'
+      responses:
+        '200':
+          description: The owners after the write
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualKeyObjectOwners'
+        '400':
+          description: Invalid ids, types or limit
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The key lacks `virtual-keys:resolve`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/virtual-keys/objects/lookup:
+    post:
+      operationId: lookupVirtualKeyObjects
+      tags: [Virtual Keys]
+      summary: The virtual keys that own provider objects (gateway)
+      description: |
+        The owner of each known id; unknown ids are left out (the gateway
+        refuses them to every key whose `object_scope` is `key`). Needs an
+        ingest key holding `virtual-keys:resolve`.
+      security:
+        - TenantApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LookupVirtualKeyObjectsRequest'
+      responses:
+        '200':
+          description: The owners
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualKeyObjectOwners'
+        '400':
+          description: Invalid ids, types or limit
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The key lacks `virtual-keys:resolve`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /api/v1/admin/token-scopes:
     get:
       operationId: listAdminTokenScopes
@@ -14042,6 +14241,98 @@ paths:
           $ref: '#/components/responses/AdminForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/admin/virtual-keys/{key_id}/objects:
+    parameters:
+      - name: key_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: listVirtualKeyObjects
+      tags: [Virtual Keys]
+      summary: List the provider objects a virtual key owns
+      description: Newest first. Ids only, never object content.
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:virtual-keys
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        '200':
+          description: The key's objects
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/VirtualKeyObject'
+        '400':
+          description: Invalid ids, types or limit
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: assignVirtualKeyObject
+      tags: [Virtual Keys]
+      summary: Assign a provider object to a virtual key
+      description: |
+        For objects created outside the gateway, before ownership was
+        recorded, or by a deleted key: makes the key their owner (201 for an
+        object without one, 200 for a reassignment). Another key's object
+        needs `reassign: true` (else 409). Audited
+        (`virtual_key.object_assign`, with the previous owner). Gateways
+        pick the change up within 60 s.
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:virtual-keys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignVirtualKeyObjectRequest'
+      responses:
+        '200':
+          description: Reassigned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualKeyObject'
+        '201':
+          description: Assigned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualKeyObject'
+        '400':
+          description: Invalid ids, types or limit
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Another virtual key owns the object and reassign is not true
 
   /api/v1/admin/inference-credentials:
     get:

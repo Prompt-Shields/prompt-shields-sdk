@@ -1028,9 +1028,12 @@ async def test_migration_044_upgrade_and_downgrade(env):
     # 063 grants admin:costs to full admin tokens: run it too, so the token
     # ends up holding every admin scope.
     m063 = _load_migration("063_cost_reconciliation_acks.py")
+    # 081 (#343) adds virtual_key_objects, which references virtual_keys.
+    m081 = _load_migration("081_virtual_key_objects.py")
 
     # The test schema comes from the models; let the migration build it.
     async with engine.begin() as conn:
+        await conn.run_sync(run, m081.downgrade)
         await conn.run_sync(run, m070.downgrade)
         await conn.run_sync(run, m063.downgrade)
         await conn.run_sync(run, m059.downgrade)
@@ -1043,6 +1046,7 @@ async def test_migration_044_upgrade_and_downgrade(env):
         await conn.run_sync(run, m059.upgrade)
         await conn.run_sync(run, m063.upgrade)
         await conn.run_sync(run, m070.upgrade)
+        await conn.run_sync(run, m081.upgrade)
         policies = (
             await conn.execute(
                 text("SELECT policyname FROM pg_policies WHERE tablename = 'inference_credentials'")

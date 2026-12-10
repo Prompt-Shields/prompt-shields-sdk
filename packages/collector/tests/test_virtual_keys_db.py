@@ -456,6 +456,7 @@ async def test_resolve_returns_binding_and_decrypted_pool(env):
         "expires_at": None,
         "rate_limits": None,
         "budget": None,
+        "object_scope": "key",
         "tags": None,
         "allow_caller_tags": True,
     }

@@ -9,28 +9,45 @@ Through RBAC (#338) the owner and admin roles hold it.
   POST   /virtual-keys                issue {name, credential_ids, team_id?,
                                       project_id?, principal_id?,
                                       allowed_models?, strategy?, expires_at?,
-                                      rate_limits?, budget?, tags?,
-                                      allow_caller_tags?};
+                                      rate_limits?, budget?, object_scope?,
+                                      tags?, allow_caller_tags?};
                                       the key is in this response only
   GET    /virtual-keys/{id}           read
   PATCH  /virtual-keys/{id}           {name?, credential_ids?, allowed_models?,
                                       strategy?, expires_at?, rate_limits?,
-                                      budget?, tags?, allow_caller_tags?}
-                                      (the binding is fixed: issue a new key
-                                      to change it)
+                                      budget?, object_scope?, tags?,
+                                      allow_caller_tags?} (the binding is
+                                      fixed: issue a new key to change it)
   POST   /virtual-keys/{id}/revoke    revoke (gateways stop accepting it
                                       within their 30 s cache)
   DELETE /virtual-keys/{id}           delete
+  GET    /virtual-keys/{id}/objects   the provider objects the key owns
+                                      (newest first, ?limit= up to 500)
+  POST   /virtual-keys/{id}/objects   assign an object to the key
+                                      {object_id, object_type, provider?,
+                                      reassign?}: for objects created outside
+                                      the gateway or before ownership was
+                                      recorded; 409 when another key owns it
+                                      and reassign is not true
 
 Every change, and every refused change, writes an ``audit_events`` row
-(virtual_key.create | update | revoke | delete) with ids and field names,
-never the key.
+(virtual_key.create | update | revoke | delete | object_assign) with ids
+and field names, never the key.
 
 Gateway, under /api/v1 (tenant ingest key holding ``virtual-keys:resolve``):
 
   POST   /virtual-keys/resolve        {key} -> {active, ...}: the key's
                                       binding and its pool's credentials,
                                       decrypted (Cache-Control: no-store)
+  POST   /virtual-keys/objects        {virtual_key_id, objects: [{object_id,
+                                      object_type, provider?, credential_id?}]}
+                                      -> {owners: {object_id: key id}}: records
+                                      the key as owner of objects that have
+                                      none (first writer wins)
+  POST   /virtual-keys/objects/lookup {object_ids: [...]} -> {owners: {...}}
+                                      (unknown ids left out)
+
+At most 500 objects per call. Ids only, never object content.
 
 A 422 never echoes the submitted key.
 """
@@ -104,6 +121,7 @@ class CreateVirtualKeyBody(BaseModel):
     expires_at: datetime | None = None
     rate_limits: VirtualKeyRateLimitsBody | None = None
     budget: VirtualKeyBudgetBody | None = None
+    object_scope: str = vk.OBJECT_SCOPE_KEY
     # Cost tags pinned on the key (#347); validated by vk.validate_tags.
     tags: dict[str, str] | None = Field(default=None, max_length=vk.ca.MAX_TAGS * 5)
     allow_caller_tags: bool = Field(default=True, strict=True)
@@ -119,6 +137,7 @@ class UpdateVirtualKeyBody(BaseModel):
     expires_at: datetime | None = None
     rate_limits: VirtualKeyRateLimitsBody | None = None
     budget: VirtualKeyBudgetBody | None = None
+    object_scope: str | None = None
     tags: dict[str, str] | None = Field(default=None, max_length=vk.ca.MAX_TAGS * 5)
     allow_caller_tags: bool | None = Field(default=None, strict=True)
 
@@ -132,6 +151,37 @@ class ResolveVirtualKeyBody(BaseModel):
         return "ResolveVirtualKeyBody(key=***)"
 
     __str__ = __repr__
+
+
+class ObjectRefBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    object_id: str = Field(max_length=512)
+    object_type: str = Field(max_length=64)
+    provider: str | None = Field(default=None, max_length=64)
+    credential_id: UUID | None = None
+
+
+class RecordObjectsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    virtual_key_id: UUID
+    objects: list[ObjectRefBody] = Field(max_length=vk.MAX_OBJECTS_PER_CALL)
+
+
+class LookupObjectsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    object_ids: list[str] = Field(max_length=vk.MAX_OBJECTS_PER_CALL)
+
+
+class AssignObjectBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    object_id: str = Field(max_length=512)
+    object_type: str = Field(max_length=64)
+    provider: str | None = Field(default=None, max_length=64)
+    reassign: bool = False
 
 
 def _problem(status: int, title: str, detail: str) -> HTTPException:
@@ -237,6 +287,7 @@ async def create_virtual_key(
             expires_at = vk.validate_expires_at(body.expires_at)
             rate_limits = vk.validate_rate_limits(_limits(body.rate_limits))
             budget = vk.validate_budget(_limits(body.budget))
+            object_scope = vk.validate_object_scope(body.object_scope)
             tags = vk.validate_tags(body.tags)
             binding = await vk.check_binding(
                 db, tenant_id, body.team_id, body.project_id, body.principal_id
@@ -262,6 +313,7 @@ async def create_virtual_key(
             created_by=created_by(request, principal),
             rate_limits=rate_limits,
             budget=budget,
+            object_scope=object_scope,
             tags=tags,
             allow_caller_tags=body.allow_caller_tags,
         )
@@ -281,6 +333,7 @@ async def create_virtual_key(
         "credential_ids": sorted({str(i) for i in body.credential_ids}),
         "rate_limits": _limits(body.rate_limits),
         "budget": _limits(body.budget),
+        "object_scope": body.object_scope,
         "tags": body.tags,
         "allow_caller_tags": body.allow_caller_tags,
     }
@@ -339,6 +392,10 @@ async def update_virtual_key(
                 row.rate_limits = vk.validate_rate_limits(_limits(body.rate_limits))
             if "budget" in fields:
                 row.budget = vk.validate_budget(_limits(body.budget))
+            if "object_scope" in fields:
+                if body.object_scope is None:
+                    raise ValueError("object_scope cannot be null")
+                row.object_scope = vk.validate_object_scope(body.object_scope)
             if "tags" in fields:
                 row.tags = vk.validate_tags(body.tags)
             if "allow_caller_tags" in fields:
@@ -366,6 +423,9 @@ async def update_virtual_key(
         details["rate_limits"] = _limits(body.rate_limits)
     if "budget" in fields:
         details["budget"] = _limits(body.budget)
+    # Widening a key to its pool's objects is a privilege change: record it.
+    if "object_scope" in fields:
+        details["object_scope"] = body.object_scope
     # Tags move spend between budgets and showback rows: record them too.
     if "tags" in fields:
         details["tags"] = body.tags
@@ -405,6 +465,109 @@ async def delete_virtual_key(key_id: UUID, request: Request, principal: AdminPri
 
     await _audited(request, principal, "virtual_key.delete", key_id, {}, work)
     return Response(status_code=204)
+
+
+@router.get(_ONE + "/objects", summary="List the provider objects a virtual key owns")
+async def list_virtual_key_objects(
+    key_id: UUID, request: Request, limit: int = 100, principal: AdminPrincipal = _ADMIN
+):
+    db = request.state.db
+    try:
+        await _one(db, principal.tenant_id, key_id)
+        if not 1 <= limit <= vk.MAX_OBJECTS_PER_CALL:
+            raise _problem(400, "Bad Request", f"limit must be 1-{vk.MAX_OBJECTS_PER_CALL}")
+    except HTTPException as exc:
+        await record_read(request, tenant_id=principal.tenant_id, status_code=exc.status_code)
+        raise
+    rows = await vk.list_objects(db, principal.tenant_id, key_id, limit)
+    out = {"data": [vk.serialize_object(r) for r in rows]}
+    await record_read(request, tenant_id=principal.tenant_id, status_code=200)
+    return out
+
+
+@router.post(_ONE + "/objects", summary="Assign a provider object to a virtual key")
+async def assign_virtual_key_object(
+    key_id: UUID,
+    body: AssignObjectBody,
+    request: Request,
+    response: Response,
+    principal: AdminPrincipal = _ADMIN,
+):
+    db = request.state.db
+    tenant_id = principal.tenant_id
+    details: dict = {
+        "object_id": body.object_id,
+        "object_type": body.object_type,
+        "reassign": body.reassign,
+    }
+
+    async def work():
+        await _one(db, tenant_id, key_id)
+        try:
+            ref = vk.validate_object_ref(body.object_id, body.object_type, body.provider)
+        except ValueError as exc:
+            raise _bad(exc) from exc
+        try:
+            row, previous = await vk.assign_object(
+                db, tenant_id, key_id, ref, reassign=body.reassign
+            )
+        except LookupError as exc:
+            raise _problem(
+                409,
+                "Conflict",
+                "Another virtual key owns this object; set reassign to move it",
+            ) from exc
+        details["previous_virtual_key_id"] = previous
+        return (201 if previous is None else 200), vk.serialize_object(row), key_id
+
+    status, out = await _audited(
+        request, principal, "virtual_key.object_assign", key_id, details, work
+    )
+    response.status_code = status
+    return out
+
+
+def _owners_response(owners: dict[str, str]) -> Response:
+    return Response(
+        content=json.dumps({"owners": owners}, separators=(",", ":")),
+        media_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@gateway_router.post(
+    "/virtual-keys/objects", summary="Record the virtual key that created provider objects"
+)
+async def record_virtual_key_objects(body: RecordObjectsBody, request: Request) -> Response:
+    """Called by the gateway after a create succeeds. An object that already
+    has an owner keeps it; the answer gives every object's owner after the
+    write, so the gateway can tell. 404 when the key is not in the tenant."""
+    tenant_id = await resolve_tenant(request, tenant_keys.VIRTUAL_KEYS_RESOLVE)
+    db = request.state.db
+    try:
+        refs = [
+            vk.validate_object_ref(o.object_id, o.object_type, o.provider, o.credential_id)
+            for o in body.objects
+        ]
+    except ValueError as exc:
+        raise _bad(exc) from exc
+    owners = await vk.record_objects(db, tenant_id, body.virtual_key_id, refs)
+    if owners is None:
+        raise _not_found()
+    await db.commit()
+    return _owners_response(owners)
+
+
+@gateway_router.post(
+    "/virtual-keys/objects/lookup", summary="The virtual keys that own provider objects"
+)
+async def lookup_virtual_key_objects(body: LookupObjectsBody, request: Request) -> Response:
+    tenant_id = await resolve_tenant(request, tenant_keys.VIRTUAL_KEYS_RESOLVE)
+    try:
+        ids = [vk.validate_object_id(i) for i in body.object_ids]
+    except ValueError as exc:
+        raise _bad(exc) from exc
+    return _owners_response(await vk.owners(request.state.db, tenant_id, ids))
 
 
 @gateway_router.post(

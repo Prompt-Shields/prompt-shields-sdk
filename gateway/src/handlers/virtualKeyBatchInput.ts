@@ -33,6 +33,12 @@
  * batch providers whose input the gateway cannot read (Bedrock's S3,
  * Vertex AI's GCS, Cohere's datasets) are refused (403
  * `virtual_key_batch_tokens_uncountable`; batchTokensUncountable).
+ *
+ * With object isolation (#343, psVirtualKeys/objects.ts), the file is read
+ * the same way for every `key`-scoped virtual key, `allowed_models` or not:
+ * a line could otherwise reference another key's file or stored response
+ * (`previous_response_id`) and the batch would run it with the shared
+ * credential. The input file itself must be the key's before it is read.
  */
 import { Context } from 'hono';
 import { env } from 'hono/adapter';
@@ -44,6 +50,7 @@ import { stripPSInternalHeaders } from '../utils/psInternalHeaders';
 import { assertProxyURLOrigin } from './services/providerContext';
 import { errorBody } from '../middlewares/psOidc/identity';
 import { modelAllowed } from '../middlewares/psVirtualKeys/pool';
+import { collectRefs } from '../middlewares/psVirtualKeys/objects';
 import { BATCH_FILE_PROVIDERS } from '../middlewares/psVirtualKeys';
 import {
   BatchTokenCharge,
@@ -171,13 +178,22 @@ export function batchLineTokens(
  * file names a model in `allowed` (null: any model) and, with `charge`, the
  * batch's estimated tokens were charged. `providerOption` carries the pool
  * credential the batch is about to be created with.
+ *
+ * With `checkRefs` (#343 object isolation), the input file must be the
+ * key's before it is read, and the provider object ids each line's body
+ * references (psVirtualKeys/objects.ts collectRefs: files, previous
+ * responses, vector stores, fine-tuned models, ...) are collected and
+ * handed to it once the whole file is read, before anything is charged;
+ * its Response refuses the batch. More than MAX_REFS ids, or a line that
+ * is not JSON, refuses it too (400).
  */
 export async function batchInputDenied(
   c: Context,
   providerOption: Options,
   requestBody: unknown,
   allowed: string[] | null,
-  charge?: BatchTokenCharge
+  charge?: BatchTokenCharge,
+  checkRefs?: (ids: Set<string>) => Promise<Response | undefined>
 ): Promise<Response | undefined> {
   // What goes upstream: the body with the target's override_params on top
   // (RequestContext.params), so an override cannot swap the file checked.
@@ -207,6 +223,16 @@ export async function batchInputDenied(
     );
   if (endpoint === undefined)
     return invalid('endpoint must name the API path every batch line calls');
+  // The input file itself must be the key's (#343), before it is read:
+  // otherwise another key's file would be read, and its lines quoted in
+  // the refusal.
+  if (checkRefs) {
+    const fileDenied = await checkRefs(new Set([fileId]));
+    if (fileDenied) return fileDenied;
+  }
+  const refs = new Set<string>([fileId]);
+  // References that cannot be checked refuse the batch with 400.
+  let unverifiable: string | undefined;
   // What the key's tpd counter has left (module doc): nothing left refuses
   // the batch before the file is read.
   let allowance = Infinity;
@@ -234,6 +260,10 @@ export async function batchInputDenied(
       try {
         parsed = JSON.parse(text);
       } catch {
+        if (checkRefs) {
+          unverifiable = `Line ${line} of the batch input file is not JSON`;
+          return false;
+        }
         if (allowed === null) {
           // Only counting: the provider refuses the line; count its size.
           tokens += Math.ceil(text.length / 4);
@@ -252,6 +282,14 @@ export async function batchInputDenied(
         over = true;
         return false;
       }
+      if (checkRefs) {
+        try {
+          collectRefs(parsed?.body, refs);
+        } catch (e: any) {
+          unverifiable = `Line ${line} of the batch input file cannot be checked: ${String(e?.message ?? e)}`;
+          return false;
+        }
+      }
       if (allowed === null) return true;
       const model: unknown = parsed?.body?.model;
       if (typeof model !== 'string' || !model) {
@@ -265,6 +303,15 @@ export async function batchInputDenied(
       return true;
     });
     if (badUrl !== undefined) return invalid(badUrl);
+    if (unverifiable !== undefined)
+      return c.json(
+        errorBody(
+          unverifiable,
+          'invalid_request_error',
+          'virtual_key_object_refs_unverified'
+        ),
+        400
+      );
     if (bad !== undefined) return denied(c, bad);
     if (over && charge) return charge.exceeded();
   } catch (e: any) {
@@ -279,6 +326,11 @@ export async function batchInputDenied(
       ),
       502
     );
+  }
+  // Every referenced object must be the key's before anything is charged.
+  if (checkRefs) {
+    const refsBlocked = await checkRefs(refs);
+    if (refsBlocked) return refsBlocked;
   }
   return charge ? charge.charge(tokens) : undefined;
 }

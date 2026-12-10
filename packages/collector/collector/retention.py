@@ -107,6 +107,7 @@ from db.models import (
     UsageRollupState,
     VirtualKey,
     VirtualKeyCredential,
+    VirtualKeyObject,
     WebhookDelivery,
     WebhookSubscription,
 )
@@ -156,6 +157,7 @@ ERASE_ORDER: tuple[type, ...] = (
     # Virtual keys (#343): the pool before the credentials it names, the
     # keys before the teams, projects and principals they are bound to.
     VirtualKeyCredential,
+    VirtualKeyObject,
     VirtualKey,
     InferenceCredential,
     McpToolUsage,

@@ -31,6 +31,19 @@ gateway without holding a provider key. It is
     caller-tag rules (collector/cost_attribution.py), but a bad tag is
     refused here instead of being dropped.
 
+Provider objects (#343, migration 081): with pooled credentials, every key
+on the same provider account could list, read and delete the files,
+batches, stored responses, fine-tuning jobs, ... another key created. The
+gateway records which key created each object
+(``virtual_key_objects``, POST /api/v1/virtual-keys/objects) and asks for
+owners before it lets a key reach one (POST
+/api/v1/virtual-keys/objects/lookup), both with the resolution ingest key.
+A key's ``object_scope`` is ``key`` (default: only its own objects) or
+``pool`` (every object its credentials reach, including objects created
+outside the gateway or before ownership was recorded: the pool's admin
+key). One owner per (tenant, object id), first writer wins; an admin can
+assign or reassign an object to a key (``assign_object``).
+
 Storage: ``key_hash`` is SHA-256 of the key (256 random bits after the
 prefix, so a fast hash is safe and resolution needs no bcrypt) and
 ``key_hint`` its last four characters. The key is returned once, at issue.
@@ -68,8 +81,11 @@ from db.models import (
     Team,
     VirtualKey,
     VirtualKeyCredential,
+    VirtualKeyObject,
+    uuid7,
 )
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from collector import audit_trail
@@ -100,6 +116,15 @@ BUDGET_MODES = ("warn", "downgrade", "block")
 MAX_BUDGET_USD = 1e12
 # Gateways cache a resolution (active or not) this long.
 GATEWAY_CACHE_TTL_SECONDS = 30
+# key: only the objects the key created; pool: every object its pool reaches.
+OBJECT_SCOPE_KEY, OBJECT_SCOPE_POOL = "key", "pool"
+OBJECT_SCOPES = (OBJECT_SCOPE_KEY, OBJECT_SCOPE_POOL)
+# Provider object ids as the gateway returns them: printable ASCII, no
+# spaces (Bedrock batch ids are URL-encoded ARNs).
+OBJECT_ID_RE = re.compile(r"[\x21-\x7e]{1,512}")
+OBJECT_TYPE_RE = re.compile(r"[a-z][a-z0-9_.]{0,63}")
+PROVIDER_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+MAX_OBJECTS_PER_CALL = 500
 
 
 def _utcnow() -> datetime:
@@ -232,6 +257,12 @@ def validate_budget(value: dict | None) -> dict | None:
     return out
 
 
+def validate_object_scope(value: str) -> str:
+    if value not in OBJECT_SCOPES:
+        raise ValueError(f"object_scope must be one of {', '.join(OBJECT_SCOPES)}")
+    return value
+
+
 def validate_tags(value: dict | None) -> dict | None:
     """None or {}: no tags of the key's own. Else at most ca.MAX_TAGS cost
     tags under the same rules as X-PS-Tags (ca.parse_tags): keys trimmed and
@@ -323,6 +354,7 @@ def serialize(
         "principal_id": _sid(row.principal_id),
         "allowed_models": list(row.allowed_models) if row.allowed_models is not None else None,
         "strategy": row.strategy,
+        "object_scope": getattr(row, "object_scope", None) or OBJECT_SCOPE_KEY,
         "rate_limits": _json_or_none(row.rate_limits),
         "budget": _json_or_none(row.budget),
         "tags": _json_or_none(row.tags),
@@ -539,6 +571,7 @@ async def create(
     created_by: str | None,
     rate_limits: dict | None = None,
     budget: dict | None = None,
+    object_scope: str = OBJECT_SCOPE_KEY,
     tags: dict | None = None,
     allow_caller_tags: bool = True,
 ) -> tuple[VirtualKey, str]:
@@ -557,6 +590,7 @@ async def create(
         strategy=strategy,
         rate_limits=rate_limits,
         budget=budget,
+        object_scope=object_scope,
         tags=tags,
         allow_caller_tags=allow_caller_tags,
         created_by=created_by,
@@ -741,6 +775,9 @@ async def resolve(
             # `virtual-key`, psBudget budget `virtual-key`).
             "rate_limits": _json_or_none(row.rate_limits),
             "budget": _json_or_none(row.budget),
+            # Which provider objects the gateway lets the key reach (#343):
+            # "key" (its own) or "pool" (all its pool reaches).
+            "object_scope": row.object_scope or OBJECT_SCOPE_KEY,
             # Cost tags the gateway stamps on every call made with this key
             # (X-PS-Tags), over the caller's: the caller's other tags are
             # merged in after them, or dropped when allow_caller_tags is
@@ -750,4 +787,148 @@ async def resolve(
         },
         "credentials": credentials,
         "unavailable_credentials": unavailable,
+    }
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Provider object ownership (gateway; admin assignment)
+# ──────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ObjectRef:
+    object_id: str
+    object_type: str
+    provider: str | None = None
+    credential_id: UUID | None = None
+
+
+def validate_object_id(value: str) -> str:
+    if not isinstance(value, str) or not OBJECT_ID_RE.fullmatch(value):
+        raise ValueError("object ids are 1-512 printable ASCII characters without spaces")
+    return value
+
+
+def validate_object_ref(
+    object_id: str,
+    object_type: str,
+    provider: str | None = None,
+    credential_id: UUID | None = None,
+) -> ObjectRef:
+    validate_object_id(object_id)
+    if not OBJECT_TYPE_RE.fullmatch(object_type or ""):
+        raise ValueError("object_type must be 1-64 characters from a-z 0-9 _ . starting with a letter")
+    if provider is not None:
+        provider = provider.strip().lower()
+        if not PROVIDER_RE.fullmatch(provider):
+            raise ValueError("provider must be 1-64 characters from a-z 0-9 . _ -")
+    return ObjectRef(object_id, object_type, provider, credential_id)
+
+
+async def owners(db: AsyncSession, tenant_id: UUID, object_ids: list[str]) -> dict[str, str]:
+    """The owning virtual key id of each known object id (unknown ids are
+    left out)."""
+    if not object_ids:
+        return {}
+    rows = await db.execute(
+        select(VirtualKeyObject.object_id, VirtualKeyObject.virtual_key_id).where(
+            VirtualKeyObject.tenant_id == tenant_id,
+            VirtualKeyObject.object_id.in_(sorted(set(object_ids))),
+        )
+    )
+    return {oid: str(kid) for oid, kid in rows.all()}
+
+
+async def record_objects(
+    db: AsyncSession, tenant_id: UUID, key_id: UUID, refs: list[ObjectRef]
+) -> dict[str, str] | None:
+    """Record ``key_id`` as the owner of each object that has none yet (first
+    writer wins: an object another key owns keeps its owner). Returns the
+    owner of every object after the write, or None when the key is not in
+    this tenant. Does not commit."""
+    if await find(db, tenant_id, key_id) is None:
+        return None
+    if refs:
+        now = _utcnow()
+        await db.execute(
+            pg_insert(VirtualKeyObject)
+            .values(
+                [
+                    {
+                        "id": uuid7(),
+                        "tenant_id": tenant_id,
+                        "virtual_key_id": key_id,
+                        "object_id": r.object_id,
+                        "object_type": r.object_type,
+                        "provider": r.provider,
+                        "credential_id": r.credential_id,
+                        "created_at": now,
+                    }
+                    for r in {r.object_id: r for r in refs}.values()
+                ]
+            )
+            .on_conflict_do_nothing(constraint="uq_virtual_key_objects_object")
+        )
+    return await owners(db, tenant_id, [r.object_id for r in refs])
+
+
+async def list_objects(
+    db: AsyncSession, tenant_id: UUID, key_id: UUID, limit: int = 100
+) -> list[VirtualKeyObject]:
+    rows = await db.execute(
+        select(VirtualKeyObject)
+        .where(VirtualKeyObject.tenant_id == tenant_id, VirtualKeyObject.virtual_key_id == key_id)
+        .order_by(VirtualKeyObject.created_at.desc(), VirtualKeyObject.id.desc())
+        .limit(limit)
+    )
+    return list(rows.scalars())
+
+
+async def assign_object(
+    db: AsyncSession, tenant_id: UUID, key_id: UUID, ref: ObjectRef, *, reassign: bool
+) -> tuple[VirtualKeyObject, str | None]:
+    """Make ``key_id`` the owner of ``ref`` (an admin assignment, for objects
+    created outside the gateway or before ownership was recorded). Returns
+    the row and the previous owner's id (None when it had none). Raises
+    LookupError when the object belongs to another key and ``reassign`` is
+    false. Does not commit."""
+    row = (
+        await db.execute(
+            select(VirtualKeyObject).where(
+                VirtualKeyObject.tenant_id == tenant_id,
+                VirtualKeyObject.object_id == ref.object_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = VirtualKeyObject(
+            tenant_id=tenant_id,
+            virtual_key_id=key_id,
+            object_id=ref.object_id,
+            object_type=ref.object_type,
+            provider=ref.provider,
+            created_at=_utcnow(),
+        )
+        db.add(row)
+        await db.flush()
+        return row, None
+    previous = str(row.virtual_key_id)
+    if row.virtual_key_id != key_id and not reassign:
+        raise LookupError(previous)
+    row.virtual_key_id = key_id
+    row.object_type = ref.object_type
+    if ref.provider is not None:
+        row.provider = ref.provider
+    await db.flush()
+    return row, previous
+
+
+def serialize_object(row: VirtualKeyObject) -> dict:
+    return {
+        "object_id": row.object_id,
+        "object_type": row.object_type,
+        "provider": row.provider,
+        "virtual_key_id": str(row.virtual_key_id),
+        "credential_id": _sid(row.credential_id),
+        "created_at": _iso(row.created_at),
     }

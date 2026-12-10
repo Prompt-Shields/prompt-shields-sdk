@@ -82,6 +82,7 @@ from db.models import (
     UsageRollupState,
     VirtualKey,
     VirtualKeyCredential,
+    VirtualKeyObject,
     WebhookDelivery,
     WebhookSubscription,
 )
@@ -439,6 +440,14 @@ async def _seed(factory, tenant_id, name: str, partner_key: str) -> None:
         s.add(
             VirtualKeyCredential(
                 tenant_id=tenant_id, virtual_key_id=vkey.id, credential_id=seed_cred
+            )
+        )
+        s.add(
+            VirtualKeyObject(
+                tenant_id=tenant_id,
+                virtual_key_id=vkey.id,
+                object_id=f"file-{name}",
+                object_type="file",
             )
         )
         policy = Policy(

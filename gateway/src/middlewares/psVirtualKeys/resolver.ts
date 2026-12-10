@@ -55,6 +55,12 @@ export interface VirtualKeyInfo {
    */
   budget: Budget | null;
   /**
+   * Which provider objects the key reaches (#343, ./objects.ts): `key`
+   * (only those it created) or `pool` (all its pool's credentials reach).
+   * Anything else, or a collector that does not send it, is `key`.
+   */
+  object_scope: 'key' | 'pool';
+  /**
    * Cost tags pinned on the key (#347): stamped on X-PS-Tags over the
    * caller's (./tags.ts). Null: none.
    */
@@ -279,6 +285,7 @@ export function parseResolution(body: any): {
         expires_at: str(vk.expires_at),
         rate_limits: rateLimits,
         budget,
+        object_scope: vk.object_scope === 'pool' ? 'pool' : 'key',
         tags,
         allow_caller_tags: vk.allow_caller_tags !== false,
       },

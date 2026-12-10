@@ -77,6 +77,9 @@
  *    (whose model can sit in the provider's path), stay refused. Files
  *    themselves run nothing and are not checked.
  *
+ * 8. Files, batches and other provider objects are private to the key
+ *    that created them (./objects.ts, mounted right after this one).
+ *
  * Provider keys exist only in memory: never in logs, telemetry, errors or
  * responses (the redaction in utils/redact.ts already covers Authorization
  * and api keys). Without a virtual key on the request, nothing changes:
