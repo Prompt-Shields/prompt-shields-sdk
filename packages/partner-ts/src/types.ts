@@ -1052,11 +1052,16 @@ export type ShowbackGroupBy = OpenString<
   | 'cloud_account'
 >;
 
+/** `apply` (default): shared-cost allocation rules move cost; `none`: cost as attributed. */
+export type AllocationMode = OpenString<'apply' | 'none'>;
+
 export interface ShowbackParams {
   /** Default `team`. */
   groupBy?: ShowbackGroupBy;
   /** UTC month, `YYYY-MM`. Default: the current month. */
   period?: string;
+  /** Default `apply` (applies to `team` and `project` groupings). */
+  allocation?: AllocationMode;
 }
 
 export interface ShowbackAmounts {
@@ -1064,6 +1069,10 @@ export interface ShowbackAmounts {
   costUsd: string;
   /** Whole cents; the groups plus `unallocated` add up to `total.costCents`. */
   costCents: number;
+  /** Cost the allocation rules moved to this group (6 decimals). */
+  allocatedInUsd: string;
+  /** Cost the allocation rules moved away from this group (6 decimals). */
+  allocatedOutUsd: string;
   requests: number;
   /** Requests that reported a cost. */
   costRequests: number;
@@ -1090,6 +1099,68 @@ export interface ShowbackMeta {
   rolledUpAt: string | null;
   /** The month starts before rollup retention, so its oldest days are gone. */
   partial: boolean;
+  allocation: ShowbackAllocation;
+}
+
+export type AllocationMethod = OpenString<'fixed' | 'proportional'>;
+export type AllocationBasis = OpenString<'cost' | 'requests' | 'tokens'>;
+export type AllocationTargetType = OpenString<'team' | 'project'>;
+
+export interface ShowbackAllocationRule {
+  id: string;
+  name: string;
+  method: AllocationMethod;
+  basis: AllocationBasis | null;
+  targetType: AllocationTargetType;
+  /** `applied`, `no_source_spend`, `no_basis`, `not_applicable` or `tag_key_not_kept`. */
+  status: OpenString<'applied' | 'no_source_spend' | 'no_basis' | 'not_applicable' | 'tag_key_not_kept'>;
+  /** Cost the rule moved (6 decimals). */
+  allocatedUsd: string;
+}
+
+/** The month's shared-cost allocation rules, as showback applied them. */
+export interface ShowbackAllocation {
+  /** At least one rule moved cost. */
+  applied: boolean;
+  rules: ShowbackAllocationRule[];
+}
+
+// Shared-cost allocation rules (/partner/v1/cost/allocation-rules).
+
+export interface CostAllocationSource {
+  type: OpenString<'team' | 'project' | 'unallocated' | 'service' | 'tag'>;
+  id?: string | null;
+  key?: string | null;
+  value?: string | null;
+}
+
+export interface CostAllocationTarget {
+  /** A team or project id. */
+  id: string;
+  /** Fixed rules: the target's percentage (a decimal string). */
+  percent?: string | null;
+}
+
+export interface CostAllocationRule {
+  id: string;
+  name: string;
+  description: string | null;
+  enabled: boolean;
+  /** Lower applies first. */
+  position: number;
+  source: CostAllocationSource;
+  method: AllocationMethod;
+  basis: AllocationBasis | null;
+  targetType: AllocationTargetType;
+  targets: CostAllocationTarget[];
+  /** First month (`YYYY-MM`, inclusive), or `null`. */
+  starts: string | null;
+  /** Last month (`YYYY-MM`, inclusive), or `null`. */
+  ends: string | null;
+  /** The FOCUS export's `AllocatedMethodId` for this rule. */
+  allocatedMethodId: string;
+  createdAt: string;
+  updatedAt: string | null;
 }
 
 export interface ShowbackReport {
@@ -1121,6 +1192,8 @@ export interface FocusExportParams {
    * `merge_safe`: they are 0 and the estimate is only in `x_EstimatedCost`.
    */
   costMode?: FocusCostMode;
+  /** `apply` (default): rows an allocation rule moves are split into allocated rows. */
+  allocation?: AllocationMode;
 }
 
 /**
@@ -1167,6 +1240,11 @@ export interface FocusCostRow {
   ConsumedQuantity: number | null;
   ConsumedUnit: string | null;
   AllocatedMethodDetails: Record<string, unknown> | null;
+  /** `ps:allocation-rule:<rule id>` on an allocated row. */
+  AllocatedMethodId: string | null;
+  AllocatedResourceId: string | null;
+  AllocatedResourceName: string | null;
+  AllocatedTags: Record<string, string> | null;
   Tags: Record<string, string> | null;
   /** Estimated cost in USD, in both cost modes. */
   x_EstimatedCost: number;

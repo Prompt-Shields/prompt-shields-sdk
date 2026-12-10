@@ -13,7 +13,7 @@
  * Policies:
  *  - `metadata` (operator-configured URLs: OTLP exporters, OIDC discovery /
  *    JWKS, telemetry): refuse link-local (169.254.0.0/16, fe80::/10), cloud
- *    metadata (fd00:ec2::254, 100.100.100.200), "this network" 0.0.0.0/8,
+ *    metadata (fd00:ec2::254, 100.100.100.200, 192.0.0.192), "this network" 0.0.0.0/8,
  *    unspecified, multicast, broadcast and reserved addresses, and IPv6 forms
  *    embedding a refused IPv4 address (IPv4-mapped, IPv4-compatible, SIIT,
  *    NAT64 64:ff9b::/96, 6to4, Teredo) and the local-use NAT64 prefix
@@ -22,18 +22,41 @@
  *    provider hosts, guardrail plugin egress, the semantic-cache embedder,
  *    MCP upstreams, OAuth client-credentials token URLs and realtime
  *    WebSocket upstreams): the above plus loopback (127.0.0.0/8, ::1).
- * Private ranges are never refused here, so private-network deployments are
- * unaffected. Hosts the operator trusts (TRUSTED_CUSTOM_HOSTS, checked by the
- * caller) are not guarded.
+ *  - `public` (caller-chosen URLs that must only reach the internet: OAuth
+ *    client-credentials token URLs when OAUTH_TOKEN_URL_ALLOWED_HOSTS is
+ *    unset): the above plus private and shared ranges (10.0.0.0/8,
+ *    172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 198.18.0.0/15,
+ *    192.0.0.0/24, fc00::/7, fec0::/10), so on the pinned path a name such
+ *    as 10-0-0-5.nip.io cannot reach the private network (#377). `public`
+ *    means "none of these known ranges", not "internet only": internal
+ *    networks on NAT64 network-specific prefixes, internal global-unicast
+ *    IPv6, or reused public/documentation ranges are not detected. Such
+ *    deployments need an explicit allowlist and egress filtering.
+ * `metadata` and `local` never refuse private ranges, so private-network
+ * deployments are unaffected. Hosts the operator trusts (TRUSTED_CUSTOM_HOSTS,
+ * checked by the caller) are not guarded.
  *
  * Lookups are cached per host for DNS_CACHE_TTL_MS and bounded by
  * DNS_TIMEOUT_MS. On other runtimes (Workers) there is no resolver and the
  * request is sent unchanged. If the process uses a non-default global
- * dispatcher (an outbound proxy), the host is resolved and checked but the
- * connection is not pinned (the proxy connects).
+ * dispatcher (an outbound proxy: NODE_USE_ENV_PROXY, or one installed with
+ * setGlobalDispatcher), the host is resolved and checked locally but the
+ * connection is not pinned: the proxy resolves the name again and connects,
+ * so the proxy itself must refuse the ranges above. A lookup that fails
+ * locally is then left to the proxy, unless the caller passes
+ * `refuseUnresolved` (caller-chosen URLs), in which case it is refused.
  */
 
-export type EgressPolicy = 'metadata' | 'local';
+export type EgressPolicy = 'metadata' | 'local' | 'public';
+
+export interface EgressGuardOptions {
+  /** Refuse the request when the host does not resolve locally, instead of
+   * leaving it to fetch (only matters when the connection cannot be pinned:
+   * a pinned connection fails on a failed lookup anyway). For caller-chosen
+   * URLs, where "does not resolve here" may mean "resolves only through the
+   * proxy, to an internal address". */
+  refuseUnresolved?: boolean;
+}
 
 export const DNS_CACHE_TTL_MS = 30_000;
 export const DNS_TIMEOUT_MS = 5_000;
@@ -43,7 +66,7 @@ export class EgressRefusedError extends Error {
   readonly code = 'PS_EGRESS_REFUSED';
   constructor(host: string) {
     super(
-      `Egress to ${host} refused: it resolves to a link-local, metadata or other non-routable address`
+      `Egress to ${host} refused: it resolves to a loopback, link-local, metadata, private or other address this path does not connect to`
     );
     this.name = 'EgressRefusedError';
   }
@@ -111,7 +134,16 @@ function refusedIPv4(n: number, policy: EgressPolicy): boolean {
   if (inV4(n, v4(169, 254, 0, 0), 16)) return true; // link-local, metadata
   if (inV4(n, v4(224, 0, 0, 0), 3)) return true; // multicast, reserved, broadcast
   if (n === v4(100, 100, 100, 200)) return true; // Alibaba Cloud metadata
-  if (policy === 'local' && inV4(n, v4(127, 0, 0, 0), 8)) return true;
+  if (n === v4(192, 0, 0, 192)) return true; // Oracle Cloud metadata alias
+  if (policy === 'metadata') return false;
+  if (inV4(n, v4(127, 0, 0, 0), 8)) return true; // loopback
+  if (policy === 'local') return false;
+  if (inV4(n, v4(10, 0, 0, 0), 8)) return true; // RFC 1918
+  if (inV4(n, v4(172, 16, 0, 0), 12)) return true; // RFC 1918
+  if (inV4(n, v4(192, 168, 0, 0), 16)) return true; // RFC 1918
+  if (inV4(n, v4(100, 64, 0, 0), 10)) return true; // shared address space (CGNAT)
+  if (inV4(n, v4(198, 18, 0, 0), 15)) return true; // benchmarking
+  if (inV4(n, v4(192, 0, 0, 0), 24)) return true; // IETF protocol assignments
   return false;
 }
 
@@ -120,7 +152,7 @@ const low32 = (g: number[]) => ((g[6] << 16) >>> 0) + g[7];
 function refusedIPv6(g: number[], policy: EgressPolicy): boolean {
   const zeroUpTo = (k: number) => g.slice(0, k).every((x) => x === 0);
   if (g.every((x) => x === 0)) return true; // ::
-  if (zeroUpTo(7) && g[7] === 1) return policy === 'local'; // ::1
+  if (zeroUpTo(7) && g[7] === 1) return policy !== 'metadata'; // ::1
   if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
   if ((g[0] & 0xff00) === 0xff00) return true; // multicast
   // fd00:ec2::254, the AWS IPv6 metadata endpoint.
@@ -135,6 +167,10 @@ function refusedIPv6(g: number[], policy: EgressPolicy): boolean {
     g[7] === 0x254
   )
     return true;
+  if (policy === 'public') {
+    if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+    if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local
+  }
   // Forms that embed (or reach through a translator) an IPv4 address.
   let embedded: number | null = null;
   if (zeroUpTo(5) && g[5] === 0xffff)
@@ -344,14 +380,17 @@ export async function initEgressGuard(): Promise<void> {
 /**
  * `init` for a request to `url`, guarded under `policy`. Throws
  * EgressRefusedError when the URL's host is an IP literal that is refused,
- * or (without a pinning dispatcher) when its name resolves to one. With a
+ * or (without a pinning dispatcher) when its name resolves to one; without a
+ * pinning dispatcher and with `refuseUnresolved`, also throws the lookup
+ * error when the name does not resolve. With a
  * dispatcher, the refusal surfaces as a fetch network error whose `cause`
  * is EgressRefusedError (see `isEgressRefused`).
  */
 export async function withEgressGuard(
   url: string,
   init: RequestInit,
-  policy: EgressPolicy
+  policy: EgressPolicy,
+  options: EgressGuardOptions = {}
 ): Promise<RequestInit> {
   if (!isNode()) return init;
   let host: string;
@@ -368,11 +407,14 @@ export async function withEgressGuard(
   if (dispatcher) return { ...init, dispatcher } as RequestInit;
   warnUnpinnedOnce();
   // No pinning possible: check what the name resolves to now. A failed
-  // lookup is left to fetch (behind a proxy the name may not resolve here).
+  // lookup is left to fetch (behind a proxy the name may not resolve here),
+  // unless the caller asked for it to be refused: then the error is thrown
+  // (the lookup's own error, so callers can tell it from a refusal).
   try {
     await resolveChecked(host, policy);
   } catch (err) {
-    if (err instanceof EgressRefusedError) throw err;
+    if (err instanceof EgressRefusedError || options.refuseUnresolved)
+      throw err;
   }
   return init;
 }
@@ -401,6 +443,28 @@ export function egressLookupFor(
     return undefined;
   }
   return checkedLookup(policy);
+}
+
+const LOOKUP_FAILURE_CODES = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_NONAME',
+  'EAI_FAIL',
+  'EAI_NODATA',
+  'ENODATA',
+  'ETIMEOUT', // resolveCached's own timeout
+]);
+
+/** True when `err` (or its cause chain) is a failed DNS lookup, as thrown
+ * with `refuseUnresolved` or by a pinned connection's lookup. */
+export function isLookupFailure(err: unknown): boolean {
+  let e: any = err;
+  for (let i = 0; e && i < 5; i++) {
+    if (typeof e?.code === 'string' && LOOKUP_FAILURE_CODES.has(e.code))
+      return true;
+    e = e.cause;
+  }
+  return false;
 }
 
 /** True when `err` (or its cause chain) is an egress refusal. */

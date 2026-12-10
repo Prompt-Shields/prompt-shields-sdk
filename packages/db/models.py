@@ -1373,6 +1373,57 @@ class BudgetNotification(Base):
     )
 
 
+class CostAllocationRule(Base):
+    """A shared-cost allocation rule of a tenant (#347; collector
+    cost_allocation). Applied when showback and the FOCUS export are read,
+    never at ingest: events and rollups keep the spend where it was
+    attributed, and a rule moves the spend its ``source`` selects (a team, a
+    project, the unallocated spend, a calling service or a cost tag) to its
+    targets (teams or projects), by fixed percentages or in proportion to
+    the targets' own cost, requests or tokens in the month.
+
+    ``source`` is ``{"type": ..., "id"?, "key"?, "value"?}``; ``targets`` a
+    list of ``{"id": <team or project id>, "percent"?: "<decimal>"}``.
+    ``starts`` / ``ends`` are inclusive ``YYYY-MM`` months (NULL: open).
+    Lower ``position`` is applied first; a usage row is moved by the first
+    enabled rule whose source matches it, so it is never allocated twice.
+    """
+
+    __tablename__ = "cost_allocation_rules"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid7)
+    tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
+    name = Column(Text, nullable=False)
+    description = Column(Text)
+    position = Column(Integer, nullable=False, default=0, server_default="0")
+    enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    source = Column(JSONB, nullable=False)
+    method = Column(Text, nullable=False)
+    basis = Column(Text)
+    target_type = Column(Text, nullable=False)
+    targets = Column(JSONB, nullable=False, default=list, server_default="[]")
+    starts = Column(Text)
+    ends = Column(Text)
+    created_by = Column(Text)
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(TIMESTAMP(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name", name="uq_cost_allocation_rules_tenant_name"),
+        CheckConstraint(
+            "method IN ('fixed', 'proportional')", name="ck_cost_allocation_rules_method"
+        ),
+        CheckConstraint(
+            "basis IS NULL OR basis IN ('cost', 'requests', 'tokens')",
+            name="ck_cost_allocation_rules_basis",
+        ),
+        CheckConstraint(
+            "target_type IN ('team', 'project')", name="ck_cost_allocation_rules_target_type"
+        ),
+        Index("ix_cost_allocation_rules_tenant_position", "tenant_id", "position"),
+    )
+
+
 class CostReconciliation(Base):
     """A month's cost reconciliation for one provider and model (#348):
     the usage the SDK and gateway reported against the usage the provider's
