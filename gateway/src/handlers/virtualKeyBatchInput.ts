@@ -91,7 +91,14 @@ export async function batchInputDenied(
       ),
       400
     );
-  const refs = new Set<string>();
+  // The input file itself must be the key's (#343), before it is read:
+  // otherwise another key's file would be read, and its lines quoted in
+  // the refusal.
+  if (checkRefs) {
+    const fileDenied = await checkRefs(new Set([fileId]));
+    if (fileDenied) return fileDenied;
+  }
+  const refs = new Set<string>([fileId]);
   // A refusal for allowed_models answers 403 as before; one for references
   // that cannot be checked, 400.
   let unverifiable = false;

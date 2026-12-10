@@ -1,6 +1,7 @@
 import {
   classifyObjectRoute,
   collectRefs,
+  fineTunedModelRef,
   MAX_REFS,
   objectIsolationEnabled,
   RefsUnverifiable,
@@ -88,6 +89,16 @@ describe('classifyObjectRoute', () => {
     ],
     ['POST', '/v1/realtime/sessions', { kind: 'refuse' }],
     ['GET', '/v1/organization/usage', { kind: 'refuse' }],
+    // Gemini native files (another API version): not isolated, refused.
+    ['GET', '/v1/proxy/v1beta/files/abc', { kind: 'refuse' }],
+    ['GET', '/v1/v1alpha/files', { kind: 'refuse' }],
+    ['POST', '/v1/proxy/upload/v1beta/files', { kind: 'refuse' }],
+    [
+      'POST',
+      '/v1/proxy/v1beta/models/gemini:generateContent',
+      { kind: 'none' },
+    ],
+    ['DELETE', '/v1/proxy/v1beta/models/tuned', { kind: 'refuse' }],
     ['DELETE', '/v1/files', { kind: 'refuse' }],
     ['POST', '/v1/embeddings', { kind: 'none' }],
     // Spellings a provider or Hono may normalise.
@@ -198,6 +209,45 @@ describe('collectRefs', () => {
       },
     });
     expect([...refs]).toEqual([]);
+  });
+
+  test('file_id typed objects, custom skills, fine-tuned models and Gemini file URIs', () => {
+    const refs = collectRefs({
+      data_source: { source: { type: 'file_id', id: 'file-e' } },
+      container: {
+        skills: [
+          { type: 'custom', skill_id: 'skill_1' },
+          { type: 'anthropic', skill_id: 'pptx' },
+        ],
+      },
+      model: 'ft:gpt-4o-mini:org::abc:ckpt-step-5',
+      grader: { model: 'gpt-4o' },
+      contents: [
+        {
+          parts: [
+            {
+              fileData: {
+                fileUri:
+                  'https://generativelanguage.googleapis.com/v1beta/files/x',
+              },
+            },
+            { fileData: { fileUri: 'gs://bucket/public.pdf' } },
+          ],
+        },
+      ],
+    });
+    expect([...refs].sort()).toEqual(
+      [
+        'file-e',
+        'skill_1',
+        'ft:gpt-4o-mini:org::abc',
+        'https://generativelanguage.googleapis.com/v1beta/files/x',
+      ].sort()
+    );
+    expect(fineTunedModelRef('gpt-4o')).toBeUndefined();
+    expect(fineTunedModelRef('gpt-35-turbo-0613.ft-b044a9d3')).toBe(
+      'gpt-35-turbo-0613.ft-b044a9d3'
+    );
   });
 
   test('too many references or too deep a body cannot be checked', () => {

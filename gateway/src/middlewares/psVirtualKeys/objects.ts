@@ -27,16 +27,21 @@
  *   when the key owns the id; otherwise 404 `virtual_key_object_not_found`
  *   (another key's object and an unknown one answer the same).
  * - Lists: items the key does not own are dropped (first_id / last_id
- *   recomputed; last_id is kept as the provider sent it while has_more is
- *   true, as the next page's cursor). An unreadable list is withheld (502).
- * - Ids referenced in a JSON body (input_file_id, file_id(s),
- *   training_file, previous_response_id, vector_store_ids, assistant_id,
- *   conversation, ...; REF_KEYS) must be the key's too (404), and so must
- *   those on every line of an OpenAI / Azure OpenAI batch input file
- *   (handlers/virtualKeyBatchInput.ts reads it before the batch is created).
+ *   name the first and last remaining items, never another key's id). An
+ *   unreadable list is withheld (502).
+ * - Ids referenced in the body (input_file_id, file_id(s), training_file,
+ *   previous_response_id, vector_store_ids, assistant_id, conversation,
+ *   skill_id, `{type: "file_id", id}`, Gemini Files API fileUri, ...;
+ *   collectRefs) and a fine-tuned model run (`ft:...` and its checkpoints,
+ *   Azure `.ft-`) must be the key's too (404). Any body that looks like
+ *   JSON is read as JSON whatever its Content-Type (the handlers do);
+ *   checked again in tryPost on what each target sends (targetRefsDenied),
+ *   and on every line of an OpenAI / Azure OpenAI batch input file, whose
+ *   own id is checked before it is read (handlers/virtualKeyBatchInput.ts).
  * - Routes that cannot be isolated are refused (403): provider admin APIs
- *   (`organization(s)`) and `realtime/*` (sessions and client secrets mint
- *   provider credentials that work without the gateway).
+ *   (`organization(s)`), `realtime/*` (sessions and client secrets mint
+ *   provider credentials that work without the gateway), and object routes
+ *   under another API version (Gemini `v1beta/files`, `upload/...`).
  * - Ambiguous paths (encoded `.`, `\` or, outside batches, `/`, dot
  *   segments, `/v1/proxy` anywhere but the start) on these routes: 400.
  * - The collector unreachable when an owner must be read: 503 (fail closed).
@@ -127,6 +132,8 @@ export const REFUSED_PREFIXES: string[][] = [
   ['realtime'],
   ['organization'],
   ['organizations'],
+  // Gemini's resumable uploads (`/upload/v1beta/files`).
+  ['upload'],
 ];
 
 export type ObjectRoute =
@@ -152,12 +159,24 @@ function decodeSegment(s: string): string {
   }
 }
 
-function stripVersion(raw: string[]): string[] {
-  // Anthropic's proxy collapses `/v1/v1/` to `/v1/`, so `/v1/v1/files/x`
-  // reaches `/files/x`: leading version segments are skipped.
+/** An API version segment: v1, v2, v1beta, v1alpha2, ... */
+const VERSION = /^v\d+(?:[a-z]+\d*)?$/;
+
+/**
+ * Leading version segments skipped: Anthropic's proxy collapses `/v1/v1/`
+ * to `/v1/`, so `/v1/v1/files/x` reaches `/files/x`. `other` is set when
+ * one of them is not `v1` (Gemini's `v1beta`, ...): those APIs' objects
+ * are not isolated, so their object routes are refused.
+ */
+function stripVersion(raw: string[]): { segs: string[]; other: boolean } {
   let i = 0;
-  while (i < raw.length && decodeSegment(raw[i]).toLowerCase() === 'v1') i++;
-  return raw.slice(i);
+  let other = false;
+  for (; i < raw.length; i++) {
+    const s = decodeSegment(raw[i]).toLowerCase();
+    if (!VERSION.test(s)) break;
+    if (s !== 'v1') other = true;
+  }
+  return { segs: raw.slice(i), other };
 }
 
 /**
@@ -191,13 +210,17 @@ export function classifyObjectRoute(
   }
   if (decoded.includes('\u0000')) return INVALID;
   // As a server that decodes the path (and takes `\` for `/`) would see it.
-  const dsegs = stripVersion(decoded.split(/[/\\]/).filter(Boolean));
+  const stripped = stripVersion(decoded.split(/[/\\]/).filter(Boolean));
+  const dsegs = stripped.segs;
   if (dsegs.some((s) => s === '.' || s === '..')) return INVALID;
   const lower = dsegs.map((s) => s.toLowerCase());
   if (REFUSED_PREFIXES.some((p) => startsWith(lower, p))) return REFUSE;
   const family = FAMILIES.find((f) => startsWith(lower, f.path));
   if (!family) return NONE;
   if (family.methods && !family.methods.includes(m)) return NONE;
+  // Objects of APIs under another version (Gemini's v1beta files, ...)
+  // are not recorded: refused rather than shared.
+  if (stripped.other) return REFUSE;
   // On an object route, only the ids are compared, so nothing may make the
   // provider read the path differently from how it is split here.
   if (
@@ -205,7 +228,7 @@ export function classifyObjectRoute(
     (!family.encodedSlashIds && /%2f/i.test(rest))
   )
     return INVALID;
-  const raw = stripVersion(rest.split('/').filter(Boolean));
+  const raw = stripVersion(rest.split('/').filter(Boolean)).segs;
   if (
     !startsWith(
       raw.map((s) => decodeSegment(s).toLowerCase()),
@@ -257,7 +280,25 @@ export const REF_KEYS = new Set([
   'container',
   'container_id',
   'batch_id',
+  // Anthropic skills in a container (`container.skills[].skill_id`); a
+  // prebuilt skill (`type: "anthropic"`) is not an object of the key.
+  'skill_id',
 ]);
+/** Gemini file references (`fileData.fileUri`): a Files API URL. */
+const FILE_URI_KEYS = new Set(['file_uri', 'fileUri']);
+const GEMINI_FILE_URI = /^https:\/\/generativelanguage\.googleapis\.com\//i;
+
+/**
+ * The object id that owns a fine-tuned model, or undefined for a model
+ * that is not one: an OpenAI fine-tune (`ft:...`, recorded as its job's
+ * owner's), whose checkpoints (`ft:...:ckpt-step-N`) belong to it too, or
+ * an Azure OpenAI one (`<base>.ft-<id>`).
+ */
+export function fineTunedModelRef(model: string): string | undefined {
+  if (/^ft:/i.test(model)) return model.replace(/:ckpt-step-\d+$/i, '');
+  if (/\.ft-[0-9a-z]+/i.test(model)) return model;
+  return undefined;
+}
 /** Subtrees that hold caller data or schemas, not references. */
 const SKIP_KEYS = new Set([
   'metadata',
@@ -299,8 +340,21 @@ export function collectRefs(
     // model's arguments, not a reference.
     const toolUse =
       typeof obj.type === 'string' && obj.type.endsWith('tool_use');
+    // `{"type": "file_id", "id": "file-..."}` (eval run data sources, ...).
+    if (obj.type === 'file_id') add(obj.id);
     for (const [k, v] of Object.entries(obj)) {
       if (SKIP_KEYS.has(k) || (toolUse && k === 'input')) continue;
+      // A fine-tuned model (in a call, a batch line, a fine-tuning job's
+      // base model, a grader) belongs to the key that trained it.
+      if (k === 'model' && typeof v === 'string') {
+        add(fineTunedModelRef(v));
+        continue;
+      }
+      if (FILE_URI_KEYS.has(k) && typeof v === 'string') {
+        if (GEMINI_FILE_URI.test(v)) add(v);
+        continue;
+      }
+      if (k === 'skill_id' && obj.type === 'anthropic') continue;
       if (REF_KEYS.has(k)) {
         if (typeof v === 'string') {
           if (!(k === 'container' && v === 'auto')) add(v);
@@ -728,37 +782,119 @@ async function afterList(
   if (iso.pool) return;
   const out = { ...body, data: mine };
   if ('first_id' in body) out.first_id = mine[0]?.id ?? null;
-  if ('last_id' in body && !body.has_more)
-    out.last_id = mine[mine.length - 1]?.id ?? null;
+  // Never another key's id, even as a cursor: the last own item (a client
+  // paging by it re-reads foreign items, which are filtered again).
+  if ('last_id' in body) out.last_id = mine[mine.length - 1]?.id ?? null;
   replace(c, res, JSON.stringify(out));
 }
 
-async function requestJson(c: Context, forms: boolean): Promise<unknown> {
+/** First non-whitespace byte opens a JSON object or array. */
+function looksLikeJson(buf: ArrayBuffer): boolean {
+  const bytes = new Uint8Array(buf);
+  // Whitespace and a UTF-8 byte order mark may come first.
+  const skip = new Set([0x20, 0x09, 0x0a, 0x0d, 0xef, 0xbb, 0xbf]);
+  for (let i = 0; i < bytes.length && i < 1024; i++)
+    if (!skip.has(bytes[i])) return bytes[i] === 0x7b || bytes[i] === 0x5b;
+  return false;
+}
+
+/**
+ * The request body as the handlers will read it, to find the ids it
+ * references. The JSON handlers call c.req.json() whatever the
+ * Content-Type, so any body that looks like JSON is parsed as JSON
+ * (psGuardrails readJsonBody does the same); one that looks like JSON but
+ * does not parse throws RefsUnverifiable (400) rather than pass unchecked.
+ * Multipart forms: the fields that name objects. Read through Hono's body
+ * cache, so the handler still gets the body.
+ */
+async function requestJson(c: Context): Promise<unknown> {
   if (!['POST', 'PUT', 'PATCH'].includes(c.req.method.toUpperCase()))
     return undefined;
   const type = (c.req.header('content-type') ?? '')
     .split(';')[0]
     .trim()
     .toLowerCase();
-  try {
-    // The JSON handlers parse a body sent without a Content-Type too.
-    if (type === '' || type === 'application/json') return await c.req.json();
-    if (forms && type === 'multipart/form-data') {
-      // Form fields that name objects (`file_id`, `file_ids[]`,
-      // `tool_resources[file_ids][]`, ...): the last name part decides.
-      // Hono caches the parsed form for the proxy handler.
-      const refs: Record<string, string[]> = {};
-      for (const [name, value] of await c.req.formData()) {
-        if (typeof value !== 'string') continue;
-        const last = name.match(/[A-Za-z_]+/g)?.pop() ?? '';
-        if (REF_KEYS.has(last)) (refs[last] ??= []).push(value);
-      }
-      return refs;
+  if (type === 'multipart/form-data') {
+    let form: FormData;
+    try {
+      form = await c.req.formData();
+    } catch {
+      return undefined; // not a form: the handler refuses it
     }
-  } catch {
-    /* not parseable: the handler refuses it */
+    // Form fields that name objects (`file_id`, `file_ids[]`,
+    // `tool_resources[file_ids][]`, ...): the last name part decides.
+    const refs: Record<string, string[]> = {};
+    const models: { model: string }[] = [];
+    for (const [name, value] of form) {
+      if (typeof value !== 'string') continue;
+      const last = name.match(/[A-Za-z_]+/g)?.pop() ?? '';
+      if (last === 'model') models.push({ model: value });
+      else if (REF_KEYS.has(last) || FILE_URI_KEYS.has(last))
+        (refs[last] ??= []).push(value);
+    }
+    return [refs, ...models];
   }
-  return undefined;
+  let buf: ArrayBuffer;
+  try {
+    buf = await c.req.arrayBuffer();
+  } catch {
+    return undefined;
+  }
+  if (!buf.byteLength || !looksLikeJson(buf)) return undefined;
+  try {
+    return JSON.parse(new TextDecoder().decode(buf));
+  } catch {
+    throw new RefsUnverifiable(
+      'The request body looks like JSON but cannot be parsed to check it'
+    );
+  }
+}
+
+const refsUnverifiable = (c: Context, e: unknown) =>
+  c.json(
+    errorBody(
+      String((e as any)?.message ?? 'request body cannot be checked'),
+      'invalid_request_error',
+      'virtual_key_object_refs_unverified'
+    ),
+    400
+  );
+
+/**
+ * The ids a target actually sends (the body with its override_params on
+ * top, and the models it runs) must be the key's own: checked in tryPost,
+ * where allowed_models is, so a config cannot add a reference the
+ * middleware did not see. A 404 / 503 / 400, or undefined.
+ */
+export async function targetRefsDenied(
+  c: Context,
+  requestBody: unknown,
+  overrideParams: Record<string, any> | undefined,
+  models: string[],
+  store: ObjectOwnerStore = defaultObjectStore
+): Promise<Response | undefined> {
+  const iso = isolationOf(c);
+  if (!iso || iso.pool) return undefined;
+  const plain =
+    requestBody &&
+    typeof requestBody === 'object' &&
+    !(requestBody instanceof FormData) &&
+    !(requestBody instanceof ReadableStream) &&
+    !(requestBody instanceof ArrayBuffer)
+      ? (requestBody as Record<string, unknown>)
+      : {};
+  let refs: Set<string>;
+  try {
+    refs = collectRefs([
+      { ...plain, ...(overrideParams ?? {}) },
+      ...models.map((model) => ({ model })),
+    ]);
+  } catch (e) {
+    return refsUnverifiable(c, e);
+  }
+  const route = classifyObjectRoute(c.req.method, new URL(c.req.url).pathname);
+  if (route.kind === 'access') refs.delete(route.id);
+  return refsDenied(c, refs, store);
 }
 
 /**
@@ -798,21 +934,9 @@ export function psVirtualKeyObjects(
       if (!(route.kind === 'create' && route.type === 'file')) {
         let refs: Set<string>;
         try {
-          refs = collectRefs(
-            await requestJson(
-              c,
-              route.kind === 'create' || route.kind === 'access'
-            )
-          );
+          refs = collectRefs(await requestJson(c));
         } catch (e) {
-          return c.json(
-            errorBody(
-              String((e as any)?.message ?? 'request body cannot be checked'),
-              'invalid_request_error',
-              'virtual_key_object_refs_unverified'
-            ),
-            400
-          );
+          return refsUnverifiable(c, e);
         }
         if (route.kind === 'access') refs.delete(route.id);
         const denied = await refsDenied(c, refs, store);

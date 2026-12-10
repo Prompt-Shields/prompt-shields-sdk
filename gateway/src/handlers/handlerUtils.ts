@@ -68,6 +68,7 @@ import { batchInputDenied } from './virtualKeyBatchInput';
 import {
   batchRefsToCheck,
   refsDenied,
+  targetRefsDenied,
 } from '../middlewares/psVirtualKeys/objects';
 import { reportPayloadRejected } from '../middlewares/psSecurityEvents';
 import {
@@ -413,6 +414,15 @@ export async function tryPost(
     method
   );
   if (vkDenied) return vkDenied;
+  // The objects this target references, and a fine-tuned model it runs,
+  // must be the key's own (#343), on what is actually sent.
+  const refsBlocked = await targetRefsDenied(
+    c,
+    requestBody,
+    providerOption.overrideParams,
+    targetModels(providerOption, requestBody)
+  );
+  if (refsBlocked) return refsBlocked;
   const replayable = !(
     requestBody instanceof ReadableStream || requestBody instanceof FormData
   );

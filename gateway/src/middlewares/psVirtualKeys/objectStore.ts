@@ -28,7 +28,7 @@
 import { upstreamFetch } from '../../utils/fetch';
 import type { VirtualKeySettings } from './resolver';
 
-export const OWNER_TTL_MS = 60_000;
+export const OWNER_TTL_MS = 15_000;
 export const UNKNOWN_TTL_MS = 5_000;
 export const MAX_IDS_PER_CALL = 500;
 export const MAX_CACHE_ENTRIES = 50_000;

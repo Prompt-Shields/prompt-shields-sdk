@@ -355,8 +355,8 @@ describe('batches', () => {
     );
     const body = (await (await get('/v1/batches', KEY_A)).json()) as any;
     expect(body.data.map((b: any) => b.id)).toEqual(['batch_a1']);
-    // The cursor for the next page stays as the provider sent it.
-    expect(body.last_id).toBe('batch_b1');
+    // Never another key's id, even as the next page's cursor.
+    expect(body.last_id).toBe('batch_a1');
     expect(objectOwners.get('file-out1')).toBe(A);
     expect(objectOwners.has('file-outb')).toBe(false);
   });
@@ -654,6 +654,305 @@ describe('other collections and routes', () => {
     });
     expect(res.status).toBe(200);
     expect(objectRequests).toHaveLength(0);
+  });
+});
+
+describe('references the middleware must not miss', () => {
+  const raw = (
+    path: string,
+    body: unknown,
+    key: string,
+    contentType?: string
+  ) =>
+    app.request(path, {
+      method: 'POST',
+      headers: as(key, contentType ? { 'content-type': contentType } : {}),
+      // Bytes, so no Content-Type is added for us.
+      body: new TextEncoder().encode(
+        typeof body === 'string' ? body : JSON.stringify(body)
+      ),
+    });
+
+  const CASES: [string, Record<string, unknown>, string][] = [
+    [
+      '/v1/responses',
+      { model: 'gpt-4o-mini', input: 'x', previous_response_id: 'resp_a9' },
+      'resp_a9',
+    ],
+    [
+      '/v1/fine_tuning/jobs',
+      { model: 'gpt-4o-mini', training_file: 'file-a9' },
+      'file-a9',
+    ],
+    [
+      '/v1/batches',
+      {
+        input_file_id: 'file-a9',
+        endpoint: '/v1/chat/completions',
+        completion_window: '24h',
+      },
+      'file-a9',
+    ],
+    [
+      '/v1/messages',
+      {
+        model: 'claude-sonnet-4-5',
+        max_tokens: 10,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'document',
+                source: { type: 'file', file_id: 'file-a9' },
+              },
+            ],
+          },
+        ],
+      },
+      'file-a9',
+    ],
+    [
+      '/v1/chat/completions',
+      {
+        model: 'gpt-4o-mini',
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'file', file: { file_id: 'file-a9' } }],
+          },
+        ],
+      },
+      'file-a9',
+    ],
+  ];
+
+  for (const contentType of ['audio/wav', undefined]) {
+    for (const [path, body, ref] of CASES) {
+      test(`${path} with ${contentType ?? 'no'} Content-Type is checked`, async () => {
+        objectOwners.set('resp_a9', A);
+        objectOwners.set('file-a9', A);
+        const res = await raw(path, body, KEY_B, contentType);
+        expect(res.status).toBe(404);
+        expect(((await res.json()) as any).error.message).toContain(ref);
+        expect(upstreamCalls).toHaveLength(0);
+      });
+    }
+  }
+
+  test('a body that looks like JSON but does not parse is refused', async () => {
+    const res = await raw(
+      '/v1/responses',
+      '{"previous_response_id": "resp_a9",',
+      KEY_B,
+      'audio/wav'
+    );
+    expect(res.status).toBe(400);
+    expect(await errorCode(res)).toBe('virtual_key_object_refs_unverified');
+    expect(upstreamCalls).toHaveLength(0);
+  });
+
+  test('multipart forms are checked on every route', async () => {
+    objectOwners.set('file-a9', A);
+    const form = new FormData();
+    form.append('model', 'gpt-4o-mini');
+    form.append('file_id', 'file-a9');
+    const req = new Request('http://gateway.test/x', {
+      method: 'POST',
+      body: form,
+    });
+    const res = await app.request('/v1/proxy/chat/completions', {
+      method: 'POST',
+      headers: as(KEY_B, {
+        'content-type': req.headers.get('content-type') as string,
+        'x-portkey-provider': 'openai',
+      }),
+      body: await req.arrayBuffer(),
+    });
+    expect(res.status).toBe(404);
+    expect(upstreamCalls).toHaveLength(0);
+  });
+
+  test('an eval run on another key’s file (type file_id) is refused', async () => {
+    objectOwners.set('eval_b1', B);
+    objectOwners.set('file-a9', A);
+    const res = await post(
+      app,
+      '/v1/evals/eval_b1/runs',
+      {
+        data_source: {
+          type: 'jsonl',
+          source: { type: 'file_id', id: 'file-a9' },
+        },
+      },
+      as(KEY_B)
+    );
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as any).error.message).toContain('file-a9');
+    expect(upstreamCalls).toHaveLength(0);
+  });
+
+  test('a custom skill of another key is refused; a prebuilt one is not a reference', async () => {
+    objectOwners.set('skill_a9', A);
+    const body = (skills: object[]) => ({
+      model: 'claude-sonnet-4-5',
+      max_tokens: 10,
+      container: { skills },
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    const res = await post(
+      app,
+      '/v1/messages',
+      body([{ type: 'custom', skill_id: 'skill_a9', version: 'latest' }]),
+      as(KEY_B)
+    );
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as any).error.message).toContain('skill_a9');
+    const prebuilt = await post(
+      app,
+      '/v1/messages',
+      body([{ type: 'anthropic', skill_id: 'pptx', version: 'latest' }]),
+      as(KEY_B)
+    );
+    expect(await errorCode(prebuilt)).not.toBe('virtual_key_object_not_found');
+  });
+});
+
+describe('fine-tuned models', () => {
+  const FT = 'ft:gpt-4o-mini-2024-07-18:org::abc123';
+  const chat = (model: string) => ({
+    model,
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+
+  test('only the key that trained a model runs it, checkpoints included', async () => {
+    objectOwners.set(FT, A);
+    for (const model of [FT, `${FT}:ckpt-step-10`]) {
+      const res = await post(
+        app,
+        '/v1/chat/completions',
+        chat(model),
+        as(KEY_B)
+      );
+      expect(res.status).toBe(404);
+    }
+    const asBase = await post(
+      app,
+      '/v1/fine_tuning/jobs',
+      { model: FT, training_file: 'file-b9' },
+      as(KEY_B)
+    );
+    expect(asBase.status).toBe(404);
+    expect(upstreamCalls).toHaveLength(0);
+
+    upstream(OPENAI('chat/completions'), () =>
+      json({
+        id: 'chatcmpl-1',
+        object: 'chat.completion',
+        model: FT,
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: 'ok' },
+            finish_reason: 'stop',
+          },
+        ],
+      })
+    );
+    const mine = await post(app, '/v1/chat/completions', chat(FT), as(KEY_A));
+    expect(mine.status).toBe(200);
+  });
+
+  test('a config cannot override the model to another key’s fine-tune', async () => {
+    objectOwners.set(FT, A);
+    const res = await post(app, '/v1/chat/completions', chat('gpt-4o-mini'), {
+      ...as(KEY_B),
+      'x-portkey-config': JSON.stringify({
+        provider: 'openai',
+        override_params: { model: FT },
+      }),
+    });
+    expect(res.status).toBe(404);
+    expect(upstreamCalls).toHaveLength(0);
+  });
+
+  test('a batch line running another key’s fine-tune is refused', async () => {
+    objectOwners.set(FT, A);
+    objectOwners.set('file-b9', B);
+    upstream(
+      OPENAI('files/file-b9/content'),
+      () =>
+        new Response(
+          JSON.stringify({
+            custom_id: 'r0',
+            method: 'POST',
+            url: '/v1/chat/completions',
+            body: chat(FT),
+          }) + '\n'
+        )
+    );
+    const res = await post(
+      app,
+      '/v1/batches',
+      {
+        input_file_id: 'file-b9',
+        endpoint: '/v1/chat/completions',
+        completion_window: '24h',
+      },
+      as(KEY_B)
+    );
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as any).error.message).toContain(FT);
+    expect(upstreamCalls.map((c) => c.url)).toEqual([
+      'https://api.openai.com/v1/files/file-b9/content',
+    ]);
+  });
+});
+
+describe('Gemini native files', () => {
+  test('file routes under another API version are refused to key-scoped keys', async () => {
+    for (const [method, path] of [
+      ['GET', '/v1/proxy/v1beta/files'],
+      ['GET', '/v1/proxy/v1beta/files/abc'],
+      ['DELETE', '/v1/proxy/v1beta/files/abc'],
+      ['POST', '/v1/proxy/upload/v1beta/files'],
+    ]) {
+      const res = await app.request(path, {
+        method,
+        headers: as(KEY_A, {
+          'content-type': 'application/json',
+          'x-portkey-provider': 'openai',
+        }),
+        body: method === 'POST' ? '{}' : undefined,
+      });
+      expect(res.status).toBe(403);
+    }
+    expect(upstreamCalls).toHaveLength(0);
+  });
+
+  test('a fileUri naming a Files API file is a reference', async () => {
+    const res = await post(
+      app,
+      '/v1/proxy/v1beta/models/gemini-2.5-flash:generateContent',
+      {
+        contents: [
+          {
+            parts: [
+              {
+                fileData: {
+                  fileUri:
+                    'https://generativelanguage.googleapis.com/v1beta/files/abc',
+                  mimeType: 'application/pdf',
+                },
+              },
+            ],
+          },
+        ],
+      },
+      as(KEY_A, { 'x-portkey-provider': 'openai' })
+    );
+    expect(res.status).toBe(404);
+    expect(upstreamCalls).toHaveLength(0);
   });
 });
 

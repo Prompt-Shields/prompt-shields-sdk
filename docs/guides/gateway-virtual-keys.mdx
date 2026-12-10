@@ -229,21 +229,37 @@ The gateway keeps them private to the key that created them (unless
   object, and one of unknown owner, answer 404
   `virtual_key_object_not_found`.
 - **Lists** (`GET /v1/files`, `/v1/batches`, ...): items the key does not
-  own are removed (`first_id` and, on the last page, `last_id`
-  recomputed; pages can come back short or empty). A list the gateway cannot
-  read is withheld (502 `virtual_key_object_list_unverified`).
-- **References.** Ids named in a JSON or multipart body (`input_file_id`,
+  own are removed and `first_id` / `last_id` name the first and last
+  remaining items (never another key's id, so pages can come back short or
+  empty and paging by `last_id` re-reads filtered items). A list the gateway
+  cannot read is withheld (502 `virtual_key_object_list_unverified`).
+- **References.** Ids named in a request body (`input_file_id`,
   `file_id`, `file_ids`, `training_file`, `validation_file`,
   `previous_response_id`, `vector_store_ids`, `assistant_id`, `thread_id`,
-  `conversation`, `container`, ...) must be the key's (404), and so must
-  those on every line of an OpenAI or Azure OpenAI batch input file, which
-  the gateway reads before the batch is created (502
-  `virtual_key_batch_input_unverified` if it cannot). More than 1000
-  references, or a body too deep to check: 400
-  `virtual_key_object_refs_unverified`.
+  `conversation`, `container`, a custom skill's `skill_id`, the `id` of a
+  `{"type": "file_id"}` source, ...) must be the key's (404). Any body that
+  looks like JSON is checked as JSON whatever its Content-Type (the handlers
+  parse it that way); one that looks like JSON but does not parse, more than
+  1000 references, or a body too deep to check: 400
+  `virtual_key_object_refs_unverified`. Multipart forms are checked by
+  field name. The check runs again on what each target actually sends
+  (after a config's `override_params`). A batch's input file must be the
+  key's before the gateway reads it; then the references on every line of
+  an OpenAI or Azure OpenAI batch input file are checked too (502
+  `virtual_key_batch_input_unverified` if it cannot be read).
+- **Fine-tuned models.** Only the key whose fine-tuning job produced a
+  model (OpenAI `ft:...`, its `:ckpt-step-N` checkpoints, Azure OpenAI
+  `<base>.ft-<id>`) may run it, train on it or delete it, in a call, a
+  config override, a batch line or a grader (404 otherwise). The model is
+  recorded when an answer about the job names it (retrieving or listing
+  the job after it finished); until then it answers only to `pool` keys.
 - **Refused routes** (403 `virtual_key_object_route_not_allowed`):
   `/v1/realtime/*` (sessions and client secrets mint provider credentials
-  usable without the gateway) and provider admin APIs (`/v1/organization*`).
+  usable without the gateway), provider admin APIs (`/v1/organization*`),
+  and object routes under an API version other than `v1` (Gemini's
+  `/v1beta/files`, `/upload/v1beta/files`, ...), whose objects are not
+  recorded. A Gemini `fileUri` naming a Files API URL is a reference, so it
+  answers 404 to key-scoped keys.
 - **Ambiguous paths** on these routes (encoded `.`, `\` or, outside
   batches, `/`; `.` or `..` segments; `/v1/proxy` other than at the start):
   400 `virtual_key_object_path_invalid`.
@@ -280,8 +296,9 @@ objects then answer only to `pool` keys.
   an admin assigns it. A streamed `/v1/responses` create whose id cannot be
   recorded streams on without the header (the gateway logs an error); one
   whose id belongs to another key is cut off before its first event.
-- Each replica caches owners for 60 seconds and unknown ids for 5 seconds:
-  a reassignment can take a minute to reach every replica, and an object
+- Each replica caches owners for 15 seconds and unknown ids for 5 seconds:
+  a reassignment or a key's deletion can take 15 seconds to reach every
+  replica, and an object
   created on one replica can answer 404 on another for up to 5 seconds if
   that replica looked it up just before.
 
@@ -289,9 +306,11 @@ objects then answer only to `pool` keys.
 a gateway with isolation on and a collector without the
 `/virtual-keys/objects` endpoints answers 503 on these routes. Objects
 created before the upgrade have no owner and answer only to `pool` keys:
-assign them, or turn isolation off until they are no longer needed. Stored
-chat completions (`store: true`) and dashboard prompts are not recorded, so
-key-scoped keys cannot read stored chat completions back.
+assign them, or turn isolation off until they are no longer needed. Not
+recorded, so out of key-scoped keys' reach (fail closed): stored chat
+completions (`store: true`) and fine-tuning checkpoint objects
+(`/v1/fine_tuning/checkpoints/...`). Dashboard prompts (`prompt.id`) are
+not checked.
 
 ### Realtime
 
