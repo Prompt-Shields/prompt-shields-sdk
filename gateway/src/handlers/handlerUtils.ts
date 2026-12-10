@@ -1746,7 +1746,8 @@ export async function recursiveAfterRequestHookHandler(
         providerOption.provider,
         requestContext.customHost,
         url,
-        options
+        options,
+        providerOption
       );
   }
 

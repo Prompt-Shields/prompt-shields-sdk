@@ -2716,7 +2716,10 @@ components:
         row with the type `audit.<action>` (see the Audit trail guide); it
         needs the `audit:read` scope and is not part of the default list.
         `spend.anomaly` delivers spend anomaly alerts (see `SpendAlert`);
-        the event id is the alert id and `data.alert` the alert. It needs
+        the event id is the alert id and `data.alert` the alert;
+        `data.team`, `data.project` (id and name, or null) and
+        `data.owners` (the team's owners, as in `spend.team_digest`) name
+        whom a team or project alert is for. It needs
         `spend-alerts:read` and is not part of the default list either.
         `credential.expiring` reports an inference credential nearing its
         `expires_at` (by default 14 and 3 days ahead, one event per notice):
@@ -5420,8 +5423,9 @@ components:
         Per-tenant spend anomaly thresholds, stored as
         `settings.spend_anomaly`. Every field is optional and falls back to
         its default. The detector compares a UTC day's spend per use case
-        (or asset) with the EWMA mean and standard deviation of the
-        `baseline_days` days before it.
+        (or asset), and with `team_project` also per team and per project,
+        with the EWMA mean and standard deviation of the `baseline_days`
+        days before it.
       properties:
         enabled:
           type: boolean
@@ -5464,22 +5468,50 @@ components:
           maximum: 10
           default: 0.1
           description: The standard deviation used is at least this fraction of the baseline
+        team_project:
+          type: boolean
+          default: false
+          description: >-
+            Also judge each team's and each project's spend (the team and
+            project stamped on the events), each against its own baseline. A
+            team alert that the same day's alerts for its projects explain is
+            not raised.
+        team_project_min_spend_usd:
+          type: number
+          minimum: 0
+          default: 10
+          description: A team or project day with less spend than this (USD) is not judged
 
     SpendAlert:
       type: object
       description: >-
-        One UTC day whose spend for a use case or asset was far above its
-        EWMA baseline. Numbers only.
+        One UTC day whose spend for a use case, asset, team or project was
+        far above its EWMA baseline. Numbers only.
       properties:
         id:
           type: string
           format: uuid
         group_by:
           type: string
-          enum: [use_case, asset]
+          enum: [use_case, asset, team, project]
+          description: >-
+            `team` and `project` only when the tenant's `team_project`
+            setting is on. Treat unknown values as another grouping.
         group_key:
           type: string
-          description: The use case name (`(none)` for assets without one), or the asset id
+          description: >-
+            The use case name (`(none)` for assets without one), the asset
+            id, the team id or the project id
+        team_id:
+          type: [string, 'null']
+          format: uuid
+          description: >-
+            The team, for `team` alerts and for `project` alerts (the team
+            the project's spend was attributed to that day); null otherwise
+        project_id:
+          type: [string, 'null']
+          format: uuid
+          description: The project, for `project` alerts; null otherwise
         day:
           type: string
           format: date
@@ -5513,7 +5545,7 @@ components:
         created_at:
           type: string
           format: date-time
-      required: [id, group_by, group_key, day, observed_cost, baseline_cost, baseline_sigma,
+      required: [id, group_by, group_key, team_id, project_id, day, observed_cost, baseline_cost, baseline_sigma,
                  z_score, threshold_sigma, history_days, severity, status, acknowledged_at,
                  acknowledged_by, created_at]
 
@@ -7568,6 +7600,23 @@ paths:
             type: string
             format: date
           description: Last day to include (UTC)
+        - name: group_by
+          in: query
+          schema:
+            type: string
+            enum: [use_case, asset, team, project]
+        - name: team_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+          description: Alerts about this team or one of its projects
+        - name: project_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+          description: Alerts about this project
         - name: limit
           in: query
           schema:
