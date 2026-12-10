@@ -13,10 +13,10 @@ reach, including objects of unknown owner, as before this migration).
 Existing keys get ``key``. Downgrade drops both.
 
 Revision ID: 081
-Revises: 080
+Revises: 078
 Create Date: 2026-12-10
 
-Chained from main's head (080); re-chain at merge if another migration
+Chained from main's head (078); re-chain at merge if another migration
 lands first.
 """
 
@@ -27,7 +27,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "081"
-down_revision: str | None = "080"
+down_revision: str | None = "078"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
