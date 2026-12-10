@@ -16,6 +16,35 @@ const EMAIL = 'kari@example.no';
 const tok = (s: string) => `${OPEN}${s}${CLOSE}`;
 
 describe('Pseudonymisation', () => {
+  test('reserveAll: every string at any depth, keys too, other values skipped', () => {
+    let deep: unknown = tok('EMAIL_1');
+    for (let i = 0; i < 20000; i++) deep = [deep]; // deeper than the stack
+    const p = new Pseudonymisation();
+    p.reserveAll({
+      a: deep,
+      [tok('EMAIL_2')]: 1,
+      n: null,
+      b: true,
+      o: { s: tok('email_3') },
+    });
+    const { messages } = p.pseudonymiseChat([{ role: 'user', content: EMAIL }]);
+    expect(messages[0].content).toBe(tok('EMAIL_4'));
+  });
+
+  test('pseudonymiseBody reserves placeholders anywhere in the body', () => {
+    const p = new Pseudonymisation();
+    const out = p.pseudonymiseBody('messages', {
+      model: 'm',
+      tools: [{ name: 't', description: `cc ${tok('EMAIL_1')}` }],
+      metadata: { note: tok('EMAIL_2') },
+      messages: [{ role: 'user', content: EMAIL }],
+    });
+    expect(out.messages[0].content).toBe(tok('EMAIL_3'));
+    expect(p.restore(`${tok('EMAIL_1')} ${tok('EMAIL_3')}`)).toBe(
+      `${tok('EMAIL_1')} ${EMAIL}`
+    );
+  });
+
   test('the mapping is never printed or serialised', () => {
     const p = new Pseudonymisation();
     p.pseudonymiseChat([{ role: 'user', content: `mail ${EMAIL}` }]);

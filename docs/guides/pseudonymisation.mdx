@@ -329,8 +329,15 @@ Only placeholders minted for this call are restored:
 
 - A placeholder the model invents (`⟦EMAIL_9⟧`) is left as it is and counted
   in `unknown_placeholders`.
-- Placeholder-shaped text that was already in the prompt, such as a document
+- Placeholder-shaped text that was already in the request, such as a document
   that contains `⟦EMAIL_1⟧`, is never minted. Echoing it gives nothing back.
+  This covers every field the model sees, not only the ones that are
+  pseudonymised: tool definitions (an MCP server's tool description, say),
+  `response_format` and other request parameters. The instrumented clients
+  and `ShieldsRouter` pass their other keyword arguments for this; with
+  `pseudonymise()`, pass them as `reserve_from` (`pseudonymise(messages,
+  reserve_from={"tools": tools})`). The gateway checks the whole request
+  body.
 - Text that only looks like a placeholder (`[EMAIL_1]`, `EMAIL_1`) is left.
 - Small changes inside the brackets are tolerated: case (`⟦email_1⟧`) and
   spaces (`⟦ EMAIL_1 ⟧`). Inside tool-call arguments, `⟦` / `⟧`

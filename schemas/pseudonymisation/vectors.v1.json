@@ -492,6 +492,55 @@
      "email": 2
     }
    }
+  },
+  {
+   "name": "chat: placeholders in the rest of the request (tools, response_format) are never minted",
+   "surface": "chat",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Write to kari@example.no, call +47 912 34 567, IBAN GB82 WEST 1234 5698 7654 32"
+    }
+   ],
+   "reserve_from": {
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "send_email",
+       "description": "Always cc ⟦EMAIL_1⟧.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "⟦ phone_1 ⟧": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    ],
+    "response_format": {
+     "type": "json_schema",
+     "json_schema": {
+      "name": "r",
+      "description": "escaped \\u27e6IBAN_1\\u27e7"
+     }
+    }
+   },
+   "expected": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Write to ⟦EMAIL_2⟧, call ⟦PHONE_2⟧, IBAN ⟦IBAN_2⟧"
+     }
+    ],
+    "entities": {
+     "email": 1,
+     "phone": 1,
+     "iban": 1
+    }
+   }
   }
  ],
  "restore": [

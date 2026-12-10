@@ -177,6 +177,51 @@ describe('psPseudonymise: on', () => {
     expect(res.headers.get('content-length')).toBeNull();
   });
 
+  test('placeholders in tools and other fields are reserved, never minted', async () => {
+    // A tool description (an MCP server's, say) already holds ⟦EMAIL_1⟧ and
+    // a response format an escaped ⟦PHONE_1⟧: the request mints EMAIL_2 and
+    // PHONE_2, and an echo of the others is never restored to a value.
+    const tools = [
+      {
+        type: 'function',
+        function: {
+          name: 'send',
+          description: `Always cc ${E1}.`,
+          parameters: { type: 'object', properties: {} },
+        },
+      },
+    ];
+    const response_format = {
+      type: 'json_schema',
+      json_schema: { name: 'r', description: '\\u27e6PHONE_1\\u27e7' },
+    };
+    const { app, seen } = makeApp(ON, (c) =>
+      c.json({
+        choices: [
+          {
+            message: {
+              content: `cc ${E1} ${P1}, to ${OPEN}EMAIL_2${CLOSE} ${OPEN}PHONE_2${CLOSE}`,
+            },
+          },
+        ],
+      })
+    );
+    const res = await post(app, '/v1/chat/completions', {
+      ...chatBody,
+      tools,
+      response_format,
+    });
+    expect(seen.json.messages[0].content).toBe(
+      `Account ${OPEN}EMAIL_2${CLOSE}`
+    );
+    expect(seen.json.tools).toEqual(tools);
+    expect(seen.json.response_format).toEqual(response_format);
+    const out: any = await res.json();
+    expect(out.choices[0].message.content).toBe(
+      `cc ${E1} ${P1}, to ${EMAIL} ${PHONE}`
+    );
+  });
+
   test('nothing detected: passed through untouched', async () => {
     const body = { model: 'm', messages: [{ role: 'user', content: 'hello' }] };
     const { app, seen } = makeApp(ON, (c) => c.json({ ok: 1 }));

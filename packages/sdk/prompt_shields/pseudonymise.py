@@ -93,7 +93,8 @@ class Pseudonymisation:
 
     def __init__(self, messages: Iterable[Any] | None, *,
                  categories: Iterable[str] | None = None,
-                 system: Any = None, prediction: Any = None) -> None:
+                 system: Any = None, prediction: Any = None,
+                 reserve_from: Any = None) -> None:
         wanted = None if categories is None else frozenset(categories)
         self._by_token: dict[str, str] = {}
         self._by_value: dict[str, str] = {}
@@ -122,6 +123,11 @@ class Pseudonymisation:
                 reserve(signed)
         _walk_content(system, reserve)
         _walk_prediction(prediction, reserve)
+        # The rest of the request (tool definitions, response formats,
+        # metadata ...) is sent as it is, so the model sees placeholder-
+        # shaped text there too: reserve it, so an echo of it is never
+        # restored to one of this call's values.
+        _reserve_everywhere(reserve_from, reserve)
 
         def replace(text: str) -> str:
             return self._text(text, wanted)
@@ -276,15 +282,36 @@ class Pseudonymisation:
 
 def pseudonymise(messages: Iterable[Any] | None, *,
                  categories: Iterable[str] | None = None,
-                 system: Any = None) -> Pseudonymisation:
+                 system: Any = None,
+                 reserve_from: Any = None) -> Pseudonymisation:
     """Pseudonymise chat ``messages`` for one call (see the module docstring).
 
     ``categories`` limits which ``prompt_shields.pii.SPAN_CATEGORIES`` are
     replaced (default: all of them). ``system`` is an Anthropic system
     prompt (a string or text blocks); its pseudonymised copy is ``.system``,
-    with the same placeholders as the messages.
+    with the same placeholders as the messages. ``reserve_from`` is the rest
+    of the request (for example ``{"tools": [...]}``): it is not changed,
+    but placeholder-shaped text anywhere in it is never minted.
     """
-    return Pseudonymisation(messages, categories=categories, system=system)
+    return Pseudonymisation(messages, categories=categories, system=system,
+                            reserve_from=reserve_from)
+
+
+def _reserve_everywhere(value: Any, reserve: Callable[[str], str]) -> None:
+    """``reserve`` applied to every string, keys included, in a JSON-like
+    value of any depth (iterative, so deep nesting cannot overflow). Other
+    objects (SDK sentinels, timeouts) are skipped."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            reserve(item)
+        elif isinstance(item, Mapping):
+            for k, v in item.items():
+                stack.append(k)
+                stack.append(v)
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
 
 
 def _json_value(value: Any, text: Callable[[str], str]) -> Any:
@@ -431,7 +458,9 @@ class ClientCall:
     one call's pseudonymisation, from the request to the restored answer.
 
     Construction pseudonymises ``messages`` and, in place in ``kwargs``,
-    Anthropic's ``system`` and OpenAI's ``prediction``. A call that carries ``X-PS-*`` headers (route
+    Anthropic's ``system`` and OpenAI's ``prediction``. Placeholder-shaped
+    text in the other ``kwargs`` (``tools``, ``response_format`` ...) is
+    reserved, never minted. A call that carries ``X-PS-*`` headers (route
     hints or gateway context) is refused with ``ValueError``: it goes to a
     Prompt Shields gateway, which would classify the placeholders and could
     route the call below the sensitivity of the original prompt.
@@ -448,7 +477,8 @@ class ClientCall:
                 "classify the placeholders, not the original prompt"
             )
         self._pseudo = Pseudonymisation(messages, system=kwargs.get("system"),
-                                        prediction=kwargs.get("prediction"))
+                                        prediction=kwargs.get("prediction"),
+                                        reserve_from=kwargs)
         if kwargs.get("system") is not None:
             kwargs["system"] = self._pseudo.system
         if kwargs.get("prediction") is not None:
