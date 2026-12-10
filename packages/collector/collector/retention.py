@@ -67,6 +67,7 @@ from db.models import (
     BudgetNotification,
     CallFeedback,
     CallPayload,
+    CostAllocationRule,
     CostReconciliation,
     CredentialCreator,
     DataFlow,
@@ -164,6 +165,8 @@ ERASE_ORDER: tuple[type, ...] = (
     CallFeedback,
     SpendAlert,
     BudgetNotification,
+    # Before the teams and projects a rule names (#347).
+    CostAllocationRule,
     CostReconciliation,
     ProviderCost,
     GatewaySecurityEvent,

@@ -64,8 +64,27 @@ AI usage telemetry, plus custom ``x_`` columns (`CUSTOM_COLUMNS`). Values:
   ``ps:project_id`` / ``ps:project`` for the project they are attributed
   to; ``x_ProjectId``, ``x_ProjectName`` and ``x_CallingService`` repeat
   the project and calling service.
-- Always null: ``ChargeClass`` (no corrections to closed periods),
-  ``AllocatedMethodDetails`` (no split cost allocation) and
+- ``Allocated*`` (FOCUS 1.3+ data generator-calculated split cost
+  allocation): with ``allocation=apply`` (the default), a row whose spend a
+  tenant's shared-cost allocation rule moves (#347,
+  collector/cost_allocation.py) is replaced by one allocated row per
+  target. Every dimension stays the origin row's (``SubAccountId`` is still
+  the team the calls were attributed to); the summable columns (the cost
+  columns, ``x_EstimatedCost``, the quantities and the ``x_`` counts) are
+  split in whole micro-dollars and units so the allocated rows add up to
+  the origin row exactly. ``AllocatedMethodId`` is
+  ``ps:allocation-rule:<rule id>`` (the rule is readable at
+  ``GET /partner/v1/cost/allocation-rules``); ``AllocatedMethodDetails``
+  has one element with ``AllocatedRatio`` (6 decimals, adding up to 1 over
+  the origin row's allocated rows) and, for a proportional rule,
+  ``UsageUnit`` (``USD``, ``Requests`` or ``Tokens``) and ``UsageQuantity``
+  (the target's own usage that month), plus ``x_RuleId``, ``x_RuleName``,
+  ``x_Method``, ``x_Basis`` and ``x_Period``; ``AllocatedResourceId`` /
+  ``AllocatedResourceName`` are the target team or project (the id when it
+  has no name any more); ``AllocatedTags`` holds ``ps:allocated_team_id``,
+  ``ps:allocated_team`` and, for a project, ``ps:allocated_project_id`` and
+  ``ps:allocated_project``. All five are null on rows no rule moves.
+- Always null: ``ChargeClass`` (no corrections to closed periods) and
   ``AvailabilityZone`` (not reported).
 
 Not exported (Conditional columns whose condition does not apply, or whose
@@ -75,8 +94,7 @@ data the collector does not have): ``SkuPriceId``, ``SkuMeter``,
 prices differ for input, output and cache tokens), the ``PricingCurrency*``
 columns (pricing and billing currency are both USD), ``InvoiceId`` and
 ``InvoiceDetailId`` (no invoices), ``Commitment*``, ``CapacityReservation*``
-and ``ContractApplied`` (no commitment or contract data) and the other
-``Allocated*`` columns (no shared-cost allocation rules yet).
+and ``ContractApplied`` (no commitment or contract data).
 
 Known gaps against a strict FOCUS validator: FOCUS ties ``PricingQuantity``
 and ``SkuId`` to a ``SkuPriceId`` (and ``ListUnitPrice``) for every Usage
@@ -112,7 +130,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import StreamingResponse
 
-from collector import rls
+from collector import cost_allocation, rls
 
 FOCUS_VERSION = "1.4"
 
@@ -168,6 +186,10 @@ FOCUS_COLUMNS: tuple[str, ...] = (
     "ConsumedQuantity",
     "ConsumedUnit",
     "AllocatedMethodDetails",
+    "AllocatedMethodId",
+    "AllocatedResourceId",
+    "AllocatedResourceName",
+    "AllocatedTags",
     "Tags",
 )
 
@@ -339,7 +361,12 @@ def focus_row(
         "PricingUnit": unit,
         "ConsumedQuantity": quantity,
         "ConsumedUnit": unit,
+        # Filled by collector.cost_allocation on allocated rows.
         "AllocatedMethodDetails": None,
+        "AllocatedMethodId": None,
+        "AllocatedResourceId": None,
+        "AllocatedResourceName": None,
+        "AllocatedTags": None,
         "Tags": tags,
         "x_EstimatedCost": estimated,
         "x_RequestCount": requests,
@@ -475,6 +502,8 @@ async def stream_export(
     granularity: str,
     cost_mode: str,
     fmt: str,
+    allocation: bool = True,
+    tenant_settings: Mapping[str, Any] | None = None,
 ) -> AsyncIterator[bytes]:
     """Yield the export in chunks of `STREAM_BATCH` rows.
 
@@ -492,14 +521,23 @@ async def stream_export(
             sql_text("SELECT set_config('idle_in_transaction_session_timeout', :t, true)"),
             {"t": STREAM_IDLE_TIMEOUT},
         )
+        # Rules and their monthly ratios are read before the cursor opens.
+        allocator = (
+            await cost_allocation.export_allocator(
+                session, tenant_id, start, end, tenant_settings
+            )
+            if allocation
+            else None
+        )
         result = await session.stream(
             focus_query(tenant_id, start, end, granularity).execution_options(
                 yield_per=STREAM_BATCH
             )
         )
         async for part in result.mappings().partitions(STREAM_BATCH):
-            rows = [
-                focus_row(
+            rows = []
+            for r in part:
+                row = focus_row(
                     r,
                     tenant_id=tenant_id,
                     tenant_name=tenant_name,
@@ -508,8 +546,7 @@ async def stream_export(
                     granularity=granularity,
                     cost_mode=cost_mode,
                 )
-                for r in part
-            ]
+                rows.extend(allocator.split_row(row, r) if allocator else [row])
             text = serialize_csv(rows, header=False) if fmt == "csv" else serialize_jsonl(rows)
             yield text.encode()
 
