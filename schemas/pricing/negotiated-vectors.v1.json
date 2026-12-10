@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared negotiated-price cases (#348): the SDK list price (list_cost), and the cost after the prices section (cost, cost_source), checked by packages/sdk/tests/test_negotiated_prices_fixture.py (list_cost), packages/collector/tests/test_prices.py and gateway/src/middlewares/policyPull/prices.test.ts. The expected values are a contract: change them only on purpose.",
+  "_comment": "Shared negotiated-price cases (#348): the SDK list price (list_cost), and the cost after the prices section (cost, cost_source), checked by packages/sdk/tests/test_negotiated_prices_fixture.py (list_cost), packages/collector/tests/test_prices.py and gateway/src/middlewares/policyPull/prices.test.ts. `budget_estimates` are the gateway budget pre-check (gateway/src/middlewares/psBudget/prices.test.ts): a call of tokens_in/tokens_out tokens (no cache, no tier) estimated at list price (list_estimate, null when unpriced; checked by the SDK) and at the negotiated price (estimate), which must equal what the collector charges for the same usage (test_prices.py). The expected values are a contract: change them only on purpose.",
   "section": {
     "version": 1,
     "currency": "EUR",
@@ -246,6 +246,107 @@
       "list_cost_source": "provider_reported",
       "cost": 0.0042,
       "cost_source": "provider_reported"
+    }
+  ],
+  "budget_estimates": [
+    {
+      "name": "rates: exact model",
+      "vendor": "openai",
+      "model": "gpt-4o",
+      "at": "2026-11-15T12:00:00Z",
+      "tokens_in": 1000,
+      "tokens_out": 500,
+      "list_estimate": 0.0075,
+      "estimate": 0.00648,
+      "cost_source": "negotiated"
+    },
+    {
+      "name": "multiplier: provider-wide * on the list estimate",
+      "vendor": "openai",
+      "model": "gpt-4o-mini",
+      "at": "2026-11-15T12:00:00Z",
+      "tokens_in": 2000,
+      "tokens_out": 1000,
+      "list_estimate": 0.0009,
+      "estimate": 0.00081,
+      "cost_source": "negotiated"
+    },
+    {
+      "name": "exact model rates win over *",
+      "vendor": "anthropic",
+      "model": "claude-sonnet-4-5",
+      "at": "2026-11-15T12:00:00Z",
+      "tokens_in": 4000,
+      "tokens_out": 1000,
+      "list_estimate": 0.027,
+      "estimate": 0.02376,
+      "cost_source": "negotiated"
+    },
+    {
+      "name": "before valid_from (with offset) stays at list",
+      "vendor": "anthropic",
+      "model": "claude-haiku-4-5",
+      "at": "2026-10-31T22:59:59Z",
+      "tokens_in": 1000,
+      "tokens_out": 1000,
+      "list_estimate": 0.006,
+      "estimate": 0.006,
+      "cost_source": "pricing_table"
+    },
+    {
+      "name": "at valid_from (with offset) is negotiated",
+      "vendor": "anthropic",
+      "model": "claude-haiku-4-5",
+      "at": "2026-10-31T23:00:00Z",
+      "tokens_in": 1000,
+      "tokens_out": 1000,
+      "list_estimate": 0.006,
+      "estimate": 0.0051,
+      "cost_source": "negotiated"
+    },
+    {
+      "name": "valid_to is exclusive: the provider-wide override applies",
+      "vendor": "openai",
+      "model": "gpt-4o",
+      "at": "2027-01-01T00:00:00Z",
+      "tokens_in": 1000,
+      "tokens_out": 500,
+      "list_estimate": 0.0075,
+      "estimate": 0.00675,
+      "cost_source": "negotiated"
+    },
+    {
+      "name": "unpriced model priced by rates",
+      "vendor": "openai",
+      "model": "my-finetune",
+      "at": "2026-11-15T12:00:00Z",
+      "tokens_in": 1500,
+      "tokens_out": 500,
+      "list_estimate": null,
+      "estimate": 0.0081,
+      "cost_source": "negotiated"
+    },
+    {
+      "name": "bedrock profile id matches the base model",
+      "vendor": "bedrock",
+      "model": "us.anthropic.claude-sonnet-4-20250514-v1:0",
+      "at": "2026-11-15T12:00:00Z",
+      "tokens_in": 1000,
+      "tokens_out": 1000,
+      "list_estimate": null,
+      "estimate": 0.0162,
+      "cost_source": "negotiated"
+    },
+    {
+      "name": "no override for the provider stays at list",
+      "vendor": "mistral",
+      "model": "mistral-large-latest",
+      "at": "2026-11-15T12:00:00Z",
+      "tokens_in": 1000,
+      "tokens_out": 1000,
+      "list_estimate": 0.008,
+      "estimate": 0.008,
+      "cost_source": "pricing_table"
     }
   ]
 }

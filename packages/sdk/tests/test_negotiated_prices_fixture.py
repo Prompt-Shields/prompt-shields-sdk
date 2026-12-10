@@ -24,3 +24,16 @@ def test_sdk_list_price_matches_the_shared_fixture(case):
     candidates = [m for m in (case["served_model"], case["model"]) if m]
     model = pricing.resolve_pricing_model(case["vendor"], candidates)
     assert pricing.usage_cost(case["vendor"], model, case["usage"]) == case["list_cost"]
+
+
+ESTIMATES = json.loads(FIXTURE.read_text())["budget_estimates"]
+
+
+@pytest.mark.parametrize("case", ESTIMATES, ids=[c["name"] for c in ESTIMATES])
+def test_sdk_list_price_of_each_budget_estimate(case):
+    # The gateway's budget pre-check estimates at this list price before it
+    # applies the prices section (#348).
+    model = pricing.resolve_pricing_model(case["vendor"], [case["model"]])
+    usage = {"tokens_in": case["tokens_in"], "tokens_out": case["tokens_out"]}
+    listed = pricing.usage_cost(case["vendor"], model, usage) if model else None
+    assert listed == case["list_estimate"]
