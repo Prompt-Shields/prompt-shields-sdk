@@ -62,6 +62,9 @@ data:
   {{- if ne (toString $vk.batchInputMaxBytes) "" }}
   PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES: {{ toString (int64 $vk.batchInputMaxBytes) | quote }}
   {{- end }}
+  {{- if ne (toString $vk.batchDefaultOutputTokens) "" }}
+  PS_VIRTUAL_KEYS_BATCH_DEFAULT_OUTPUT_TOKENS: {{ toString (int64 $vk.batchDefaultOutputTokens) | quote }}
+  {{- end }}
   {{- if ne (toString $vk.redis.timeoutMs) "" }}
   PS_VIRTUAL_KEYS_REDIS_TIMEOUT_MS: {{ toString (int64 $vk.redis.timeoutMs) | quote }}
   {{- end }}

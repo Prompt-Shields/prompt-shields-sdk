@@ -19,12 +19,17 @@
  * provider's body. The file content is never kept, logged or forwarded.
  *
  * The same read counts the batch's tokens for a key with a tpd limit
- * (psRateLimit BATCH_TOKEN_CHARGE_KEY), with or without `allowed_models`:
- * each line is estimated as the call it describes (psRateLimit
- * estimateTokens on the line's `url` and `body`: input estimate plus
- * max_tokens, or the default output allowance on generative endpoints),
- * and the sum is charged to the key's tpd counter before the batch is
- * created; one that does not fit refuses the batch (429). For such a key,
+ * (psRateLimit BATCH_TOKEN_CHARGE_KEY), with or without `allowed_models`
+ * (batchLineTokens): every line must call the batch's own `endpoint` (400
+ * `virtual_key_batch_input_invalid` otherwise); its input is its whole
+ * `body` at four characters a token (messages, tools, images, instructions,
+ * response_format alike), and on a generative endpoint its output is its
+ * max_tokens / max_completion_tokens / max_output_tokens, or else
+ * `PS_VIRTUAL_KEYS_BATCH_DEFAULT_OUTPUT_TOKENS` (32768 by default), times
+ * `n`. What the key's tpd counter has left is read first: a counter with
+ * nothing left refuses the batch before the file is read, and reading
+ * stops as soon as the running estimate exceeds it (429). Otherwise the
+ * sum is charged before the batch is created. For such a key,
  * batch providers whose input the gateway cannot read (Bedrock's S3,
  * Vertex AI's GCS, Cohere's datasets) are refused (403
  * `virtual_key_batch_tokens_uncountable`; batchTokensUncountable).
@@ -43,7 +48,6 @@ import { BATCH_FILE_PROVIDERS } from '../middlewares/psVirtualKeys';
 import {
   BatchTokenCharge,
   batchTokenChargeOf,
-  estimateTokens,
 } from '../middlewares/psRateLimit';
 
 export const DEFAULT_BATCH_INPUT_MAX_BYTES = 200 * 1024 * 1024;
@@ -54,12 +58,32 @@ export const MAX_LINE_BYTES = 10 * 1024 * 1024;
 
 class Unverified extends Error {}
 
-function maxBytes(c: Context): number {
-  const raw = (env(c) as Record<string, string | undefined>)
-    .PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES;
-  const n = raw === undefined ? NaN : Number(raw);
-  return Number.isSafeInteger(n) && n > 0 ? n : DEFAULT_BATCH_INPUT_MAX_BYTES;
+/** A batch line's output allowance when it sets no max tokens. */
+export const DEFAULT_BATCH_OUTPUT_TOKENS = 32_768;
+
+const warned = new Set<string>();
+
+/** A positive safe integer setting, else the default (logged once). */
+function positiveSetting(c: Context, name: string, fallback: number): number {
+  const raw = (env(c) as Record<string, string | undefined>)[name];
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  if (Number.isSafeInteger(n) && n > 0) return n;
+  if (!warned.has(`${name}=${raw}`)) {
+    warned.add(`${name}=${raw}`);
+    console.warn(
+      `[PS virtual keys] ${name} is not a positive integer up to ${Number.MAX_SAFE_INTEGER}; using ${fallback}`
+    );
+  }
+  return fallback;
 }
+
+const maxBytes = (c: Context) =>
+  positiveSetting(
+    c,
+    'PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES',
+    DEFAULT_BATCH_INPUT_MAX_BYTES
+  );
 
 const denied = (c: Context, message: string) =>
   c.json(
@@ -100,16 +124,44 @@ export function batchTokensUncountable(
   );
 }
 
-/** The estimated tokens of one batch input line (the call it describes). */
-export function batchLineTokens(line: any): number {
-  let url =
-    typeof line?.url === 'string' && line.url
-      ? line.url
-      : '/v1/chat/completions';
-  // Azure OpenAI's lines name the path without /v1.
-  if (!url.startsWith('/v1/'))
-    url = `/v1${url.startsWith('/') ? '' : '/'}${url}`;
-  return estimateTokens(url.split('?')[0], line?.body);
+const ENDPOINT = /^\/[A-Za-z0-9._\/-]{1,200}$/;
+/** Batch endpoints whose calls return no generated tokens. */
+const NON_GENERATIVE = new Set(['/v1/embeddings', '/v1/moderations']);
+
+/** A batch endpoint or line url as `/v1/...` (Azure omits /v1), or undefined. */
+export function batchEndpoint(url: unknown): string | undefined {
+  if (typeof url !== 'string') return undefined;
+  const path = url.split('?')[0];
+  if (!ENDPOINT.test(path) || path.includes('..')) return undefined;
+  return path.startsWith('/v1/') ? path : `/v1${path}`;
+}
+
+const safeCount = (v: unknown) =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+
+/**
+ * The estimated tokens of one batch input line calling `endpoint`
+ * (batchEndpoint form): its whole body at four characters a token, plus,
+ * on a generative endpoint, its output allowance (max tokens, else
+ * `defaultOutput`) times `n`.
+ */
+export function batchLineTokens(
+  line: any,
+  endpoint: string,
+  defaultOutput: number = DEFAULT_BATCH_OUTPUT_TOKENS
+): number {
+  const body = line?.body ?? {};
+  const input = Math.ceil(JSON.stringify(body).length / 4);
+  if (NON_GENERATIVE.has(endpoint)) return input;
+  const max = [
+    body?.max_tokens,
+    body?.max_completion_tokens,
+    body?.max_output_tokens,
+  ]
+    .map(safeCount)
+    .find((n) => n !== undefined);
+  const n = Math.max(1, safeCount(body?.n) ?? 1);
+  return input + (max ?? defaultOutput) * n;
 }
 
 /**
@@ -141,7 +193,35 @@ export async function batchInputDenied(
       ),
       400
     );
+  const endpoint = batchEndpoint(effective.endpoint);
+  const invalid = (message: string) =>
+    c.json(
+      errorBody(
+        message,
+        'invalid_request_error',
+        'virtual_key_batch_input_invalid'
+      ),
+      400
+    );
+  if (endpoint === undefined)
+    return invalid('endpoint must name the API path every batch line calls');
+  // What the key's tpd counter has left (module doc): nothing left refuses
+  // the batch before the file is read.
+  let allowance = Infinity;
+  if (charge) {
+    const left = await charge.allowance();
+    if (left instanceof Response) return left;
+    if (left <= 0) return charge.exceeded();
+    allowance = left;
+  }
+  const defaultOutput = positiveSetting(
+    c,
+    'PS_VIRTUAL_KEYS_BATCH_DEFAULT_OUTPUT_TOKENS',
+    DEFAULT_BATCH_OUTPUT_TOKENS
+  );
   let tokens = 0;
+  let over = false;
+  let badUrl: string | undefined;
   try {
     let line = 0;
     let bad: string | undefined;
@@ -155,12 +235,21 @@ export async function batchInputDenied(
         if (allowed === null) {
           // Only counting: the provider refuses the line; count its size.
           tokens += Math.ceil(text.length / 4);
-          return true;
+          over = tokens > allowance;
+          return !over;
         }
         bad = `Line ${line} of the batch input file is not JSON`;
         return false;
       }
-      tokens += batchLineTokens(parsed);
+      if (batchEndpoint(parsed?.url) !== endpoint) {
+        badUrl = `Line ${line} of the batch input file does not call the batch's endpoint`;
+        return false;
+      }
+      tokens += batchLineTokens(parsed, endpoint, defaultOutput);
+      if (tokens > allowance) {
+        over = true;
+        return false;
+      }
       if (allowed === null) return true;
       const model: unknown = parsed?.body?.model;
       if (typeof model !== 'string' || !model) {
@@ -173,7 +262,9 @@ export async function batchInputDenied(
       }
       return true;
     });
+    if (badUrl !== undefined) return invalid(badUrl);
     if (bad !== undefined) return denied(c, bad);
+    if (over && charge) return charge.exceeded();
   } catch (e: any) {
     console.warn(
       `[PS virtual keys] batch input file not verified: ${String(e?.message ?? e).slice(0, 200)}`
@@ -187,7 +278,7 @@ export async function batchInputDenied(
       502
     );
   }
-  return charge ? charge(tokens) : undefined;
+  return charge ? charge.charge(tokens) : undefined;
 }
 
 /** Streams the file's content line by line until `visit` returns false. */

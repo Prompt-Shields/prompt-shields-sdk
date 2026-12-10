@@ -3149,12 +3149,17 @@ components:
         - `virtual_key_credentials_rejected` (502): the provider rejected
           every pool credential tried (its body is not passed on).
         - `virtual_key_batch_input_invalid` (400): a batch without a valid
-          `input_file_id`.
+          `input_file_id` or `endpoint`, or an input line that does not
+          call the batch's `endpoint`.
         - `virtual_key_batch_input_unverified` (502): the batch input file
           could not be read to check `allowed_models` or count tokens.
         - `virtual_key_batch_tokens_uncountable` (403): a key with a `tpd`
           limit creating a batch on a provider whose input the gateway
           cannot read (Bedrock, Vertex AI, Cohere).
+        - `virtual_key_tpd_unmetered_route` (403): a key with a `tpd`
+          limit on a route that starts provider work no token counter
+          sees (fine-tuning job creation, batch or job creates through the
+          pass-through proxy).
         - `virtual_key_budget_unmetered_route` (403): a key whose budget
           can block or downgrade, on a route the budget does not meter.
 
@@ -3188,6 +3193,7 @@ components:
         - virtual_key_batch_input_invalid
         - virtual_key_batch_input_unverified
         - virtual_key_batch_tokens_uncountable
+        - virtual_key_tpd_unmetered_route
         - virtual_key_budget_unmetered_route
         - budget_exceeded
         - budget_downgrade_unavailable

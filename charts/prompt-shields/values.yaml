@@ -289,6 +289,10 @@ gateway:
     # limit; a larger file refuses the batch (502). Empty: the gateway's
     # default, 200 MiB.
     batchInputMaxBytes: ""
+    # PS_VIRTUAL_KEYS_BATCH_DEFAULT_OUTPUT_TOKENS: the output tokens counted
+    # against a key's tpd for a batch line that sets no max_tokens (times
+    # its n). Empty: the gateway's default, 32768.
+    batchDefaultOutputTokens: ""
     redis:
       # PS_VIRTUAL_KEYS_REDIS_URL. Only for a URL without a password;
       # otherwise use existingSecret.

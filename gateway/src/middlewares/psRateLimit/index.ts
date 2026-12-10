@@ -48,10 +48,12 @@
  * not any policy rules exist (virtualKeyLayer). That rule also counts
  * `POST /v1/batches`: one request on rpm, concurrency while the create call
  * runs, and the batch's estimated tokens on tpd (BATCH_TOKEN_CHARGE_KEY):
- * tryPost estimates them from the batch's input file (each line as the
- * call it describes: input estimate plus max_tokens or the default output
- * allowance) and charges them through the closure this middleware sets,
- * before the batch is created; a batch that does not fit is refused with
+ * tryPost estimates them from the batch's input file
+ * (handlers/virtualKeyBatchInput.ts batchLineTokens) and charges them
+ * through the hooks this middleware sets, before the batch is created;
+ * what is left is read first, so a full counter refuses without reading
+ * the file and reading stops once the estimate passes it. One that does
+ * not fit is refused with
  * 429 `rate_limit_exceeded` (limit `tpd`), and a create that fails gives
  * the tokens back. The estimate stays charged (providers report a batch's
  * usage when it ends, if at all, not on create). tpm does not count batch
@@ -60,6 +62,10 @@
  * minute's allowance or block the key's live traffic. Batch providers
  * whose input the gateway cannot read (Bedrock, Vertex AI, Cohere) are
  * refused for a key with tpd (403 `virtual_key_batch_tokens_uncountable`).
+ * So are the routes that start provider work whose tokens no counter sees
+ * (tpdUnmeteredPath): fine-tuning job creation and, on the pass-through
+ * proxy, any POST whose path names a batch or job create (403
+ * `virtual_key_tpd_unmetered_route`), as psBudget does for a key's budget.
  */
 import { markRefused } from '../psPayloadLogging/refused';
 import { Context, Next } from 'hono';
@@ -68,7 +74,7 @@ import { isMcpProxyPath } from '../../mcp/paths';
 import { virtualKeyOfContext } from '../psVirtualKeys';
 import { configModels } from '../psGuardrails/config';
 import { RESPONSE_HEADER_KEYS } from '../../globals';
-import { oidcIdentityOf } from '../psOidc/identity';
+import { errorBody, oidcIdentityOf } from '../psOidc/identity';
 import { providerFromHeaders, usageTokens } from '../ps-telemetry';
 import { observeStream } from '../psStreamObserver';
 import { DEFAULT_OUTPUT_TOKENS, estimateInputTokens } from '../router/policy';
@@ -154,22 +160,59 @@ export function isRateLimitedPath(path: string): boolean {
 export const BATCH_CREATE_PATH = /^\/v1\/batches\/?$/;
 
 /**
- * PS fork (#343): on a batch create by a virtual key with a tpd limit, a
- * closure that charges the batch's estimated tokens to the key's tpd
- * counter (module doc). It returns a 429 Response when they do not fit, or
- * undefined once charged. Calls after the first charge only the difference
- * (a pool failover reads the file again), never the same tokens twice.
+ * PS fork (#343): on a batch create by a virtual key with a tpd limit, the
+ * hooks tryPost uses to charge the batch's estimated tokens to the key's
+ * tpd counter (module doc).
  */
 export const BATCH_TOKEN_CHARGE_KEY = 'psBatchTokenCharge';
-export type BatchTokenCharge = (
-  tokens: number
-) => Promise<Response | undefined>;
+export interface BatchTokenCharge {
+  /**
+   * The tokens this batch may still take (what is left of the counter,
+   * plus what this request already charged), or a Response (store down,
+   * on_store_error closed). Read before the input file, so a batch that
+   * cannot fit is refused without reading it, and reading stops as soon as
+   * the running estimate exceeds it.
+   */
+  allowance(): Promise<number | Response>;
+  /**
+   * Charges `tokens` (the batch's whole estimate): a 429 Response when
+   * they do not fit, else undefined. Calls after the first charge only the
+   * difference (a pool failover reads the file again), never the same
+   * tokens twice.
+   */
+  charge(tokens: number): Promise<Response | undefined>;
+  /** The 429 for a batch whose estimate exceeds its allowance. */
+  exceeded(): Response;
+}
 
 export function batchTokenChargeOf(c: {
   get: (key: string) => unknown;
 }): BatchTokenCharge | undefined {
-  const f = c.get(BATCH_TOKEN_CHARGE_KEY);
-  return typeof f === 'function' ? (f as BatchTokenCharge) : undefined;
+  const f = c.get(BATCH_TOKEN_CHARGE_KEY) as BatchTokenCharge | undefined;
+  return f && typeof f === 'object' && typeof f.charge === 'function'
+    ? f
+    : undefined;
+}
+
+/**
+ * POST paths that start provider work no tpd counter sees, refused for a
+ * key with tpd (module doc): fine-tuning job creation, and on the
+ * pass-through proxy (`/v1/proxy/*` and the `/v1/*` catch-all) any path
+ * naming a batch or an asynchronous job: OpenAI and Anthropic batches,
+ * Bedrock `model-invocation-job` and `model-customization-jobs`, Vertex AI
+ * `batchPredictionJobs` and `tuningJobs`, Gemini `:batch*`, Cohere
+ * `embed-jobs`, fine-tunes. Deliberately broad: a sync call on such a path
+ * is refused too; the model endpoints count every token.
+ */
+export function tpdUnmeteredPath(path: string): boolean {
+  if (/^\/v1\/fine_tuning\/jobs\/?$/.test(path)) return true;
+  if (BATCH_CREATE_PATH.test(path) || RATE_LIMITED_PATHS.has(path))
+    return false;
+  if (!isRateLimitedPath(path) || path.startsWith('/v1/prompts/')) return false;
+  const rest = path.replace(/^\/v1(\/proxy)?/, '');
+  return /batch|invocation-job|customization-job|embed-jobs|fine[_-]?tun|tuningjob/i.test(
+    rest
+  );
 }
 
 /** Endpoints whose output is tokens (max_tokens counts in the estimate). */
@@ -434,6 +477,20 @@ export function psRateLimit(options: PsRateLimitOptions = {}) {
     // limits (one request; its tokens run later, at the provider), not
     // against the policy's rules, which meter model calls only.
     const keyOnly = BATCH_CREATE_PATH.test(path) && !!virtualKeyOfContext(c);
+    if (
+      virtualKeyOfContext(c)?.virtualKey.rate_limits?.tpd !== undefined &&
+      tpdUnmeteredPath(path)
+    ) {
+      markRefused(c, 'rate_limit');
+      return c.json(
+        errorBody(
+          "This route starts provider work whose tokens the virtual key's tokens-per-day limit cannot count; use POST /v1/batches (OpenAI, Azure OpenAI) or a model endpoint",
+          'permission_error',
+          'virtual_key_tpd_unmetered_route'
+        ),
+        403
+      );
+    }
     if (!keyOnly && !isRateLimitedPath(path)) return next();
     const vars = env<Record<string, string | undefined>>(c);
     const headers = Object.fromEntries(c.req.raw.headers) as Record<
@@ -586,23 +643,22 @@ export function psRateLimit(options: PsRateLimitOptions = {}) {
       : undefined;
     if (keyTpd) {
       let charged = 0;
-      const charge: BatchTokenCharge = async (tokens) => {
-        const units = Math.max(0, Math.ceil(tokens) - charged);
-        if (!units) return undefined;
-        const at = now();
-        const one: Planned = {
-          ...keyTpd,
-          bucket: windowBucket(
-            keyTpd.base,
-            'tpd',
-            keyTpd.bucket.limit,
-            at,
-            units
-          ),
-        };
-        let got: Acquired;
+      const tpdAt = (at: number, units: number): Planned => ({
+        ...keyTpd,
+        bucket: windowBucket(
+          keyTpd.base,
+          'tpd',
+          keyTpd.bucket.limit,
+          at,
+          units
+        ),
+      });
+      const take = async (
+        one: Planned,
+        at: number
+      ): Promise<Acquired | Response> => {
         try {
-          got = await acquire(
+          return await acquire(
             [one.bucket],
             at,
             crypto.randomUUID(),
@@ -613,19 +669,38 @@ export function psRateLimit(options: PsRateLimitOptions = {}) {
           markRefused(c, 'rate_limit');
           return storeUnavailable(c);
         }
-        if (!got.ok)
-          return refusal(
-            c,
-            [one],
-            got.results,
-            Math.ceil(tokens),
-            rateLimitHeaders([one], got.results)
-          );
-        charged += units;
-        batchCharges.push({ store: got.store, key: one.bucket.key, units });
-        return undefined;
       };
-      c.set(BATCH_TOKEN_CHARGE_KEY as any, charge);
+      const hooks: BatchTokenCharge = {
+        allowance: async () => {
+          // A zero-unit acquire charges nothing and reports what is left.
+          const at = now();
+          const got = await take(tpdAt(at, 0), at);
+          if (got instanceof Response) return got;
+          return (got.ok ? got.results[0].remaining : 0) + charged;
+        },
+        charge: async (tokens) => {
+          const units = Math.max(0, Math.ceil(tokens) - charged);
+          if (!units) return undefined;
+          const at = now();
+          const one = tpdAt(at, units);
+          const got = await take(one, at);
+          if (got instanceof Response) return got;
+          if (!got.ok)
+            return refusal(
+              c,
+              [one],
+              got.results,
+              0,
+              rateLimitHeaders([one], got.results),
+              true
+            );
+          charged += units;
+          batchCharges.push({ store: got.store, key: one.bucket.key, units });
+          return undefined;
+        },
+        exceeded: () => batchExceeded(c, keyTpd),
+      };
+      c.set(BATCH_TOKEN_CHARGE_KEY as any, hooks);
     }
     const refundBatch = async () => {
       for (const b of batchCharges.splice(0))
@@ -729,13 +804,48 @@ function storeUnavailable(c: Context): Response {
   );
 }
 
+/**
+ * The 429 for a batch whose running estimate exceeded what the key's tpd
+ * counter has left (no Retry-After: the reading stopped, so the whole
+ * estimate is not known).
+ */
+function batchExceeded(c: Context, p: Planned): Response {
+  const hit: RateLimitHit = {
+    rule: p.rule.id,
+    scope: p.rule.scope,
+    limit: 'tpd',
+  };
+  c.set(RATE_LIMIT_HIT_KEY, hit);
+  markRefused(c, 'rate_limit');
+  rateLimitHitsTotal.inc({
+    scope: hit.scope,
+    rule: hit.rule,
+    limit: hit.limit,
+  });
+  return c.json(
+    {
+      error: {
+        message: `Rate limit "${p.rule.id}" (${p.bucket.limit} ${LIMIT_WORDS.tpd}) has no room for this batch's estimated tokens; split the batch or retry later.`,
+        type: 'rate_limit_error',
+        param: null,
+        code: 'rate_limit_exceeded',
+        rule_id: p.rule.id,
+        scope: p.rule.scope,
+        limit: 'tpd',
+      },
+    },
+    429
+  );
+}
+
 /** The 429 for the refused counter that takes longest to clear. */
 function refusal(
   c: Context,
   planned: Planned[],
   results: BucketResult[],
   estimate: number,
-  limitHeaders: Record<string, string>
+  limitHeaders: Record<string, string>,
+  batch = false
 ): Response {
   // Report the refusal that takes longest to clear (-1: never).
   const wait = (r: BucketResult) =>
@@ -760,9 +870,11 @@ function refusal(
     limit: hit.limit,
   });
   const never = r.retryAfterMs < 0;
-  const message = never
-    ? `Rate limit "${p.rule.id}" (${p.bucket.limit} ${LIMIT_WORDS[p.limit]}) is lower than this request's estimated ${estimate} tokens; lower max_tokens or the prompt size.`
-    : `Rate limit "${p.rule.id}" (${p.bucket.limit} ${LIMIT_WORDS[p.limit]}, scope ${p.rule.scope}) exceeded. Retry in ${formatDuration(r.retryAfterMs)}.`;
+  const message = batch
+    ? `Rate limit "${p.rule.id}" (${p.bucket.limit} ${LIMIT_WORDS[p.limit]}) has no room for this batch's estimated tokens${never ? '; split the batch' : `. Retry in ${formatDuration(r.retryAfterMs)}`}.`
+    : never
+      ? `Rate limit "${p.rule.id}" (${p.bucket.limit} ${LIMIT_WORDS[p.limit]}) is lower than this request's estimated ${estimate} tokens; lower max_tokens or the prompt size.`
+      : `Rate limit "${p.rule.id}" (${p.bucket.limit} ${LIMIT_WORDS[p.limit]}, scope ${p.rule.scope}) exceeded. Retry in ${formatDuration(r.retryAfterMs)}.`;
   const res = c.json(
     {
       error: {
