@@ -38,7 +38,19 @@ client.chat.completions.create(
 - A known project sets the event's team to the project's own team, whatever team was declared.
 - The ids are stamped on the event at ingest. Moving a project to another team (`PATCH /api/v1/admin/projects/{id}` with `team_id`) re-attributes **future** spend only; spend already recorded keeps its team. Renaming a team or project changes the names in reports, not the attribution.
 - Tags: at most 20 per event (the first ones sent). Keys are lower-case letters, digits and `_ . : / -` (up to 63 characters) and may not start with `ps:` (reserved for Prompt Shields' own FOCUS tags). Values are up to 128 printable characters without `,` or `=`. Invalid tags are dropped one by one; the rest of the event is kept.
-- Credentials do not carry a team yet. When virtual keys ship, a key's team, project and default tags will win over the declared headers.
+- Calls made through the gateway with a [virtual key](/guides/gateway-virtual-keys) carry the key's team and project, and its pinned cost tags, whatever the caller declares (next section).
+
+### Cost tags pinned on a virtual key
+
+An admin can pin cost tags on a virtual key (`tags` on `POST` / `PATCH /api/v1/admin/virtual-keys`, scope `admin:virtual-keys`). They are checked with the rules above, but an invalid or repeated tag is refused (400) instead of dropped, so the key holds exactly the tags that will be reported.
+
+For every call made with the key, the gateway rewrites `X-PS-Tags` before budgets, telemetry or anything else reads it:
+
+1. **The key's tags come first and always win.** A caller tag with the same key (compared after trimming and lower-casing) is dropped, and omitting the header or sending an empty or invalid one does not remove a pinned tag. A caller holding the key cannot change the value a pinned tag is counted under.
+2. **Then the caller's own tags** (parsed as the collector parses them), when the key's `allow_caller_tags` is true (the default), up to 20 tags in all. The key's tags are never pushed out.
+3. **`allow_caller_tags: false`** drops the caller's tags entirely: only the key's tags are reported. Use it when every tag that matters for budgets must come from an admin, because with it on, a caller can still add a tag the key does not pin (as any caller without a virtual key can).
+
+So a key's tags reach usage events, rollups (for keys listed in `cost_tag_keys`), `group_by=tag:<key>` series and showback, the FOCUS `Tags` column and `tag:<key>` budgets enforced by the gateway. Changing a key's tags applies to calls made after the gateways' 30-second cache; spend already recorded keeps its tags. Calls that do not go through the gateway with a virtual key (the SDK, or the gateway with the caller's own provider key) keep using `ps_metadata.tags` / `X-PS-Tags` as sent.
 
 ## Bounded tag cardinality
 
