@@ -203,6 +203,14 @@ from collector.cost_reconciliation import (
 
 app.include_router(cost_reconciliation_partner_router)
 app.include_router(cost_reconciliation_admin_router)
+# Shared-cost allocation rules for showback and the FOCUS export (#347)
+from collector.cost_allocation_api import admin_router as cost_allocation_admin_router
+from collector.cost_allocation_api import (
+    partner_router as cost_allocation_partner_router,
+)
+
+app.include_router(cost_allocation_admin_router)
+app.include_router(cost_allocation_partner_router)
 
 # Platform signal: provider org usage pull (admin trigger)
 from collector.provider_usage_admin import router as provider_usage_router
