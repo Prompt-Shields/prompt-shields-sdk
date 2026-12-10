@@ -1283,7 +1283,10 @@ class SpendAlert(Base):
 
     One row per (tenant, group_by, group_key, day), so re-running the job
     for a day changes nothing. ``group_key`` is the asset's use case name
-    (``(none)`` when it has none) or the asset id, per ``group_by``.
+    (``(none)`` when it has none), the asset id, the team id or the project
+    id, per ``group_by``. ``team_id`` / ``project_id`` (#347) are set for
+    ``team`` and ``project`` alerts (a project alert's team is the one its
+    spend was attributed to that day); no foreign keys, like the events.
     Numbers only: no prompt content, no personal data. ``acknowledged_by``
     names the credential that acknowledged it (``partner:<id>``), never a
     person. Rows for days before the tenant's retention cutoff are purged
@@ -1296,6 +1299,8 @@ class SpendAlert(Base):
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
     group_by = Column(Text, nullable=False)
     group_key = Column(Text, nullable=False)
+    team_id = Column(UUID(as_uuid=True))
+    project_id = Column(UUID(as_uuid=True))
     day = Column(Date, nullable=False)
     observed_cost = Column(Numeric(14, 6), nullable=False)
     baseline_cost = Column(Float, nullable=False)
@@ -1317,6 +1322,12 @@ class SpendAlert(Base):
         CheckConstraint("status IN ('open', 'acknowledged')", name="ck_spend_alerts_status"),
         Index("ix_spend_alerts_tenant_created", "tenant_id", "created_at"),
         Index("ix_spend_alerts_tenant_day", "tenant_id", "day"),
+        Index(
+            "ix_spend_alerts_tenant_team",
+            "tenant_id",
+            "team_id",
+            postgresql_where=text("team_id IS NOT NULL"),
+        ),
     )
 
 
