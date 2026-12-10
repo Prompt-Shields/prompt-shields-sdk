@@ -2855,6 +2855,15 @@ components:
           allOf:
             - $ref: '#/components/schemas/VirtualKeyBudget'
           nullable: true
+        tags:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyTags'
+          nullable: true
+        allow_caller_tags:
+          type: boolean
+          description: >-
+            Whether the caller's own X-PS-Tags are merged in after the key's
+            tags (true) or dropped (false)
         credentials:
           type: array
           description: The pool, in order (masked)
@@ -2909,6 +2918,8 @@ components:
         - strategy
         - rate_limits
         - budget
+        - tags
+        - allow_caller_tags
         - credentials
         - created_by
         - expires_at
@@ -2981,6 +2992,26 @@ components:
           nullable: true
           description: Share of the limit that counts as `warn` (default 0.8)
 
+    VirtualKeyTags:
+      type: object
+      description: >-
+        Cost tags pinned on the key (#347), at most 20, under the X-PS-Tags
+        rules: keys trimmed and lower-cased, 1-63 characters from
+        `a-z 0-9 _ . : / -`, starting with a letter or digit, not `ps:`;
+        values trimmed, 1-128 characters from `A-Z a-z 0-9 _ . : / @ + -` and
+        space. An invalid or repeated tag is refused (400), not dropped. The
+        gateway stamps them on every call made with the key, so they reach
+        usage events, rollups (keys listed in `cost_tag_keys`), `tag:<key>`
+        budgets and showback; a caller's X-PS-Tags cannot change or remove
+        them.
+      maxProperties: 20
+      additionalProperties:
+        type: string
+        maxLength: 128
+      example:
+        cost-center: CC 42
+        env: prod
+
     VirtualKeyWithSecret:
       allOf:
         - $ref: '#/components/schemas/VirtualKey'
@@ -3045,6 +3076,18 @@ components:
             - $ref: '#/components/schemas/VirtualKeyBudget'
           nullable: true
           description: Omitted or `null` = no budget of its own
+        tags:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyTags'
+          nullable: true
+          description: Omitted, `null` or `{}` = no tags of its own
+        allow_caller_tags:
+          type: boolean
+          default: true
+          description: >-
+            `true`: the caller's X-PS-Tags are merged in after the key's tags
+            (a caller tag with a pinned key is dropped). `false`: the caller's
+            tags are dropped and only the key's are reported.
 
     UpdateVirtualKeyRequest:
       type: object
@@ -3082,6 +3125,17 @@ components:
             - $ref: '#/components/schemas/VirtualKeyBudget'
           nullable: true
           description: Replaces the key's budget (spend already counted this period is kept); `null` removes it
+        tags:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyTags'
+          nullable: true
+          description: >-
+            Replaces the key's tags; `null` or `{}` removes them (within the
+            gateways' 30 s cache). Future calls only: spend already reported
+            keeps its tags
+        allow_caller_tags:
+          type: boolean
+          description: Not nullable
 
     ResolveVirtualKeyRequest:
       type: object
@@ -3110,7 +3164,7 @@ components:
           description: How long the gateway may cache this answer (30)
         virtual_key:
           type: object
-          required: [id, name, team_id, project_id, principal_id, user_id, allowed_models, strategy, expires_at, rate_limits, budget]
+          required: [id, name, team_id, project_id, principal_id, user_id, allowed_models, strategy, expires_at, rate_limits, budget, tags, allow_caller_tags]
           properties:
             id:
               type: string
@@ -3153,6 +3207,16 @@ components:
               allOf:
                 - $ref: '#/components/schemas/VirtualKeyBudget'
               nullable: true
+            tags:
+              allOf:
+                - $ref: '#/components/schemas/VirtualKeyTags'
+              nullable: true
+              description: >-
+                Stamped on X-PS-Tags for every call made with the key, before
+                the caller's (a gateway that cannot read them fails the call
+                closed)
+            allow_caller_tags:
+              type: boolean
         credentials:
           type: array
           description: The pool's usable credentials, decrypted, in pool order

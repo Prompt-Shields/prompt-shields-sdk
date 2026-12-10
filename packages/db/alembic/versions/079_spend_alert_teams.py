@@ -13,10 +13,10 @@ Partner API's ``team_id`` filter. No new table: ``spend_alerts`` already has
 row-level security, retention and tenant teardown.
 
 Revision ID: 079
-Revises: 072
+Revises: 080
 Create Date: 2026-12-10
 
-Chained from main's head (072); re-chain at merge if another migration
+Chained from main's head (080); re-chain at merge if another migration
 lands first.
 """
 
@@ -27,7 +27,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "079"
-down_revision: str | None = "072"
+down_revision: str | None = "080"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
