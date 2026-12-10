@@ -910,6 +910,7 @@
             "non_json_body",
             "provider_state",
             "token_input",
+            "provider_side_tools",
             "pseudonymisation_failed",
             "invalid_header"
           ],

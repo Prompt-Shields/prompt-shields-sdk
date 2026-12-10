@@ -1165,12 +1165,16 @@ class _RouterCore:
         use_case: str | None,
         pii_detected: list[str] | None = None,
         budget: BudgetCheck | None = None,
+        reserve_from: Any = None,
     ) -> _Plan:
         if self.mode != "local":
             raise RouterError("route() decides locally; this router delegates to the gateway")
         declared = data_classification or self._data_classification
         use_case = use_case or self._use_case
-        pseudo = pseudonymise(messages) if self.pseudonymise else None
+        # The other request kwargs are sent as they are: placeholder-shaped
+        # text in them (tool definitions ...) is reserved, never minted.
+        pseudo = (pseudonymise(messages, reserve_from=reserve_from)
+                  if self.pseudonymise else None)
         try:
             extra: dict[str, Any] = {"messages": messages}
             if pseudo is None:
@@ -2237,6 +2241,7 @@ class _RouterCompletions:
             else kwargs.get("max_completion_tokens"),
             data_classification, use_case,
             budget=r._budget_check(use_case, ps_metadata, model),
+            reserve_from=kwargs,
         )
         streaming = kwargs.get("stream") is True
         reserved = None
@@ -2420,6 +2425,7 @@ class _AsyncRouterCompletions:
             else kwargs.get("max_completion_tokens"),
             data_classification, use_case,
             budget=await r._abudget_check(use_case, ps_metadata, model),
+            reserve_from=kwargs,
         )
         streaming = kwargs.get("stream") is True
         reserved = None
