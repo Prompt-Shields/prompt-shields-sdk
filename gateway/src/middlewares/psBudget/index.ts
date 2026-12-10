@@ -35,6 +35,11 @@
  *    the end. A settle that crosses a budget's warn share or limit is
  *    reported (./notify.ts: metric, log line, optional signed webhook).
  *
+ * USD estimates (steps 3 and 4) and actual costs (step 5) are at the
+ * tenant's negotiated prices when the central policy has a `prices`
+ * section (#348; ./prices.ts for estimates, withCost for actual costs),
+ * else at list prices.
+ *
  * Attributes come from X-PS-Business-Unit, X-PS-Use-Case, X-PS-Owner,
  * X-PS-Team, X-PS-Project, X-PS-Service and X-PS-Tags (for `tag:<key>`
  * budgets, parsed as the collector parses them: ./tags.ts), as the caller
@@ -77,6 +82,7 @@ import {
   withStreamSummary,
 } from '../ps-telemetry';
 import { estimateCost } from '../psPricing';
+import { negotiatedEstimate } from './prices';
 import { PS_ROUTE_POLICY_KEY } from '../cache/semantic';
 import { supportsResponsesApiNatively } from '../../adapters/responses';
 import { classifySensitivity, dataPolicyRule } from '../router/constraints';
@@ -91,7 +97,7 @@ import {
 } from '../router/policy';
 import { DataPolicyRule, RoutePolicy } from '../router/types';
 import { Budget, BudgetConfig } from './config';
-import { DowngradePick, pickDowngrade } from './downgrade';
+import { DowngradePick, pickDowngrade, TierCost } from './downgrade';
 import {
   BudgetScope,
   BudgetUnit,
@@ -439,16 +445,20 @@ function requestTarget(
   };
 }
 
-/** Estimated cost of the call as it stands (the router's estimate if it routed). */
+/**
+ * Estimated cost of the call as it stands (the router's estimate if it
+ * routed), at the tenant's negotiated prices when the central policy has
+ * them (./prices.ts, #348).
+ */
 function estimateOf(
   policy: RoutePolicy,
   vendor: string,
   body: any,
-  route: PSRoute | undefined
+  route: PSRoute | undefined,
+  at: number
 ): number {
-  if (route && Number.isFinite(route.estCost)) return route.estCost;
   const model = typeof body?.model === 'string' ? body.model : undefined;
-  if (!model) return 0;
+  if (!model && !(route && Number.isFinite(route.estCost))) return 0;
   const chat = Array.isArray(body?.messages);
   const tokensIn = chat
     ? estimateInputTokens(body.messages)
@@ -458,16 +468,33 @@ function estimateOf(
     body?.max_completion_tokens ??
     body?.max_output_tokens ??
     DEFAULT_OUTPUT_TOKENS;
+  const outTokens = chat ? Number(tokensOut) || 0 : 0;
+  const negotiated = (
+    list: number | undefined,
+    requested = model,
+    served?: string
+  ) =>
+    negotiatedEstimate(
+      vendor,
+      requested,
+      served,
+      tokensIn,
+      outTokens,
+      list,
+      at
+    );
+  if (route && Number.isFinite(route.estCost))
+    return negotiated(route.estCost, route.requestedModel, route.servedModel);
   const priced = estimateCost(vendor, model, {
     tokens_in: tokensIn,
     tokens_out: chat ? tokensOut : 0,
   });
-  if (priced !== null && Number.isFinite(priced)) return priced;
+  if (priced !== null && Number.isFinite(priced)) return negotiated(priced);
   for (const group of Object.keys(policy.groups)) {
     const tier = policy.groups[group].find((t) => t.model === model);
-    if (tier) return estimateTierCost(tier, tokensIn, tokensOut);
+    if (tier) return negotiated(estimateTierCost(tier, tokensIn, tokensOut));
   }
-  return 0;
+  return negotiated(undefined);
 }
 
 /**
@@ -553,7 +580,8 @@ function downgradeCandidates(
   candidates: RouteCandidate[] | undefined,
   pick: DowngradePick,
   tokensIn: number,
-  maxOutput: number | undefined
+  maxOutput: number | undefined,
+  tierCost: TierCost = estimateTierCost
 ): RouteCandidate[] {
   const out: RouteCandidate[] = [
     {
@@ -572,11 +600,7 @@ function downgradeCandidates(
     if (cand.model === pick.tier.model) continue;
     const tier = tierOf(cand.model);
     if (!tier) continue;
-    const cost = estimateTierCost(
-      tier,
-      tokensIn,
-      maxOutput ?? DEFAULT_OUTPUT_TOKENS
-    );
+    const cost = tierCost(tier, tokensIn, maxOutput ?? DEFAULT_OUTPUT_TOKENS);
     if (cost <= pick.estCost) out.push(cand);
   }
   return out;
@@ -701,9 +725,9 @@ export function psBudget(options: PsBudgetOptions = {}) {
 
     const vendor = detectVendor(c.req.url, providerFromHeaders(headers));
     let estimate = Math.max(
-      estimateOf(policy, vendor, body, route),
+      estimateOf(policy, vendor, body, route, nowMs),
       ...overrideModels.map((model) =>
-        estimateOf(policy, vendor, { ...(body ?? {}), model }, undefined)
+        estimateOf(policy, vendor, { ...(body ?? {}), model }, undefined, nowMs)
       )
     );
     const estimateTokens = estimateTokensOf(body);
@@ -793,6 +817,17 @@ export function psBudget(options: PsBudgetOptions = {}) {
       body &&
       Array.isArray(body.messages)
     ) {
+      // Tiers priced as the estimate is: negotiated when the policy says.
+      const tierCost: TierCost = (tier, tokensIn, tokensOut) =>
+        negotiatedEstimate(
+          vendor,
+          tier.model,
+          undefined,
+          tokensIn,
+          tokensOut,
+          estimateTierCost(tier, tokensIn, tokensOut),
+          nowMs
+        );
       const pick = pickDowngrade(
         policy,
         {
@@ -803,7 +838,8 @@ export function psBudget(options: PsBudgetOptions = {}) {
         ruleFor(c, policy, headers, body),
         estimate,
         decision.ceilingUsd,
-        (tier) => tierServesTarget(tier, requestTarget(headers))
+        (tier) => tierServesTarget(tier, requestTarget(headers)),
+        tierCost
       );
       if (pick) {
         const requestedModel = route?.requestedModel ?? body.model ?? 'auto';
@@ -823,7 +859,8 @@ export function psBudget(options: PsBudgetOptions = {}) {
             route?.candidates,
             pick,
             estimateInputTokens(body.messages),
-            body.max_tokens ?? body.max_completion_tokens
+            body.max_tokens ?? body.max_completion_tokens,
+            tierCost
           ),
         } as PSRoute;
         c.set('psRoute', route);
