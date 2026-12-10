@@ -270,6 +270,25 @@ def test_shared_fixture_negotiated_cost(case):
     assert (e.cost, e.cost_source) == (case["cost"], case["cost_source"])
 
 
+@pytest.mark.parametrize(
+    "case", SHARED["budget_estimates"], ids=[c["name"] for c in SHARED["budget_estimates"]]
+)
+def test_shared_fixture_budget_estimate_is_what_the_collector_charges(case):
+    # The gateway's budget pre-check (#348) estimates a call at the price the
+    # collector will charge for the same usage.
+    book = prices.parse_section(SHARED["section"])
+    e = SimpleNamespace(
+        **{k: None for k in prices._USAGE_FIELDS},
+        served_model=None,
+        requested_model=case["model"],
+        cost=case["list_estimate"],
+        cost_source=None if case["list_estimate"] is None else "pricing_table",
+    )
+    e.tokens_in, e.tokens_out = case["tokens_in"], case["tokens_out"]
+    prices.reprice(book, e, case["vendor"], case["model"], policy_doc.parse_instant(case["at"]))
+    assert (e.cost, e.cost_source) == (case["estimate"], case["cost_source"])
+
+
 def test_shared_fixture_section_is_valid():
     assert policy_doc.validate_document(
         {"schema": "ps-policy.v1", "sections": {"prices": SHARED["section"]}}, "tenant"
