@@ -32,7 +32,10 @@ import {
 import { parseRateLimitSection } from '../../middlewares/psRateLimit/config';
 import { Hono } from 'hono';
 import {
+  batchEndpoint,
   batchInputDenied,
+  batchLineTokens,
+  DEFAULT_BATCH_OUTPUT_TOKENS,
   MAX_LINE_BYTES,
 } from '../../handlers/virtualKeyBatchInput';
 
@@ -935,6 +938,240 @@ describe('configs, realtime, batches and /v1/models (#343 remainder)', () => {
     resetRateLimitRuntime();
   });
 
+  describe("batch tokens count against the key's tpd", () => {
+    const headers = {
+      authorization: `Bearer ${VK}`,
+      'x-portkey-provider': 'openai',
+    };
+    const LINE = {
+      custom_id: 'r',
+      method: 'POST',
+      url: '/v1/chat/completions',
+      body: {
+        model: 'gpt-4o-mini',
+        messages: [{ role: 'user', content: 'hello there, batch' }],
+        max_tokens: 100,
+      },
+    };
+    const PER_LINE = batchLineTokens(LINE, '/v1/chat/completions');
+    const lines =
+      (n: number, line: unknown = LINE) =>
+      () =>
+        new Response(
+          Array.from({ length: n }, () => JSON.stringify(line)).join('\n') +
+            '\n',
+          { status: 200 }
+        );
+    const twoLines = lines(2);
+    const keyWith = (id: string, rateLimits: Record<string, number>) =>
+      virtualKeyCollector(() =>
+        json(resolution({ virtual_key: { id, rate_limits: rateLimits } }))
+      );
+    const tpdRefusal = async (res: Response) => {
+      expect(res.status).toBe(429);
+      const body = (await res.json()) as any;
+      expect(body.error).toMatchObject({
+        code: 'rate_limit_exceeded',
+        rule_id: 'virtual-key',
+        limit: 'tpd',
+      });
+      // The batch's own estimate is not echoed.
+      expect(body.error.message).not.toMatch(/estimated \d/);
+    };
+    beforeEach(() => {
+      resetRateLimitRuntime();
+      setLocalRateLimits(null);
+      delete process.env.PS_VIRTUAL_KEYS_BATCH_DEFAULT_OUTPUT_TOKENS;
+    });
+    afterAll(() => resetRateLimitRuntime());
+
+    test('the estimate of every line is charged before the batch is created; one that does not fit is refused', async () => {
+      expect(PER_LINE).toBeGreaterThan(100);
+      keyWith('vk-batch-tpd', { tpd: PER_LINE * 3 });
+      upstream(FILE, twoLines);
+      upstream(BATCHES, batchOk);
+      expect((await post(app, '/v1/batches', BATCH, headers)).status).toBe(200);
+      expect(upstreamCalls.map((u) => u.method)).toEqual(['GET', 'POST']);
+      upstreamCalls.length = 0;
+      await tpdRefusal(await post(app, '/v1/batches', BATCH, headers));
+      // The file was read (until the estimate passed what is left), the
+      // batch never created.
+      expect(upstreamCalls.map((u) => u.method)).toEqual(['GET']);
+    });
+
+    test('a counter with nothing left refuses the batch without reading the file', async () => {
+      keyWith('vk-batch-full', { tpd: PER_LINE * 2 });
+      upstream(FILE, twoLines);
+      upstream(BATCHES, batchOk);
+      expect((await post(app, '/v1/batches', BATCH, headers)).status).toBe(200);
+      upstreamCalls.length = 0;
+      await tpdRefusal(await post(app, '/v1/batches', BATCH, headers));
+      expect(upstreamCalls).toHaveLength(0);
+    });
+
+    test('a large file over the allowance is refused, and nothing is charged', async () => {
+      keyWith('vk-batch-big', { tpd: PER_LINE * 2 });
+      upstream(FILE, lines(5000));
+      upstream(BATCHES, batchOk);
+      await tpdRefusal(await post(app, '/v1/batches', BATCH, headers));
+      expect(upstreamCalls.filter((u) => u.method === 'POST')).toHaveLength(0);
+      // Nothing was charged: a two-line batch still fits.
+      upstream(FILE, twoLines);
+      expect((await post(app, '/v1/batches', BATCH, headers)).status).toBe(200);
+    });
+
+    test('POST /v1/batches/ (trailing slash) is a batch create, counted the same way', async () => {
+      keyWith('vk-batch-slash', { tpd: PER_LINE * 3 });
+      upstream(FILE, twoLines);
+      upstream(BATCHES, batchOk);
+      expect((await post(app, '/v1/batches/', BATCH, headers)).status).toBe(
+        200
+      );
+      expect(upstreamCalls.map((u) => [u.method, u.url])).toEqual([
+        ['GET', 'https://api.openai.com/v1/files/file-in/content'],
+        ['POST', 'https://api.openai.com/v1/batches'],
+      ]);
+      upstreamCalls.length = 0;
+      await tpdRefusal(await post(app, '/v1/batches/', BATCH, headers));
+      expect(upstreamCalls.filter((u) => u.method === 'POST')).toHaveLength(0);
+    });
+
+    test('batch and job creates through the proxy, and fine-tuning jobs, are refused for a key with tpd', async () => {
+      virtualKeyCollector(() =>
+        json(
+          resolution({
+            virtual_key: { id: 'vk-batch-proxy', rate_limits: { tpd: 1e9 } },
+            credentials: [
+              cred('c1', 'openai', OPENAI_1),
+              cred('c4', 'bedrock', 'bedrock-pool-key'),
+              cred('c5', 'vertex-ai', 'vertex-pool-key'),
+              cred('c3', 'anthropic', ANTHROPIC_1),
+            ],
+          })
+        )
+      );
+      upstream(/./, batchOk);
+      for (const [path, provider, body] of <[string, string, any][]>[
+        ['/v1/proxy/batches', 'openai', BATCH],
+        ['/v1/proxy/model-invocation-job', 'bedrock', {}],
+        [
+          '/v1/proxy/projects/p/locations/us-central1/batchPredictionJobs',
+          'vertex-ai',
+          {},
+        ],
+        ['/v1/messages/batches', 'anthropic', { requests: [] }],
+        ['/v1/fine_tuning/jobs', 'openai', { training_file: 'file-in' }],
+        // Odd spellings fall to the proxy catch-all: refused all the same.
+        ['/v1/batches//', 'openai', BATCH],
+        ['/v1/batches/x', 'openai', BATCH],
+        ['/v1/fine_tuning//jobs', 'openai', { training_file: 'file-in' }],
+      ]) {
+        const res = await post(app, path, body, {
+          authorization: `Bearer ${VK}`,
+          'x-portkey-provider': provider,
+          'x-portkey-aws-region': 'us-east-1',
+        });
+        expect([path, res.status]).toEqual([path, 403]);
+        expect(((await res.json()) as any).error.code).toBe(
+          'virtual_key_tpd_unmetered_route'
+        );
+      }
+      expect(upstreamCalls).toHaveLength(0);
+    });
+
+    test('tpm does not count batch tokens, and no file is read for it', async () => {
+      keyWith('vk-batch-tpm', { tpm: 1 });
+      upstream(BATCHES, batchOk);
+      expect((await post(app, '/v1/batches', BATCH, headers)).status).toBe(200);
+      expect(upstreamCalls.map((u) => u.method)).toEqual(['POST']);
+    });
+
+    test('a create the provider refuses gives the tokens back', async () => {
+      keyWith('vk-batch-refund', { tpd: PER_LINE * 3 });
+      upstream(FILE, twoLines);
+      upstream(BATCHES, () => json({ error: { message: 'bad' } }, 400));
+      expect((await post(app, '/v1/batches', BATCH, headers)).status).toBe(400);
+      upstream(BATCHES, batchOk);
+      expect((await post(app, '/v1/batches', BATCH, headers)).status).toBe(200);
+    });
+
+    test("a line that does not call the batch's endpoint refuses the batch", async () => {
+      keyWith('vk-batch-url', { tpd: 1e9 });
+      upstream(FILE, lines(1, { ...LINE, url: '/v1/embeddings' }));
+      upstream(BATCHES, batchOk);
+      const res = await post(app, '/v1/batches', BATCH, headers);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as any).error.code).toBe(
+        'virtual_key_batch_input_invalid'
+      );
+      const noEndpoint = await post(
+        app,
+        '/v1/batches',
+        { ...BATCH, endpoint: undefined },
+        headers
+      );
+      expect(noEndpoint.status).toBe(400);
+      expect(upstreamCalls.filter((u) => u.method === 'POST')).toHaveLength(0);
+    });
+
+    test('a provider whose batch input cannot be read is refused for a key with tpd', async () => {
+      virtualKeyCollector(() =>
+        json(
+          resolution({
+            virtual_key: { id: 'vk-batch-bedrock', rate_limits: { tpd: 1e6 } },
+            credentials: [cred('c4', 'bedrock', 'bedrock-pool-key')],
+          })
+        )
+      );
+      const res = await post(
+        app,
+        '/v1/batches',
+        { ...BATCH, model: 'anthropic.claude-3-haiku' },
+        {
+          authorization: `Bearer ${VK}`,
+          'x-portkey-provider': 'bedrock',
+          'x-portkey-aws-region': 'us-east-1',
+        }
+      );
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as any).error.code).toBe(
+        'virtual_key_batch_tokens_uncountable'
+      );
+      expect(upstreamCalls).toHaveLength(0);
+    });
+
+    test('lines: the whole body counts as input, output is max tokens (else the ceiling) times n', () => {
+      const body = { model: 'm', input: 'a'.repeat(40) };
+      const input = Math.ceil(JSON.stringify(body).length / 4);
+      expect(batchLineTokens({ body }, '/v1/embeddings')).toBe(input);
+      // Tools, images and the like count: they are in the body.
+      const withTools = { ...LINE.body, tools: [{ x: 'y'.repeat(400) }] };
+      expect(
+        batchLineTokens({ body: withTools }, '/v1/chat/completions')
+      ).toBeGreaterThan(PER_LINE + 100);
+      const n3 = { ...LINE.body, n: 3 };
+      expect(batchLineTokens({ body: n3 }, '/v1/chat/completions')).toBe(
+        Math.ceil(JSON.stringify(n3).length / 4) + 300
+      );
+      const { max_tokens: _, ...noMax } = LINE.body;
+      const noMaxInput = Math.ceil(JSON.stringify(noMax).length / 4);
+      expect(batchLineTokens({ body: noMax }, '/v1/chat/completions')).toBe(
+        noMaxInput + DEFAULT_BATCH_OUTPUT_TOKENS
+      );
+      expect(
+        batchLineTokens({ body: noMax }, '/v1/chat/completions', 1000)
+      ).toBe(noMaxInput + 1000);
+      // The largest max field set wins.
+      const both = { ...noMax, max_tokens: 0, max_completion_tokens: 100000 };
+      expect(batchLineTokens({ body: both }, '/v1/chat/completions')).toBe(
+        Math.ceil(JSON.stringify(both).length / 4) + 100000
+      );
+      // Azure OpenAI's paths have no /v1.
+      expect(batchEndpoint('/chat/completions')).toBe('/v1/chat/completions');
+      expect(batchEndpoint('/v1/../admin')).toBeUndefined();
+    });
+  });
+
   describe('review fixes: overrides, fan-out, credentials, limits', () => {
     const chatWith = (config: unknown, extra: Record<string, string> = {}) =>
       post(app, '/v1/chat/completions', CHAT_BODY, {
@@ -1139,7 +1376,11 @@ describe('configs, realtime, batches and /v1/models (#343 remainder)', () => {
       );
 
       // 20k lines split across many small chunks, one line spanning chunks.
-      const line = JSON.stringify({ body: { model: 'gpt-4o-mini' } }) + '\n';
+      const line =
+        JSON.stringify({
+          url: '/v1/chat/completions',
+          body: { model: 'gpt-4o-mini' },
+        }) + '\n';
       const all = line.repeat(20000);
       const parts: string[] = [];
       for (let i = 0; i < all.length; i += 7001)

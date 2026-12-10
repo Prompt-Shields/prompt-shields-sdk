@@ -64,7 +64,12 @@ import {
   virtualKeyTargetDenied,
   withPoolCredentials,
 } from '../middlewares/psVirtualKeys';
-import { batchInputDenied } from './virtualKeyBatchInput';
+import { tpdUnmeteredCall } from '../middlewares/psRateLimit';
+import {
+  batchInputDenied,
+  batchTokenCharge,
+  batchTokensUncountable,
+} from './virtualKeyBatchInput';
 import { reportPayloadRejected } from '../middlewares/psSecurityEvents';
 import {
   isSafeUpstreamURL,
@@ -409,12 +414,18 @@ export async function tryPost(
     method
   );
   if (vkDenied) return vkDenied;
+  const uncountable =
+    batchTokensUncountable(c, providerOption.provider, fn) ??
+    tpdUnmeteredCall(c, fn, method);
+  if (uncountable) return uncountable;
   const replayable = !(
     requestBody instanceof ReadableStream || requestBody instanceof FormData
   );
   // A batch whose input file lines name their models: each line is checked
-  // with the credential the batch would be created with.
+  // with the credential the batch would be created with, and its tokens
+  // are counted for a key with a tpd limit (psRateLimit).
   const batchAllowed = batchInputToCheck(c, providerOption.provider, fn);
+  const batchCharge = batchTokenCharge(c, fn);
   return withPoolCredentials(
     c,
     providerOption.provider,
@@ -423,12 +434,13 @@ export async function tryPost(
       const option = credential
         ? { ...providerOption, apiKey: credential.api_key }
         : providerOption;
-      if (batchAllowed) {
+      if (batchAllowed || batchCharge) {
         const denied = await batchInputDenied(
           c,
           option,
           requestBody,
-          batchAllowed
+          batchAllowed,
+          batchCharge
         );
         if (denied) return denied;
       }
