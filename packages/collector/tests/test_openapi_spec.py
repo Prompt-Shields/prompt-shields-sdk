@@ -389,6 +389,8 @@ def test_virtual_key_schemas_match_serializer():
         strategy=vk.ROUND_ROBIN,
         rate_limits={"rpm": 60},
         budget={"window": "month", "limit_usd": 10, "mode": "block"},
+        tags={"cost-center": "CC 42"},
+        allow_caller_tags=True,
         created_by="operator",
         expires_at=None,
         revoked_at=None,

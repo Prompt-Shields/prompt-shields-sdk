@@ -11,7 +11,7 @@ The new table gets the tenant_isolation policy (same SQL as 015) and, if
 RLS is already enforced on ai_assets, enforcement too (same as 020).
 
 Revision ID: 078
-Revises: 072
+Revises: 080
 Create Date: 2026-12-10
 """
 
@@ -22,7 +22,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "078"
-down_revision: str | None = "072"
+down_revision: str | None = "080"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
