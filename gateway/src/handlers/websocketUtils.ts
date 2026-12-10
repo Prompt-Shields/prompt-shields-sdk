@@ -137,6 +137,20 @@ export const toWebSocketURL = (url: string): string => {
  * TRUSTED_CUSTOM_HOSTS are not guarded (unchanged). Throws
  * EgressRefusedError for a refused IP literal; undefined when no lookup is
  * needed (trusted host, allowed IP literal, not Node).
+ *
+ * The `ws` client always connects directly (it passes its own
+ * createConnection, so neither NODE_USE_ENV_PROXY nor a global dispatcher
+ * applies): the connection is always pinned, and a host that does not
+ * resolve fails the connection instead of being left to a proxy.
+ *
+ * Workers (`realTimeHandler`) has no resolver and no lookup hook, so there
+ * only the URL checks in getURLForOutgoingConnection apply (isSafeUpstreamURL
+ * refuses metadata and loopback names, private and reserved IPv4 literals
+ * and every IPv6 literal). Workers subrequests leave from Cloudflare's
+ * network, not the operator's, so a name resolving to an internal address
+ * does not reach the operator's private network or cloud metadata service;
+ * anything exposed to Cloudflare (e.g. through a tunnel) must be protected
+ * at that layer.
  */
 export const realtimeEgressLookup = (url: string, c?: Context) => {
   if (isTrustedUpstreamHost(url, c)) return undefined;
