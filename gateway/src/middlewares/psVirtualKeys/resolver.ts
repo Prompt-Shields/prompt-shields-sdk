@@ -52,6 +52,12 @@ export interface VirtualKeyInfo {
    * budgets.
    */
   budget: Budget | null;
+  /**
+   * Which provider objects the key reaches (#343, ./objects.ts): `key`
+   * (only those it created) or `pool` (all its pool's credentials reach).
+   * Anything else, or a collector that does not send it, is `key`.
+   */
+  object_scope: 'key' | 'pool';
 }
 
 export const RATE_LIMIT_KINDS = ['rpm', 'tpm', 'tpd', 'concurrency'] as const;
@@ -263,6 +269,7 @@ export function parseResolution(body: any): {
         expires_at: str(vk.expires_at),
         rate_limits: rateLimits,
         budget,
+        object_scope: vk.object_scope === 'pool' ? 'pool' : 'key',
       },
       credentials,
     },

@@ -593,8 +593,14 @@ describe('configs, realtime, batches and /v1/models (#343 remainder)', () => {
       status: 'validating',
     });
 
+  // These cover configs, limits and allowed_models; object isolation
+  // (which reads every batch input file) is covered in virtualKeyObjects.
+  beforeEach(() => {
+    process.env.PS_VIRTUAL_KEYS_OBJECT_ISOLATION = 'false';
+  });
   afterEach(() => {
     delete process.env.PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES;
+    delete process.env.PS_VIRTUAL_KEYS_OBJECT_ISOLATION;
   });
 
   test('a fallback config sends each target with its own provider’s pool key', async () => {

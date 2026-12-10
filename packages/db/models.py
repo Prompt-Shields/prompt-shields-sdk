@@ -1022,6 +1022,9 @@ class VirtualKey(Base):
     strategy = Column(Text, nullable=False, default="round_robin", server_default="round_robin")
     rate_limits = Column(JSONB)
     budget = Column(JSONB)
+    # key | pool: which provider objects (files, batches, ...) the key may
+    # reach through the gateway (migration 081, collector/virtual_keys.py).
+    object_scope = Column(Text, nullable=False, default="key", server_default="key")
     created_by = Column(Text)
     expires_at = Column(TIMESTAMP(timezone=True))
     revoked_at = Column(TIMESTAMP(timezone=True))
@@ -1035,6 +1038,9 @@ class VirtualKey(Base):
         CheckConstraint(
             "strategy IN ('round_robin', 'least_recently_limited')",
             name="ck_virtual_keys_strategy",
+        ),
+        CheckConstraint(
+            "object_scope IN ('key', 'pool')", name="ck_virtual_keys_object_scope"
         ),
         Index("ix_virtual_keys_team", "team_id"),
         Index("ix_virtual_keys_project", "project_id"),
@@ -1066,6 +1072,41 @@ class VirtualKeyCredential(Base):
             "virtual_key_id", "credential_id", name="uq_virtual_key_credentials_pair"
         ),
         Index("ix_virtual_key_credentials_credential", "credential_id"),
+    )
+
+
+class VirtualKeyObject(Base):
+    """The virtual key that created a provider object through the gateway
+    (#343, migration 081): a file, batch, stored response, fine-tuning job,
+    vector store, ... by the id the gateway returned to the caller.
+
+    The gateway records the owner when a create succeeds (and for objects a
+    provider makes for an owned one: a batch's output file, a fine-tuning
+    job's result files and model) and lets a key reach only the objects it
+    owns, unless the key's ``object_scope`` is ``pool``. One owner per
+    (tenant, object id), first writer wins; an admin can reassign. Ids only:
+    never object content, names or metadata. Deleting the key removes its
+    rows, which makes its objects unknown (reachable by ``pool`` keys only).
+    """
+
+    __tablename__ = "virtual_key_objects"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid7)
+    tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
+    virtual_key_id = Column(
+        UUID(as_uuid=True), ForeignKey("virtual_keys.id", ondelete="CASCADE"), nullable=False
+    )
+    object_id = Column(Text, nullable=False)
+    # file | batch | response | fine_tuning.job | vector_store | ... (informational)
+    object_type = Column(Text, nullable=False)
+    provider = Column(Text)
+    # The pool credential that created it (informational; NULL when unknown).
+    credential_id = Column(UUID(as_uuid=True))
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "object_id", name="uq_virtual_key_objects_object"),
+        Index("ix_virtual_key_objects_key", "virtual_key_id", "created_at"),
     )
 
 

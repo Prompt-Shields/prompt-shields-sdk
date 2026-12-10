@@ -57,6 +57,16 @@ export const resolveRequests: { headers: Record<string, string>; body: any }[] =
   [];
 let resolveResponder: ((body: any) => Response | Promise<Response>) | undefined;
 
+/**
+ * The collector's provider object owners (#343, virtual_key_objects):
+ * object id -> virtual key id. POST /api/v1/virtual-keys/objects records
+ * (first writer wins), /objects/lookup reads. Tests may seed it.
+ */
+export const objectOwners = new Map<string, string>();
+export const objectRequests: { path: string; body: any }[] = [];
+/** When set, the objects endpoints answer this status (collector down). */
+export const objectsCollector: { failWith?: number } = {};
+
 /** Answer /api/v1/virtual-keys/resolve with `respond` until resetHarness(). */
 export function virtualKeyCollector(
   respond: (body: any) => Response | Promise<Response>
@@ -144,6 +154,27 @@ async function fakeFetchOnce(url: string, init: any): Promise<Response> {
       }
     );
   }
+  if (url.startsWith(`${COLLECTOR}/api/v1/virtual-keys/objects`)) {
+    const body = JSON.parse(init.body);
+    objectRequests.push({ path: url.slice(COLLECTOR.length), body });
+    if (objectsCollector.failWith)
+      return new Response('{}', { status: objectsCollector.failWith });
+    const owners: Record<string, string> = {};
+    if (url.endsWith('/lookup')) {
+      for (const id of body.object_ids)
+        if (objectOwners.has(id)) owners[id] = objectOwners.get(id)!;
+    } else {
+      for (const o of body.objects) {
+        if (!objectOwners.has(o.object_id))
+          objectOwners.set(o.object_id, body.virtual_key_id);
+        owners[o.object_id] = objectOwners.get(o.object_id)!;
+      }
+    }
+    return new Response(JSON.stringify({ owners }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
   if (url === `${COLLECTOR}/ingest/feedback`) {
     const body = JSON.parse(init.body);
     feedbackRequests.push({ headers: headersOf(init), body });
@@ -207,6 +238,9 @@ export function resetHarness() {
   feedbackResponder = undefined;
   resolveRequests.length = 0;
   resolveResponder = undefined;
+  objectOwners.clear();
+  objectRequests.length = 0;
+  delete objectsCollector.failWith;
 }
 
 export const json = (body: unknown, status = 200) =>

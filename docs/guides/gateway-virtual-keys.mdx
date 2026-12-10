@@ -21,7 +21,8 @@ provider's credentials (health shared between replicas through Redis),
 telemetry attribution and the serving credential's fingerprint, configs
 (fallback, loadbalance, conditional) with each target on its own provider's
 pool credentials, `allowed_models` on batches, batch creation counted
-against the key's limits. `/v1/realtime` refuses virtual keys.
+against the key's limits, files, batches and other provider objects private
+to the key that created them. `/v1/realtime` refuses virtual keys.
 </Note>
 
 ## 1. Store provider keys in the vault
@@ -67,10 +68,11 @@ only its SHA-256. Fields:
 | `allowed_models` | Model names or globs (`*`, `?`, `[...]`); `null` or omitted: any model. Checked on the model each target is actually sent, after routing and `override_params`, on every endpoint that names one, and on batches (see [Batches](#batches-and-files)). A key with `allowed_models` cannot call routes whose model the gateway cannot check: the `/v1/proxy` / catch-all pass-through (except GET and DELETE) and batches on providers other than OpenAI, Azure OpenAI, Bedrock, Vertex AI and Cohere, 403. |
 | `strategy` | `round_robin` (rotate the first credential per call) or `least_recently_limited` (credentials that never got 429 first, then the one limited longest ago). |
 | `rate_limits` | The key's own limits: any of `rpm` (requests per minute), `tpm` (tokens per minute), `tpd` (tokens per UTC day), `concurrency` (calls in flight), positive integers. `null` or omitted: none. |
+| `object_scope` | `key` (default): the files, batches and other provider objects the key creates are private to it, and it cannot reach other keys' (see [Files, batches and other provider objects](#files-batches-and-other-provider-objects)). `pool`: the pool's admin key, which reaches every object its credentials reach. |
 | `budget` | The key's own budget: `window` (`day`, `week`, `month`, UTC), exactly one of `limit_usd` and `limit_tokens`, `mode` (`warn`, `downgrade`, `block`; a token budget cannot downgrade) and `warn_at` (share of the limit, default 0.8), as a budget.v1 entry (`schemas/budget/`). `null` or omitted: none. |
 
 `PATCH /virtual-keys/{id}` changes the name, pool, models, strategy,
-expiry, limits and budget (gateways pick up the change within their
+`object_scope`, expiry, limits and budget (gateways pick up the change within their
 30-second cache; spend already counted this period is kept, and the audit
 row records the new limits); `POST /virtual-keys/{id}/revoke` revokes; `DELETE` deletes. A team
 or project cannot be deleted while a virtual key is bound to it. Disabling
@@ -99,6 +101,7 @@ curl -X POST "$COLLECTOR/api/v1/admin/api-keys" \
 | `PS_VIRTUAL_KEYS_ALLOW_HTTP` | `false` | Allow plain http to other hosts (development) |
 | `PS_VIRTUAL_KEYS_CACHE_SECONDS` | `30` | How long a replica caches an answer, active or not (0-30) |
 | `PS_VIRTUAL_KEYS_REDIS_URL` | `PS_RATELIMIT_REDIS_URL`, `PS_BUDGET_REDIS_URL`, `REDIS_CONNECTION_STRING` | The Redis replicas share pool credential health through; none: per replica |
+| `PS_VIRTUAL_KEYS_OBJECT_ISOLATION` | `true` | Keep provider objects private to the virtual key that created them (`false`: every key on a credential reaches its objects, as before) |
 | `PS_VIRTUAL_KEYS_BATCH_INPUT_MAX_BYTES` | `209715200` (200 MiB) | The largest batch input file the gateway reads to check `allowed_models`; a larger one refuses the batch (502) |
 
 Helm: `gateway.virtualKeys` (`enabled`, `cacheSeconds`, `allowHttp`,
@@ -186,9 +189,97 @@ counted; policy rules still do not count batches). With `allowed_models`:
   the request (`model`), which must be allowed (403 without one).
 - **Other providers:** 403.
 
-File uploads, downloads and listings run no model and are not checked.
-Files belong to the provider account of the pool credential, which every
-virtual key sharing that credential can reach.
+File uploads, downloads and listings run no model and are not checked
+against `allowed_models`. Which key may reach a file or batch is covered
+next.
+
+### Files, batches and other provider objects
+
+A provider keeps files, batches, stored responses and the like in the
+provider account of the credential that created them, and every virtual key
+sharing that credential could otherwise list, read, cancel or delete them.
+The gateway keeps them private to the key that created them (unless
+`PS_VIRTUAL_KEYS_OBJECT_ISOLATION=false`). For a key with `object_scope`
+`key`:
+
+- **Create.** The id in a successful create answer (`POST /v1/files`,
+  `/v1/batches`, `/v1/responses`, ...) is recorded in the collector as the
+  key's (table `virtual_key_objects`, tenant from the gateway's ingest key)
+  before the answer is returned. A streamed `/v1/responses` create is held
+  until the id in its first event is recorded. Objects the provider makes
+  for an owned object are recorded too when an answer about it names them:
+  a batch's output and error files, a fine-tuning job's result files and
+  model, an upload's file, the thread of `POST /v1/threads/runs`. If the id
+  already belongs to another key, the answer is withheld (409
+  `virtual_key_object_conflict`; a stream is cut off).
+- **Access by id** (retrieve, content, cancel, delete, sub-resources such
+  as `/v1/vector_stores/{id}/files`): only the owning key. Another key's
+  object, and one of unknown owner, answer 404
+  `virtual_key_object_not_found`.
+- **Lists** (`GET /v1/files`, `/v1/batches`, ...): items the key does not
+  own are removed (`first_id` and, on the last page, `last_id`
+  recomputed; pages can come back short or empty). A list the gateway cannot
+  read is withheld (502 `virtual_key_object_list_unverified`).
+- **References.** Ids named in a JSON or multipart body (`input_file_id`,
+  `file_id`, `file_ids`, `training_file`, `validation_file`,
+  `previous_response_id`, `vector_store_ids`, `assistant_id`, `thread_id`,
+  `conversation`, `container`, ...) must be the key's (404), and so must
+  those on every line of an OpenAI or Azure OpenAI batch input file, which
+  the gateway reads before the batch is created (502
+  `virtual_key_batch_input_unverified` if it cannot). More than 1000
+  references, or a body too deep to check: 400
+  `virtual_key_object_refs_unverified`.
+- **Refused routes** (403 `virtual_key_object_route_not_allowed`):
+  `/v1/realtime/*` (sessions and client secrets mint provider credentials
+  usable without the gateway) and provider admin APIs (`/v1/organization*`).
+- **Ambiguous paths** on these routes (encoded `.`, `\` or, outside
+  batches, `/`; `.` or `..` segments; `/v1/proxy` other than at the start):
+  400 `virtual_key_object_path_invalid`.
+
+Covered: files, batches, responses, fine-tuning jobs and checkpoints,
+stored chat completions, vector stores, assistants, threads, conversations,
+containers, uploads, evals, videos, Anthropic message batches and skills,
+and deleting a fine-tuned model, through the named routes and the
+pass-through proxy. Bedrock and Vertex AI batch ids work the same way.
+Other provider resources reached through the pass-through proxy are not
+isolated. Only ids, types, provider and the serving credential's id are
+stored, never content.
+
+**The pool's admin key.** A key with `object_scope: pool` skips these
+checks and reaches every object its credentials reach, including objects of
+unknown owner: made outside the gateway, before isolation was turned on, by
+a deleted key, or whose recording failed. What it creates is still recorded
+as its own. Issue one only to operators.
+
+**Moving objects.** `GET /api/v1/admin/virtual-keys/{id}/objects` lists a
+key's objects; `POST` with `{"object_id", "object_type", "provider"}`
+assigns one to the key (201), and `"reassign": true` takes it from another
+key (otherwise 409). Both need `admin:virtual-keys` and are audited
+(`virtual_key.object_assign`). Deleting a key deletes its records: its
+objects then answer only to `pool` keys.
+
+**Failures fail closed.**
+
+- The collector cannot answer an owner lookup: 503
+  `virtual_key_ownership_unavailable` with `Retry-After`.
+- The collector cannot record a create after 3 attempts: the answer is
+  still returned (the object exists at the provider), with
+  `x-ps-virtual-key-object: unrecorded`; only `pool` keys can reach it until
+  an admin assigns it. A streamed `/v1/responses` create whose id cannot be
+  recorded streams on without the header (the gateway logs an error); one
+  whose id belongs to another key is cut off before its first event.
+- Each replica caches owners for 60 seconds and unknown ids for 5 seconds:
+  a reassignment can take a minute to reach every replica, and an object
+  created on one replica can answer 404 on another for up to 5 seconds if
+  that replica looked it up just before.
+
+**Upgrading.** Upgrade the collector (migration `081`) before the gateway:
+a gateway with isolation on and a collector without the
+`/virtual-keys/objects` endpoints answers 503 on these routes. Objects
+created before the upgrade have no owner and answer only to `pool` keys:
+assign them, or turn isolation off until they are no longer needed. Stored
+chat completions (`store: true`) and dashboard prompts are not recorded, so
+key-scoped keys cannot read stored chat completions back.
 
 ### Realtime
 

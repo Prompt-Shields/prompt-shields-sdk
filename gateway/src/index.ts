@@ -42,6 +42,7 @@ import { metricsHandler, psMetrics } from './middlewares/psMetrics';
 import { psSecurityEvents } from './middlewares/psSecurityEvents';
 import { psOidc } from './middlewares/psOidc';
 import { psVirtualKeys } from './middlewares/psVirtualKeys';
+import { psVirtualKeyObjects } from './middlewares/psVirtualKeys/objects';
 import { psGuardrails } from './middlewares/psGuardrails';
 import {
   piiExtendedEnabled,
@@ -174,6 +175,14 @@ app.use('*', psOidc());
 // guardrails and telemetry, which then see the key's attribution. Calls
 // without a virtual key pass through untouched.
 app.use('*', psVirtualKeys());
+
+// Provider objects per virtual key (#343): files, batches, stored responses,
+// fine-tuning jobs, vector stores, ... created with a key are recorded as
+// its own in the collector; other keys on the same pool credential cannot
+// reach or list them (unless the key's object_scope is `pool`). Right after
+// psVirtualKeys, so the answer it filters is the one the caller gets.
+// PS_VIRTUAL_KEYS_OBJECT_ISOLATION=false turns it off.
+app.use('*', psVirtualKeyObjects());
 
 // Payload logging (#352): before the call runs, with the key's project
 // known, asks the stream observer for the text of a streamed answer

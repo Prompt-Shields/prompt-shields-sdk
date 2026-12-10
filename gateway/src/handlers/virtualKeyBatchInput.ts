@@ -17,6 +17,12 @@
  * longer than MAX_LINE_BYTES) the batch is
  * refused too (502 `virtual_key_batch_input_unverified`), without the
  * provider's body. The file content is never kept, logged or forwarded.
+ *
+ * With object isolation (#343, psVirtualKeys/objects.ts), the file is read
+ * the same way for every `key`-scoped virtual key, `allowed_models` or not:
+ * a line could otherwise reference another key's file or stored response
+ * (`previous_response_id`) and the batch would run it with the shared
+ * credential.
  */
 import { Context } from 'hono';
 import { env } from 'hono/adapter';
@@ -28,6 +34,7 @@ import { stripPSInternalHeaders } from '../utils/psInternalHeaders';
 import { assertProxyURLOrigin } from './services/providerContext';
 import { errorBody } from '../middlewares/psOidc/identity';
 import { modelAllowed } from '../middlewares/psVirtualKeys/pool';
+import { collectRefs } from '../middlewares/psVirtualKeys/objects';
 
 export const DEFAULT_BATCH_INPUT_MAX_BYTES = 200 * 1024 * 1024;
 const READ_TIMEOUT_MS = 60_000;
@@ -52,14 +59,21 @@ const denied = (c: Context, message: string) =>
 
 /**
  * A Response refusing the batch, or undefined when every line of its input
- * file names a model in `allowed`. `providerOption` carries the pool
- * credential the batch is about to be created with.
+ * file names a model in `allowed` (null: any model). `providerOption`
+ * carries the pool credential the batch is about to be created with.
+ *
+ * With `checkRefs` (#343 object isolation), the provider object ids each
+ * line's body references (psVirtualKeys/objects.ts collectRefs: files,
+ * previous responses, vector stores, ...) are collected and handed to it
+ * once the whole file is read; its Response refuses the batch. More than
+ * MAX_REFS ids, or a line that is not JSON, refuses it too.
  */
 export async function batchInputDenied(
   c: Context,
   providerOption: Options,
   requestBody: unknown,
-  allowed: string[]
+  allowed: string[] | null,
+  checkRefs?: (ids: Set<string>) => Promise<Response | undefined>
 ): Promise<Response | undefined> {
   // What goes upstream: the body with the target's override_params on top
   // (RequestContext.params), so an override cannot swap the file checked.
@@ -77,43 +91,71 @@ export async function batchInputDenied(
       ),
       400
     );
+  const refs = new Set<string>();
+  // A refusal for allowed_models answers 403 as before; one for references
+  // that cannot be checked, 400.
+  let unverifiable = false;
   try {
     let line = 0;
     let bad: string | undefined;
     await forEachLine(c, providerOption, fileId, (text) => {
       line++;
       if (!text.trim()) return true;
-      let model: unknown;
+      let body: any;
       try {
-        model = JSON.parse(text)?.body?.model;
+        body = JSON.parse(text)?.body;
       } catch {
         bad = `Line ${line} of the batch input file is not JSON`;
+        unverifiable = allowed === null;
         return false;
       }
-      if (typeof model !== 'string' || !model) {
-        bad = `Line ${line} of the batch input file names no model`;
-        return false;
+      if (allowed !== null) {
+        const model: unknown = body?.model;
+        if (typeof model !== 'string' || !model) {
+          bad = `Line ${line} of the batch input file names no model`;
+          return false;
+        }
+        if (!modelAllowed(allowed, model)) {
+          bad = `Model "${model.slice(0, 200)}" (line ${line} of the batch input file) is not allowed for this virtual key`;
+          return false;
+        }
       }
-      if (!modelAllowed(allowed, model)) {
-        bad = `Model "${model.slice(0, 200)}" (line ${line} of the batch input file) is not allowed for this virtual key`;
-        return false;
+      if (checkRefs) {
+        try {
+          collectRefs(body, refs);
+        } catch (e: any) {
+          unverifiable = true;
+          bad = `Line ${line} of the batch input file cannot be checked: ${String(e?.message ?? e)}`;
+          return false;
+        }
       }
       return true;
     });
-    return bad === undefined ? undefined : denied(c, bad);
+    if (bad !== undefined)
+      return unverifiable
+        ? c.json(
+            errorBody(
+              bad,
+              'invalid_request_error',
+              'virtual_key_object_refs_unverified'
+            ),
+            400
+          )
+        : denied(c, bad);
   } catch (e: any) {
     console.warn(
       `[PS virtual keys] batch input file not verified: ${String(e?.message ?? e).slice(0, 200)}`
     );
     return c.json(
       errorBody(
-        "The batch input file could not be read to check it against the virtual key's allowed_models",
+        'The batch input file could not be read to check it for this virtual key',
         'server_error',
         'virtual_key_batch_input_unverified'
       ),
       502
     );
   }
+  return checkRefs ? checkRefs(refs) : undefined;
 }
 
 /** Streams the file's content line by line until `visit` returns false. */

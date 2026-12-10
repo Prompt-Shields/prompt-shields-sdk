@@ -70,6 +70,7 @@ TENANT_TABLES: dict[str, str] = {
     "inference_credentials": "tenant_id",
     "virtual_keys": "tenant_id",
     "virtual_key_credentials": "tenant_id",
+    "virtual_key_objects": "tenant_id",
     "tenant_oidc_configs": "tenant_id",
     "oidc_login_states": "tenant_id",
     "scim_tokens": "tenant_id",

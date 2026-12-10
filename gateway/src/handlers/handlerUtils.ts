@@ -65,6 +65,10 @@ import {
   withPoolCredentials,
 } from '../middlewares/psVirtualKeys';
 import { batchInputDenied } from './virtualKeyBatchInput';
+import {
+  batchRefsToCheck,
+  refsDenied,
+} from '../middlewares/psVirtualKeys/objects';
 import { reportPayloadRejected } from '../middlewares/psSecurityEvents';
 import {
   isSafeUpstreamURL,
@@ -415,6 +419,8 @@ export async function tryPost(
   // A batch whose input file lines name their models: each line is checked
   // with the credential the batch would be created with.
   const batchAllowed = batchInputToCheck(c, providerOption.provider, fn);
+  // ...and the ids its lines reference must be the key's own (#343).
+  const batchRefs = batchRefsToCheck(c, providerOption.provider, fn);
   return withPoolCredentials(
     c,
     providerOption.provider,
@@ -423,12 +429,13 @@ export async function tryPost(
       const option = credential
         ? { ...providerOption, apiKey: credential.api_key }
         : providerOption;
-      if (batchAllowed) {
+      if (batchAllowed || batchRefs) {
         const denied = await batchInputDenied(
           c,
           option,
           requestBody,
-          batchAllowed
+          batchAllowed,
+          batchRefs ? (ids) => refsDenied(c, ids) : undefined
         );
         if (denied) return denied;
       }
