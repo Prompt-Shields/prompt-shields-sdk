@@ -27,6 +27,21 @@ Detector
     ``min_history_days`` days of history is not judged. Day-of-week
     seasonality is not modelled.
 
+Teams and projects (#347)
+    With ``team_project: true`` the job also judges each team's and each
+    project's daily spend (the events' ``team_id`` / ``project_id``,
+    stamped at ingest; spend no team or project claims is not grouped),
+    each against its own baseline, with the same thresholds. A team or
+    project day below ``team_project_min_spend_usd`` is not judged, so a
+    small project's noise never alerts. A team alert is not raised when
+    the same day's alerts for its projects explain it: their rises above
+    their own baselines add up to at least the team's rise. Team and
+    project alerts carry ``team_id`` / ``project_id`` (a project alert's
+    team is the one its spend was attributed to that day), and their
+    ``spend.anomaly`` events also name the team, the project and the team's
+    owners (as ``spend.team_digest`` does: principals with the ``owner``
+    role on the team), so a receiver can forward each to its owners.
+
 Thresholds
     ``tenants.settings["spend_anomaly"]`` (set with the operator tenant API)
     overrides any of `DEFAULTS`' fields; a missing or invalid value falls
@@ -50,8 +65,10 @@ Partner API
     GET  /partner/v1/spend-alerts/{alert_id}              spend-alerts:read
     POST /partner/v1/spend-alerts/{alert_id}/acknowledge  spend-alerts:acknowledge
 
-Alerts hold numbers only: no prompt content and no personal data.
-``acknowledged_by`` is the credential (``partner:<id>``), never a person.
+Alerts hold numbers only: no prompt content and no personal data. The
+``spend.anomaly`` events of team and project alerts also carry team and
+project names and the team owners' email addresses and display names
+(whom to send them to), as ``spend.team_digest`` does. ``acknowledged_by`` is the credential (``partner:<id>``), never a person.
 """
 
 from __future__ import annotations
@@ -62,19 +79,19 @@ import json
 import logging
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from db.models import AIAsset, AIUsageEvent, SpendAlert, Tenant
+from db.models import AIAsset, AIUsageEvent, Project, SpendAlert, Team, Tenant
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import String, cast, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from collector import rls, webhooks
+from collector import budget_alerts, rls, webhooks
 from collector.partner_auth import PartnerPrincipal, require_scope
 from collector.partner_registry import _audit, _enforce_rate_limit
 from collector.sanitize import BoundedJsonRoute
@@ -82,7 +99,12 @@ from collector.sanitize import BoundedJsonRoute
 logger = logging.getLogger(__name__)
 
 SETTINGS_KEY = "spend_anomaly"
+# What `group_by` (the tenant's primary series) can be.
 GROUP_BYS: tuple[str, ...] = ("use_case", "asset")
+# Extra groupings with `team_project` (#347). Projects are judged before
+# teams, so a team alert their projects explain can be left out.
+TEAM_PROJECT_GROUP_BYS: tuple[str, ...] = ("project", "team")
+ALL_GROUP_BYS: tuple[str, ...] = (*GROUP_BYS, *TEAM_PROJECT_GROUP_BYS)
 NO_USE_CASE = "(none)"
 STATUSES: tuple[str, ...] = ("open", "acknowledged")
 READ_SCOPE = webhooks.SPEND_ALERTS_SCOPE
@@ -107,6 +129,10 @@ class SpendAnomalyConfig:
     min_delta_usd: float = 1.0
     # σ is at least this fraction of the baseline.
     min_sigma_fraction: float = 0.1
+    # Also judge each team's and each project's spend (#347).
+    team_project: bool = False
+    # A team or project day below this many USD is not judged.
+    team_project_min_spend_usd: float = 10.0
 
 
 DEFAULTS = SpendAnomalyConfig()
@@ -119,11 +145,13 @@ _BOUNDS: dict[str, tuple[type, float, float]] = {
     "min_history_days": (int, 2, 90),
     "min_delta_usd": (float, 0.0, 1_000_000.0),
     "min_sigma_fraction": (float, 0.0, 10.0),
+    "team_project_min_spend_usd": (float, 0.0, 1_000_000.0),
 }
+_BOOLS = frozenset({"enabled", "team_project"})
 
 
 def _field_error(name: str, value: Any) -> str | None:
-    if name == "enabled":
+    if name in _BOOLS:
         return None if isinstance(value, bool) else "must be true or false"
     if name == "group_by":
         return None if value in GROUP_BYS else f"must be one of {list(GROUP_BYS)}"
@@ -263,9 +291,19 @@ def _day_start(day: date) -> datetime:
 async def daily_spend(
     db: AsyncSession, tenant_id: UUID, group_by: str, start: date, end: date
 ) -> dict[str, dict[date, float]]:
-    """group key -> {UTC day: summed cost} for days in [start, end]."""
+    """group key -> {UTC day: summed cost} for days in [start, end].
+
+    For ``team`` and ``project`` the key is the id stamped on the event;
+    events without one are left out."""
+    claimed = []
     if group_by == "asset":
         key = cast(AIUsageEvent.asset_id, String)
+    elif group_by == "team":
+        key = cast(AIUsageEvent.team_id, String)
+        claimed = [AIUsageEvent.team_id.is_not(None)]
+    elif group_by == "project":
+        key = cast(AIUsageEvent.project_id, String)
+        claimed = [AIUsageEvent.project_id.is_not(None)]
     else:
         key = func.coalesce(AIAsset.use_case_name, NO_USE_CASE)
     day = func.date(func.timezone("UTC", AIUsageEvent.timestamp))
@@ -279,6 +317,7 @@ async def daily_spend(
             AIUsageEvent.cost.is_not(None),
             AIUsageEvent.timestamp >= _day_start(start),
             AIUsageEvent.timestamp < _day_start(end + timedelta(days=1)),
+            *claimed,
         )
         .group_by("k", "d")
     )
@@ -286,6 +325,64 @@ async def daily_spend(
     for k, d, c in (await db.execute(stmt)).all():
         out.setdefault(k, {})[d] = float(c or 0)
     return out
+
+
+async def project_teams(
+    db: AsyncSession, tenant_id: UUID, project_ids: Sequence[str], day: date
+) -> dict[str, str]:
+    """{project id: team id} for the team each project's spend on ``day``
+    was attributed to (the one with the most spend, if the project moved
+    that day)."""
+    if not project_ids:
+        return {}
+    cost = func.sum(AIUsageEvent.cost)
+    rows = (
+        await db.execute(
+            select(AIUsageEvent.project_id, AIUsageEvent.team_id, cost.label("c"))
+            .where(
+                AIUsageEvent.tenant_id == tenant_id,
+                AIUsageEvent.project_id.in_([UUID(p) for p in project_ids]),
+                AIUsageEvent.team_id.is_not(None),
+                AIUsageEvent.cost.is_not(None),
+                AIUsageEvent.timestamp >= _day_start(day),
+                AIUsageEvent.timestamp < _day_start(day + timedelta(days=1)),
+            )
+            .group_by(AIUsageEvent.project_id, AIUsageEvent.team_id)
+            .order_by(AIUsageEvent.project_id, cost.desc(), AIUsageEvent.team_id)
+        )
+    ).all()
+    out: dict[str, str] = {}
+    for project_id, team_id, _ in rows:
+        out.setdefault(str(project_id), str(team_id))
+    return out
+
+
+async def alert_context(db: AsyncSession, tenant_id: UUID, row: SpendAlert) -> dict:
+    """What a ``spend.anomaly`` event carries besides the alert: the team
+    and project (id, current name; null when the alert is not about one)
+    and the team's owners, as ``spend.team_digest`` names them."""
+    team = project = None
+    owners: list[dict] = []
+    if row.team_id is not None:
+        name = (
+            await db.execute(
+                select(Team.name).where(Team.id == row.team_id, Team.tenant_id == tenant_id)
+            )
+        ).scalar_one_or_none()
+        team = {"id": str(row.team_id), "name": name}
+        owners = (await budget_alerts.team_owners(db, tenant_id, [str(row.team_id)])).get(
+            str(row.team_id), []
+        )
+    if row.project_id is not None:
+        name = (
+            await db.execute(
+                select(Project.name).where(
+                    Project.id == row.project_id, Project.tenant_id == tenant_id
+                )
+            )
+        ).scalar_one_or_none()
+        project = {"id": str(row.project_id), "name": name}
+    return {"team": team, "project": project, "owners": owners}
 
 
 def serialize_alert(row: SpendAlert) -> dict:
@@ -296,6 +393,8 @@ def serialize_alert(row: SpendAlert) -> dict:
         "id": str(row.id),
         "group_by": row.group_by,
         "group_key": row.group_key,
+        "team_id": str(row.team_id) if row.team_id is not None else None,
+        "project_id": str(row.project_id) if row.project_id is not None else None,
         "day": row.day.isoformat(),
         "observed_cost": float(row.observed_cost),
         "baseline_cost": row.baseline_cost,
@@ -316,10 +415,23 @@ class TenantRun:
     tenant_id: str
     day: str
     group_by: str
+    # Every grouping judged: `group_by`, then `project` and `team` with
+    # `team_project`.
+    group_bys: list[str] = field(default_factory=list)
     groups_checked: int = 0
     alerts_created: int = 0
+    # Team alerts left out because the team's projects' alerts explain them.
+    alerts_suppressed: int = 0
     webhooks_queued: int = 0
     skipped: str | None = None
+
+
+def group_bys_for(cfg: SpendAnomalyConfig) -> list[str]:
+    """The groupings a run judges, in order."""
+    out = [cfg.group_by]
+    if cfg.team_project:
+        out += [g for g in TEAM_PROJECT_GROUP_BYS if g not in out]
+    return out
 
 
 async def run_tenant(
@@ -340,57 +452,110 @@ async def run_tenant(
             await db.execute(select(Tenant.settings).where(Tenant.id == tenant_id))
         ).scalar_one_or_none()
         cfg = config_for(tenant_settings)
-    result = TenantRun(tenant_id=str(tenant_id), day=day.isoformat(), group_by=cfg.group_by)
+    result = TenantRun(
+        tenant_id=str(tenant_id),
+        day=day.isoformat(),
+        group_by=cfg.group_by,
+        group_bys=group_bys_for(cfg),
+    )
     if not cfg.enabled:
         result.skipped = "disabled"
         return result
     start = day - timedelta(days=cfg.baseline_days)
-    spend = await daily_spend(db, tenant_id, cfg.group_by, start, day)
-    for key in sorted(spend):
-        by_day = spend[key]
-        observed = by_day.get(day, 0.0)
-        if observed <= 0:
-            continue
-        result.groups_checked += 1
-        history = [
-            by_day.get(start + timedelta(days=i), 0.0) for i in range(cfg.baseline_days)
-        ]
-        found = detect(history, observed, cfg)
-        if found is None:
-            continue
-        values = {
-            "tenant_id": tenant_id,
-            "group_by": cfg.group_by,
-            "group_key": key,
-            "day": day,
-            "observed_cost": Decimal(str(round(observed, 6))),
-            "baseline_cost": round(found.baseline, 6),
-            "baseline_sigma": round(found.sigma, 6),
-            "z_score": round(found.z_score, 4),
-            "threshold_sigma": cfg.sigma,
-            "history_days": found.history_days,
-            "severity": found.severity,
-            "status": "open",
-            "created_at": now,
-            "updated_at": now,
-        }
-        alert_id = (
-            await db.execute(
-                pg_insert(SpendAlert)
-                .values(id=uuid4(), **values)
-                .on_conflict_do_nothing(constraint="ux_spend_alerts_group_day")
-                .returning(SpendAlert.id)
-            )
-        ).scalar_one_or_none()
-        if alert_id is None:
-            continue  # already recorded by an earlier run
-        result.alerts_created += 1
-        row = await db.get(SpendAlert, alert_id)
-        result.webhooks_queued += await webhooks.enqueue_spend_anomaly_event(
-            db, tenant_id, alert_id, serialize_alert(row), now
+    # team id -> summed rise (observed - baseline) of its projects' alerts.
+    project_rise: dict[str, float] = {}
+    for group_by in result.group_bys:
+        floor = cfg.team_project_min_spend_usd if group_by in TEAM_PROJECT_GROUP_BYS else 0.0
+        spend = await daily_spend(db, tenant_id, group_by, start, day)
+        found_by_key: dict[str, Detection] = {}
+        for key in sorted(spend):
+            by_day = spend[key]
+            observed = by_day.get(day, 0.0)
+            if observed <= 0 or observed < floor:
+                continue
+            result.groups_checked += 1
+            history = [
+                by_day.get(start + timedelta(days=i), 0.0) for i in range(cfg.baseline_days)
+            ]
+            found = detect(history, observed, cfg)
+            if found is not None:
+                found_by_key[key] = found
+        teams = (
+            await project_teams(db, tenant_id, sorted(found_by_key), day)
+            if group_by == "project"
+            else {}
         )
+        for key, found in found_by_key.items():
+            team_id = project_id = None
+            if group_by == "project":
+                project_id = UUID(key)
+                if key in teams:
+                    team_id = UUID(teams[key])
+                    rise = found.observed - found.baseline
+                    project_rise[teams[key]] = project_rise.get(teams[key], 0.0) + rise
+            elif group_by == "team":
+                # Explained by its projects' alerts (counted even when those
+                # were recorded by an earlier run, so a re-run agrees).
+                if project_rise.get(key, 0.0) >= found.observed - found.baseline:
+                    result.alerts_suppressed += 1
+                    continue
+                team_id = UUID(key)
+            await _record_alert(
+                db, tenant_id, day, cfg, group_by, key, found, team_id, project_id, now, result
+            )
     await db.commit()
     return result
+
+
+async def _record_alert(
+    db: AsyncSession,
+    tenant_id: UUID,
+    day: date,
+    cfg: SpendAnomalyConfig,
+    group_by: str,
+    key: str,
+    found: Detection,
+    team_id: UUID | None,
+    project_id: UUID | None,
+    now: datetime,
+    result: TenantRun,
+) -> None:
+    """Insert the alert unless (tenant, group, day) already has one, and
+    queue its webhook only if it is new."""
+    values = {
+        "tenant_id": tenant_id,
+        "group_by": group_by,
+        "group_key": key,
+        "team_id": team_id,
+        "project_id": project_id,
+        "day": day,
+        "observed_cost": Decimal(str(round(found.observed, 6))),
+        "baseline_cost": round(found.baseline, 6),
+        "baseline_sigma": round(found.sigma, 6),
+        "z_score": round(found.z_score, 4),
+        "threshold_sigma": cfg.sigma,
+        "history_days": found.history_days,
+        "severity": found.severity,
+        "status": "open",
+        "created_at": now,
+        "updated_at": now,
+    }
+    alert_id = (
+        await db.execute(
+            pg_insert(SpendAlert)
+            .values(id=uuid4(), **values)
+            .on_conflict_do_nothing(constraint="ux_spend_alerts_group_day")
+            .returning(SpendAlert.id)
+        )
+    ).scalar_one_or_none()
+    if alert_id is None:
+        return  # already recorded by an earlier run
+    result.alerts_created += 1
+    row = await db.get(SpendAlert, alert_id)
+    context = await alert_context(db, tenant_id, row)
+    result.webhooks_queued += await webhooks.enqueue_spend_anomaly_event(
+        db, tenant_id, alert_id, serialize_alert(row), now, context=context
+    )
 
 
 def days_to_check(now: datetime, days: int = 1, day: date | None = None) -> list[date]:
@@ -459,6 +624,8 @@ _READ = Depends(require_scope(READ_SCOPE))
 _ACK = Depends(require_scope(ACK_SCOPE))
 _SINCE = Query(default=None, description="First day to include (UTC)")
 _UNTIL = Query(default=None, description="Last day to include (UTC)")
+_TEAM = Query(default=None, description="Alerts about this team or one of its projects")
+_PROJECT = Query(default=None, description="Alerts about this project")
 
 
 def _problem(status: int, title: str, detail: str) -> HTTPException:
@@ -484,6 +651,9 @@ async def list_spend_alerts(
     severity: Literal["warning", "critical"] | None = None,
     since: date | None = _SINCE,
     until: date | None = _UNTIL,
+    group_by: Literal["use_case", "asset", "team", "project"] | None = None,
+    team_id: UUID | None = _TEAM,
+    project_id: UUID | None = _PROJECT,
     limit: int = Query(default=100, ge=1, le=500),
     principal: PartnerPrincipal = _READ,
 ):
@@ -498,6 +668,12 @@ async def list_spend_alerts(
         stmt = stmt.where(SpendAlert.day >= since)
     if until:
         stmt = stmt.where(SpendAlert.day <= until)
+    if group_by:
+        stmt = stmt.where(SpendAlert.group_by == group_by)
+    if team_id:
+        stmt = stmt.where(SpendAlert.team_id == team_id)
+    if project_id:
+        stmt = stmt.where(SpendAlert.project_id == project_id)
     rows = (
         await db.execute(
             stmt.order_by(SpendAlert.day.desc(), SpendAlert.created_at.desc(), SpendAlert.id)

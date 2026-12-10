@@ -663,19 +663,26 @@ export interface ListRiskReviewsParams {
 
 // Spend anomaly alerts (/partner/v1/spend-alerts).
 
-export type SpendAlertGroupBy = OpenString<'use_case' | 'asset'>;
+/** `team` and `project` only when the tenant's `teamProject` setting is on. */
+export type SpendAlertGroupBy = OpenString<'use_case' | 'asset' | 'team' | 'project'>;
+/** The tenant's primary series (`SpendAnomalySettings.groupBy`). */
+export type SpendAnomalyGroupBy = OpenString<'use_case' | 'asset'>;
 export type SpendAlertSeverity = OpenString<'warning' | 'critical'>;
 export type SpendAlertStatus = OpenString<'open' | 'acknowledged'>;
 
 /**
- * One UTC day whose spend for a use case or asset was far above its EWMA
- * baseline. Amounts are USD.
+ * One UTC day whose spend for a use case, asset, team or project was far
+ * above its EWMA baseline. Amounts are USD.
  */
 export interface SpendAlert {
   id: string;
   groupBy: SpendAlertGroupBy;
-  /** The use case name (`(none)` for assets without one), or the asset id. */
+  /** The use case name (`(none)` for assets without one), the asset id, the team id or the project id. */
   groupKey: string;
+  /** The team, for `team` and `project` alerts (the team the project's spend was attributed to that day). */
+  teamId: string | null;
+  /** The project, for `project` alerts. */
+  projectId: string | null;
   /** UTC day, `YYYY-MM-DD`. */
   day: string;
   /** The day's spend. */
@@ -714,6 +721,11 @@ export interface ListSpendAlertsParams {
   since?: string;
   /** Last UTC day to include, `YYYY-MM-DD`. */
   until?: string;
+  groupBy?: SpendAlertGroupBy;
+  /** Alerts about this team or one of its projects. */
+  teamId?: string;
+  /** Alerts about this project. */
+  projectId?: string;
   /** 1 to 500. Server default is 100. */
   limit?: number;
 }
@@ -836,7 +848,7 @@ export interface SpendAnomalySettings {
   /** Default true. */
   enabled?: boolean;
   /** Default `use_case`. */
-  groupBy?: SpendAlertGroupBy;
+  groupBy?: SpendAnomalyGroupBy;
   /** EWMA smoothing factor, 0.01 to 1. Default 0.3. */
   alpha?: number;
   /** Alert at this many standard deviations above the baseline (0.5 to 20, default 3); 2x is `critical`. */
@@ -849,6 +861,10 @@ export interface SpendAnomalySettings {
   minDeltaUsd?: number;
   /** The standard deviation used is at least this fraction of the baseline. Default 0.1. */
   minSigmaFraction?: number;
+  /** Also judge each team's and each project's spend. Default false. */
+  teamProject?: boolean;
+  /** A team or project day with less spend (USD) is not judged. Default 10. */
+  teamProjectMinSpendUsd?: number;
 }
 
 // Provider admin credentials (/partner/v1/provider-credentials and

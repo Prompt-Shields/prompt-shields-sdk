@@ -144,6 +144,27 @@ class TestConfig:
         ]
         assert sa.settings_errors([1]) == ["settings.spend_anomaly must be an object"]
 
+    def test_team_project_fields(self):
+        assert DEFAULTS.team_project is False
+        cfg = config_for(
+            {"spend_anomaly": {"team_project": True, "team_project_min_spend_usd": 25}}
+        )
+        assert cfg.team_project is True and cfg.team_project_min_spend_usd == 25.0
+        assert config_for({"spend_anomaly": {"team_project": "yes"}}).team_project is False
+        assert sa.settings_errors({"team_project": True, "team_project_min_spend_usd": 0}) == []
+        assert sa.settings_errors({"team_project": 1, "team_project_min_spend_usd": -1}) == [
+            "settings.spend_anomaly.team_project must be true or false",
+            "settings.spend_anomaly.team_project_min_spend_usd must be between 0 and 1e+06",
+        ]
+        # team and project are extra groupings, not a primary `group_by`.
+        assert sa.settings_errors({"group_by": "team"}) != []
+
+
+def test_group_bys_judge_projects_before_teams():
+    assert sa.group_bys_for(DEFAULTS) == ["use_case"]
+    on = replace(DEFAULTS, team_project=True, group_by="asset")
+    assert sa.group_bys_for(on) == ["asset", "project", "team"]
+
 
 def test_days_to_check_are_complete_utc_days():
     now = datetime(2026, 11, 6, 0, 30, tzinfo=UTC)
@@ -169,9 +190,19 @@ def test_openapi_schemas_match_the_serializer_and_config():
     out = sa.serialize_alert(row)
     assert set(schemas["SpendAlert"]["properties"]) == set(out)
     assert set(schemas["SpendAlert"]["required"]) == set(out)
+    assert set(schemas["SpendAlert"]["properties"]["group_by"]["enum"]) == set(sa.ALL_GROUP_BYS)
+    assert settings_schema_group_by(schemas) == list(sa.GROUP_BYS)
+    params = spec["paths"]["/partner/v1/spend-alerts"]["get"]["parameters"]
+    (group_param,) = [p for p in params if p["name"] == "group_by"]
+    assert set(group_param["schema"]["enum"]) == set(sa.ALL_GROUP_BYS)
     settings_schema = schemas["SpendAnomalySettings"]["properties"]
     assert set(settings_schema) == {f.name for f in fields(sa.SpendAnomalyConfig)}
     for name, (_, lo, hi) in sa._BOUNDS.items():
         prop = settings_schema[name]
         assert prop["minimum"] == lo and prop.get("maximum", 1_000_000.0) == hi, name
         assert prop["default"] == getattr(DEFAULTS, name), name
+    assert settings_schema["team_project"]["default"] is DEFAULTS.team_project
+
+
+def settings_schema_group_by(schemas) -> list[str]:
+    return schemas["SpendAnomalySettings"]["properties"]["group_by"]["enum"]
