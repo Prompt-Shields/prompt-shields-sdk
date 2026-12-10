@@ -223,6 +223,13 @@ usage series and showback can be grouped by them. `vendors=("anthropic",)`
 covers them. boto3 `bedrock-runtime` calls keep vendor `bedrock` and get the
 same region and jurisdiction fields.
 
+With `PS_ANTHROPIC_COUNT_TOKENS=true`, a stream from `AnthropicVertex` or
+`AnthropicBedrock` that ended without input usage is counted exactly after it
+ends (Vertex AI `count-tokens:rawPredict`, Bedrock `CountTokens` on the
+foundation model), through your own client: the same project, region,
+endpoint and credentials as the call. `usage_source` is then `"counted"`.
+Mantle and boto3 clients are not counted.
+
 They are priced as the gateway prices them: platform model ids
 (`claude-sonnet-4-5@20250929`, `us.anthropic.claude-sonnet-4-5-20250929-v1:0`,
 inference profile ARNs) are normalised to Anthropic's, Claude is billed at

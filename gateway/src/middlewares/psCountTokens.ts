@@ -18,13 +18,35 @@
  * keeps it `estimated`, so a table price of it is still marked as priced
  * on estimated tokens.
  *
- * Only calls the gateway sent to Anthropic's own API (provider
- * `anthropic`, no custom host) are counted: the counting request goes to
- * `api.anthropic.com` with the same credential and version headers as the
- * call. The SDK does the same (`prompt_shields/count_tokens.py`).
+ * Counted calls (#388), each with no custom host, the counting request
+ * going to the same host (so the same region) as the call, with the call's
+ * own credential:
+ *
+ * - Anthropic's API (provider `anthropic`): `POST /v1/messages/count_tokens`
+ *   on `api.anthropic.com`, with the call's key and version headers.
+ * - Claude on Vertex AI (provider `vertex-ai`, a `:streamRawPredict` call to
+ *   a `publishers/anthropic` model): `POST .../publishers/anthropic/models/
+ *   count-tokens:rawPredict` in the same project and location, on the same
+ *   `<region>-aiplatform.googleapis.com` (or global) host, with the call's
+ *   OAuth access token (`Authorization: Bearer`, from the service account,
+ *   workload identity or the caller's token, whichever the call used).
+ * - Claude on Amazon Bedrock (provider `bedrock`, an
+ *   `invoke-with-response-stream` or `converse-stream` call to an
+ *   `anthropic.` model): `CountTokens`
+ *   (`POST /model/<foundation model>/count-tokens`) on the same
+ *   `bedrock-runtime.<region>` host, with the exact InvokeModel body the
+ *   call sent (base64, `input.invokeModel.body`) or its Converse messages,
+ *   system and tools (`input.converse`). It is SigV4-signed at count time
+ *   for that host and region with the credentials the call was signed
+ *   with (the request's keys, an assumed role, ...), or sent with the
+ *   call's Bedrock API key. The response field is `inputTokens`.
+ *
+ * Same flag, timeout and fallback for all three. The SDK does the same
+ * (`prompt_shields/count_tokens.py`).
  */
 
 import type { StreamSummary } from './psStreamObserver';
+import { assertAwsUrl, generateAWSHeaders } from '../utils/awsAuth';
 
 /** Context key: what to count for this call (set by tryPost). */
 export const COUNT_TARGET_KEY = 'psClaudeCountTarget';
@@ -54,10 +76,32 @@ const COUNT_HEADERS = [
 
 type Env = Record<string, unknown>;
 
+/** Call credentials for a Bedrock count, signed at count time. */
+interface AwsSigning {
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+}
+
 export interface CountTarget {
   url: string;
   headers: Record<string, string>;
   body: Record<string, unknown>;
+  /** Response field holding the count (Bedrock: `inputTokens`). */
+  field?: 'input_tokens' | 'inputTokens';
+  /** Bedrock with AWS credentials: SigV4-signed for `url` at count time. */
+  aws?: AwsSigning;
+}
+
+/** The provider options a count may use (tryPost's providerOption). */
+export interface CountProviderOptions {
+  awsAuthType?: string;
+  awsRegion?: string;
+  awsAccessKeyId?: string;
+  awsSecretAccessKey?: string;
+  awsSessionToken?: string;
+  foundationModel?: string;
 }
 
 export function countTokensEnabled(env: Env | undefined): boolean {
@@ -73,47 +117,44 @@ export function countTimeoutMs(env: Env | undefined): number {
   return Math.min(Math.floor(n), MAX_TIMEOUT_MS);
 }
 
-/**
- * The counting request for an upstream call, or undefined when the call is
- * not a streamed Messages call to Anthropic's own API.
- */
-export function countTargetOf(
-  provider: string | undefined,
-  customHost: string | undefined,
-  url: string,
+function parseSentBody(options: { body?: unknown } | undefined): any {
+  if (typeof options?.body !== 'string') return undefined;
+  try {
+    const sent = JSON.parse(options.body);
+    return sent && typeof sent === 'object' && !Array.isArray(sent)
+      ? sent
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function copyHeaders(from: unknown, names: string[]): Record<string, string> {
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+  };
+  for (const [k, v] of Object.entries(
+    (from ?? {}) as Record<string, unknown>
+  )) {
+    const key = k.toLowerCase();
+    if (names.includes(key) && typeof v === 'string' && v) headers[key] = v;
+  }
+  return headers;
+}
+
+function anthropicTarget(
+  parsed: URL,
   options: { headers?: unknown; body?: unknown } | undefined
 ): CountTarget | undefined {
-  if (provider !== 'anthropic' || customHost) return undefined;
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return undefined;
-  }
   if (parsed.origin !== ANTHROPIC_ORIGIN) return undefined;
   if (!/\/messages\/?$/.test(parsed.pathname)) return undefined;
-  if (typeof options?.body !== 'string') return undefined;
-  let sent: any;
-  try {
-    sent = JSON.parse(options.body);
-  } catch {
-    return undefined;
-  }
-  if (!sent || typeof sent !== 'object' || sent.stream !== true)
-    return undefined;
+  const sent = parseSentBody(options);
+  if (!sent || sent.stream !== true) return undefined;
   if (typeof sent.model !== 'string' || !Array.isArray(sent.messages))
     return undefined;
   const body: Record<string, unknown> = {};
   for (const f of COUNT_FIELDS) if (sent[f] !== undefined) body[f] = sent[f];
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
-  };
-  const from = (options.headers ?? {}) as Record<string, unknown>;
-  for (const [k, v] of Object.entries(from)) {
-    const key = k.toLowerCase();
-    if (COUNT_HEADERS.includes(key) && typeof v === 'string' && v)
-      headers[key] = v;
-  }
+  const headers = copyHeaders(options?.headers, COUNT_HEADERS);
   if (!headers['x-api-key'] && !headers['authorization']) return undefined;
   parsed.pathname = parsed.pathname.replace(
     /\/messages\/?$/,
@@ -121,6 +162,185 @@ export function countTargetOf(
   );
   parsed.search = '';
   return { url: parsed.toString(), headers, body };
+}
+
+// `<region>-aiplatform.googleapis.com`, or the global endpoint.
+const VERTEX_HOST = /^(?:([a-z0-9-]{1,63})-)?aiplatform\.googleapis\.com$/;
+const VERTEX_STREAM_PATH =
+  /^\/(v1|v1beta1)\/projects\/([A-Za-z0-9.:_-]{1,128})\/locations\/([a-z0-9-]{1,63})\/publishers\/anthropic\/models\/([A-Za-z0-9._@-]{1,256}):streamRawPredict$/;
+
+/**
+ * Claude on Vertex AI: `count-tokens:rawPredict` in the call's project and
+ * location, on the call's host, with the call's access token. The model
+ * goes in the body (Vertex takes it there for counting).
+ */
+function vertexTarget(
+  parsed: URL,
+  options: { headers?: unknown; body?: unknown } | undefined
+): CountTarget | undefined {
+  if (parsed.protocol !== 'https:' || parsed.port || parsed.username)
+    return undefined;
+  const host = VERTEX_HOST.exec(parsed.hostname);
+  const path = VERTEX_STREAM_PATH.exec(parsed.pathname);
+  if (!host || !path) return undefined;
+  const [, version, project, location, model] = path;
+  // The host's region is the path's location (the global host serves
+  // `locations/global` only): never count in another region.
+  if ((host[1] ?? 'global') !== location) return undefined;
+  const sent = parseSentBody(options);
+  if (!sent || !Array.isArray(sent.messages)) return undefined;
+  const body: Record<string, unknown> = { model };
+  for (const f of COUNT_FIELDS)
+    if (f !== 'model' && sent[f] !== undefined) body[f] = sent[f];
+  if (typeof sent.anthropic_version === 'string')
+    body.anthropic_version = sent.anthropic_version;
+  const headers = copyHeaders(options?.headers, [
+    'authorization',
+    'anthropic-beta',
+  ]);
+  if (!/^Bearer \S+$/.test(headers['authorization'] ?? '')) return undefined;
+  return {
+    url: `${parsed.origin}/${version}/projects/${project}/locations/${location}/publishers/anthropic/models/count-tokens:rawPredict`,
+    headers,
+    body,
+  };
+}
+
+// Cross-region inference profile prefixes (bedrock/utils BEDROCK_PROFILE_PREFIX).
+const BEDROCK_PROFILE_PREFIX =
+  /^(us\.|us-gov\.|eu\.|apac\.|au\.|ca\.|jp\.|in\.|global\.)/;
+const BEDROCK_HOST = /^bedrock-runtime\.([a-z0-9-]{1,30})\./;
+const BEDROCK_STREAM_PATH =
+  /^\/model\/([^/]+)\/(invoke-with-response-stream|converse-stream)$/;
+const CLAUDE_FOUNDATION_MODEL = /^anthropic\.[A-Za-z0-9._:-]{1,200}$/;
+
+/**
+ * The foundation model CountTokens takes for a Bedrock model id, inference
+ * profile id or ARN (counts are per model, not per profile or region), or
+ * undefined when it is not a Claude model.
+ */
+export function bedrockFoundationModel(
+  model: string,
+  foundationModel?: string
+): string | undefined {
+  let id = model;
+  if (id.startsWith('arn:')) {
+    if (/:(foundation-model|inference-profile)\//.test(id))
+      id = id.split('/').pop() ?? '';
+    // An application inference profile: the model it resolved to.
+    else if (foundationModel) id = foundationModel;
+    else return undefined;
+  }
+  if (id.startsWith('arn:')) id = id.split('/').pop() ?? '';
+  id = id.replace(BEDROCK_PROFILE_PREFIX, '');
+  return CLAUDE_FOUNDATION_MODEL.test(id) ? id : undefined;
+}
+
+/**
+ * Claude on Bedrock: CountTokens on the call's host and region, for the
+ * InvokeModel body or Converse input the call sent, with the call's
+ * credentials (SigV4 at count time, or its Bedrock API key).
+ */
+function bedrockTarget(
+  parsed: URL,
+  options: { headers?: unknown; body?: unknown } | undefined,
+  providerOption: CountProviderOptions | undefined,
+  env: Env | undefined
+): CountTarget | undefined {
+  if (!providerOption) return undefined;
+  try {
+    assertAwsUrl(parsed.toString(), env);
+  } catch {
+    return undefined;
+  }
+  const host = BEDROCK_HOST.exec(parsed.hostname);
+  const path = BEDROCK_STREAM_PATH.exec(parsed.pathname);
+  if (!host || !path) return undefined;
+  const region = host[1];
+  // Signed for the region the call was sent to, and only that one.
+  if ((providerOption.awsRegion || 'us-east-1') !== region) return undefined;
+  let model: string;
+  try {
+    model = decodeURIComponent(path[1]);
+  } catch {
+    return undefined;
+  }
+  const foundation = bedrockFoundationModel(
+    model,
+    providerOption.foundationModel
+  );
+  if (!foundation) return undefined;
+  if (typeof options?.body !== 'string') return undefined;
+  const sent = parseSentBody(options);
+  if (!sent || !Array.isArray(sent.messages)) return undefined;
+  let input: Record<string, unknown>;
+  if (path[2] === 'invoke-with-response-stream') {
+    // The exact InvokeModel body the call sent.
+    input = {
+      invokeModel: { body: Buffer.from(options.body).toString('base64') },
+    };
+  } else {
+    const converse: Record<string, unknown> = {};
+    for (const f of [
+      'messages',
+      'system',
+      'toolConfig',
+      'additionalModelRequestFields',
+    ])
+      if (sent[f] !== undefined) converse[f] = sent[f];
+    input = { converse };
+  }
+  const target: CountTarget = {
+    url: `${parsed.origin}/model/${encodeURIComponent(foundation)}/count-tokens`,
+    headers: { 'content-type': 'application/json' },
+    body: { input },
+    field: 'inputTokens',
+  };
+  if (providerOption.awsAuthType === 'apiKey') {
+    const auth = copyHeaders(options.headers, ['authorization'])[
+      'authorization'
+    ];
+    if (!auth || !/^Bearer \S+$/.test(auth)) return undefined;
+    target.headers['authorization'] = auth;
+    return target;
+  }
+  if (!providerOption.awsAccessKeyId || !providerOption.awsSecretAccessKey)
+    return undefined;
+  target.aws = {
+    region,
+    accessKeyId: providerOption.awsAccessKeyId,
+    secretAccessKey: providerOption.awsSecretAccessKey,
+    ...(providerOption.awsSessionToken && {
+      sessionToken: providerOption.awsSessionToken,
+    }),
+  };
+  return target;
+}
+
+/**
+ * The counting request for an upstream call, or undefined when the call is
+ * not a streamed Claude call this counts (see the module doc).
+ */
+export function countTargetOf(
+  provider: string | undefined,
+  customHost: string | undefined,
+  url: string,
+  options: { headers?: unknown; body?: unknown } | undefined,
+  providerOption?: CountProviderOptions,
+  env?: Env
+): CountTarget | undefined {
+  if (customHost) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (provider === 'anthropic') return anthropicTarget(parsed, options);
+  if (provider === 'vertex-ai') return vertexTarget(parsed, options);
+  if (provider === 'bedrock')
+    return bedrockTarget(parsed, options, providerOption, env);
+  return undefined;
 }
 
 /**
@@ -133,11 +353,19 @@ export function recordCountTarget(
   provider: string | undefined,
   customHost: string | undefined,
   url: string,
-  options: { headers?: unknown; body?: unknown } | undefined
+  options: { headers?: unknown; body?: unknown } | undefined,
+  providerOption?: CountProviderOptions
 ): void {
   try {
     if (!countTokensEnabled(env)) return;
-    const target = countTargetOf(provider, customHost, url, options);
+    const target = countTargetOf(
+      provider,
+      customHost,
+      url,
+      options,
+      providerOption,
+      env
+    );
     // Cleared for a target that is not counted, so a failed-over call is
     // not counted against an earlier target's request.
     c.set(COUNT_TARGET_KEY, target);
@@ -147,13 +375,14 @@ export function recordCountTarget(
 }
 
 /**
- * Anthropic's exact input count for `target`, or undefined on any failure
- * or after `timeoutMs` (the request is then aborted).
+ * The provider's exact input count for `target`, or undefined on any
+ * failure or after `timeoutMs` (the request is then aborted).
  */
 export async function countInputTokens(
   target: CountTarget,
   timeoutMs: number,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  env?: Env
 ): Promise<number | undefined> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -164,10 +393,27 @@ export async function countInputTokens(
     }, timeoutMs);
   });
   const count = (async () => {
+    const body = JSON.stringify(target.body);
+    let headers = target.headers;
+    if (target.aws) {
+      // Signed for the call's own host and region (assertAwsUrl inside).
+      headers = await generateAWSHeaders(
+        body,
+        { ...target.headers },
+        target.url,
+        'POST',
+        'bedrock',
+        target.aws.region,
+        target.aws.accessKeyId,
+        target.aws.secretAccessKey,
+        target.aws.sessionToken,
+        env as Record<string, any> | undefined
+      );
+    }
     const res = await fetchImpl(target.url, {
       method: 'POST',
-      headers: target.headers,
-      body: JSON.stringify(target.body),
+      headers,
+      body,
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -175,7 +421,7 @@ export async function countInputTokens(
       return undefined;
     }
     const json: any = await res.json();
-    const n = json?.input_tokens;
+    const n = json?.[target.field ?? 'input_tokens'];
     return typeof n === 'number' && Number.isInteger(n) && n >= 0
       ? n
       : undefined;
@@ -188,7 +434,7 @@ export async function countInputTokens(
 }
 
 /**
- * Replaces an estimated input count with Anthropic's exact one when
+ * Replaces an estimated input count with the provider's exact one when
  * counting is on and the call was recorded for it. Returns the summary
  * (mutated); on any failure it is returned as it was.
  */
@@ -202,7 +448,12 @@ export async function withExactInputCount(
     if (!summary.inputEstimated || !countTokensEnabled(env)) return summary;
     const target: CountTarget | undefined = c.get(COUNT_TARGET_KEY);
     if (!target) return summary;
-    const n = await countInputTokens(target, countTimeoutMs(env), fetchImpl);
+    const n = await countInputTokens(
+      target,
+      countTimeoutMs(env),
+      fetchImpl,
+      env
+    );
     if (n === undefined) return summary;
     summary.tokens_in = n;
     summary.inputEstimated = false;

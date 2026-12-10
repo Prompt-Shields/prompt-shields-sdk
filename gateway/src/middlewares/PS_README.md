@@ -317,8 +317,30 @@ count times out after `PS_ANTHROPIC_COUNT_TOKENS_TIMEOUT_MS` (default 2000,
 at most 30000) and is not retried; on any failure the estimate stands.
 `usage_source` is then `counted` when every other count is the provider's,
 else still `estimated`. Budgets, rate limits, metrics and spans that wait for
-the stream summary wait for the count too (at most the timeout). Vertex AI
-and Bedrock Claude are not counted.
+the stream summary wait for the count too (at most the timeout).
+
+The same flag counts Claude on Vertex AI and Bedrock (#388), always on the
+host (so the region) the call went to and with the call's own credential:
+
+- provider `vertex-ai`, a `:streamRawPredict` call to a `publishers/anthropic`
+  model: `POST .../publishers/anthropic/models/count-tokens:rawPredict` in the
+  call's project and location, on the call's `<region>-aiplatform` (or
+  global) host, with the call's `Authorization: Bearer` access token (service
+  account, workload identity or the caller's token);
+- provider `bedrock`, an `invoke-with-response-stream` or `converse-stream`
+  call to an `anthropic.` model: `CountTokens`
+  (`POST /model/<foundation model>/count-tokens`) on the call's
+  `bedrock-runtime.<region>` host, for the exact InvokeModel body the call
+  sent (`input.invokeModel`) or its Converse messages, system, tools and
+  additional fields (`input.converse`). It is SigV4-signed for that host and
+  region with the credentials the call was signed with (request keys or an
+  assumed role), or sent with the call's Bedrock API key. Inference profiles
+  are counted on their foundation model; an application inference profile
+  only when the gateway resolved its model for the call.
+
+No count is made for a custom host, a host whose region differs from the
+call's location or `aws_region`, a non-AWS host, or a call without a usable
+credential.
 
 Fire-and-forget and fail-open — never affects the response. Only POST traffic is
 reported. The original `psTelemetryMiddleware` (`beforeRequest`/`afterResponse`)
