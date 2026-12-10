@@ -521,6 +521,7 @@ const UNMAPPED_SCHEMAS = new Set([
   'VirtualKeyResolution',
   'VirtualKeyRateLimits',
   'VirtualKeyBudget',
+  'VirtualKeyTags',
 ]);
 
 interface Operation {

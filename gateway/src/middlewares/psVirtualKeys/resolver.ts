@@ -18,12 +18,14 @@
  *
  * The answer also carries the key's own `rate_limits` and `budget` (#343),
  * checked here; one the gateway cannot read makes the answer malformed, so
- * the call fails closed rather than running without the key's limits.
+ * the call fails closed rather than running without the key's limits. The
+ * same holds for the key's cost `tags` (#347, ./tags.ts).
  */
 import { isPlainHttpHostAllowed } from '../policyPull/puller';
 import { Budget, parseVirtualKeyBudget } from '../psBudget/config';
 import { upstreamFetch } from '../../utils/fetch';
 import type { PoolCredential } from './pool';
+import { parseVirtualKeyTags } from './tags';
 
 export const KEY_PREFIX = 'ps-vk-';
 export const MAX_CACHE_SECONDS = 30;
@@ -52,6 +54,13 @@ export interface VirtualKeyInfo {
    * budgets.
    */
   budget: Budget | null;
+  /**
+   * Cost tags pinned on the key (#347): stamped on X-PS-Tags over the
+   * caller's (./tags.ts). Null: none.
+   */
+  tags: Record<string, string> | null;
+  /** Whether the caller's own X-PS-Tags are merged in (default true). */
+  allow_caller_tags: boolean;
 }
 
 export const RATE_LIMIT_KINDS = ['rpm', 'tpm', 'tpd', 'concurrency'] as const;
@@ -248,6 +257,13 @@ export function parseResolution(body: any): {
       throw new ResolutionError('malformed resolution');
     }
   }
+  const tags = parseVirtualKeyTags(vk.tags);
+  if (tags === undefined) throw new ResolutionError('malformed resolution');
+  if (
+    vk.allow_caller_tags !== undefined &&
+    typeof vk.allow_caller_tags !== 'boolean'
+  )
+    throw new ResolutionError('malformed resolution');
   return {
     resolution: {
       active: true,
@@ -263,6 +279,8 @@ export function parseResolution(body: any): {
         expires_at: str(vk.expires_at),
         rate_limits: rateLimits,
         budget,
+        tags,
+        allow_caller_tags: vk.allow_caller_tags !== false,
       },
       credentials,
     },
