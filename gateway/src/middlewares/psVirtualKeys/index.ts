@@ -34,7 +34,12 @@
  *    credential in tryPost), and X-PS-Team / X-PS-Project are set from
  *    the key's binding, replacing whatever the caller declared (removed
  *    when the key has none), so rate limits, budgets, guardrails and
- *    telemetry attribute the call to the key's team and project. The
+ *    telemetry attribute the call to the key's team and project. Cost tags
+ *    pinned on the key (#347) are stamped on X-PS-Tags the same way: the
+ *    key's tags win over the caller's, whose other tags are merged in after
+ *    them, or dropped when the key has `allow_caller_tags: false`
+ *    (./tags.ts), so `tag:<key>` budgets, telemetry, rollups and showback
+ *    see the key's tags whatever the caller sends. The
  *    resolution is kept on the context (VIRTUAL_KEY_CONTEXT), never in a
  *    header.
  * 5. Per target, in tryPost (handlers/handlerUtils.ts): the model actually
@@ -92,6 +97,7 @@ import {
   VirtualKeyResolver,
 } from './resolver';
 import { modelAllowed, PoolCredential, poolState, PoolState } from './pool';
+import { virtualKeyTagsHeader } from './tags';
 import {
   CONFIG_CREDENTIAL_PLACEHOLDER,
   virtualKeyConfig,
@@ -328,7 +334,7 @@ export function psVirtualKeys(resolver: VirtualKeyResolver = defaultResolver) {
 /**
  * The request headers after resolution (module doc, step 4), except
  * Authorization, which the caller sets: the virtual key removed, the key id
- * for the cache scope, the key's team and project binding.
+ * for the cache scope, the key's team and project binding, its cost tags.
  */
 function rebuilt(
   headers: Headers,
@@ -347,6 +353,9 @@ function rebuilt(
     if (value) headers.set(name, value);
     else headers.delete(name);
   }
+  const tags = virtualKeyTagsHeader(virtualKey, headers.get('x-ps-tags'));
+  if (tags === undefined) headers.delete('x-ps-tags');
+  else headers.set('x-ps-tags', tags);
   return headers;
 }
 
