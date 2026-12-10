@@ -317,8 +317,42 @@ count times out after `PS_ANTHROPIC_COUNT_TOKENS_TIMEOUT_MS` (default 2000,
 at most 30000) and is not retried; on any failure the estimate stands.
 `usage_source` is then `counted` when every other count is the provider's,
 else still `estimated`. Budgets, rate limits, metrics and spans that wait for
-the stream summary wait for the count too (at most the timeout). Vertex AI
-and Bedrock Claude are not counted.
+the stream summary wait for the count too (at most the timeout).
+
+The same flag counts Claude on Vertex AI and Bedrock (#388), always on the
+host (so the region) the call went to and with the call's own credential:
+
+- provider `vertex-ai`, a `:streamRawPredict` call to a `publishers/anthropic`
+  model: `POST .../publishers/anthropic/models/count-tokens:rawPredict` in the
+  call's project and location, on the call's `<region>-aiplatform` (or
+  global) host, with the call's `Authorization: Bearer` access token (service
+  account, workload identity or the caller's token);
+- provider `bedrock`, an `invoke-with-response-stream` or `converse-stream`
+  call to an `anthropic.` model: `CountTokens`
+  (`POST /model/<foundation model>/count-tokens`) on the call's
+  `bedrock-runtime.<region>` host, for the exact InvokeModel body the call
+  sent (`input.invokeModel`) or its Converse messages, system, tools and
+  additional fields (`input.converse`). It is SigV4-signed for that host and
+  region with the credentials the call was signed with (request keys or an
+  assumed role), or sent with the call's Bedrock API key. Inference profiles
+  are counted on their foundation model; an application inference profile
+  only when the gateway resolved its model for the call.
+
+Vertex AI and Bedrock are a separate opt-in:
+`PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS` lists the providers counted
+(comma-separated `anthropic`, `vertex-ai`, `bedrock`; default `anthropic`
+only). Listing a cloud platform means count calls made with the gateway's
+identities for that platform: they need IAM permission (`bedrock:CountTokens`,
+the Vertex AI predict permission on the `count-tokens` model), appear in the
+platform's audit logs and use its request quota.
+
+No count is made for a custom host, a host whose region differs from the
+call's location or `aws_region`, a non-AWS host, a call without a usable
+credential, or a request body over `PS_ANTHROPIC_COUNT_TOKENS_MAX_BODY_BYTES`
+(default 4 MiB, any provider). The count never follows a redirect. tryPost
+records only references to the call; the counting body (and a Bedrock
+signature) is built after the stream, only when the input was estimated, and
+the record is dropped as soon as the stream summary is known.
 
 Fire-and-forget and fail-open — never affects the response. Only POST traffic is
 reported. The original `psTelemetryMiddleware` (`beforeRequest`/`afterResponse`)

@@ -554,7 +554,8 @@ class _CompletionsNamespace:
                 hide_usage_chunk=hide_usage_chunk, event_hook=_event_hook,
                 call_id=call_id, lazy_start=_stream_lazy_start, span=span,
                 count_request=None if _stream_lazy_start else count_tokens.count_request(
-                    self._parent._vendor, model, messages, kwargs),
+                    self._parent._vendor, model, messages,
+                    {**kwargs, "max_tokens": max_tokens}),
             ), call_id)
             if pseudo is not None:
                 stream = attach_call_id(pseudo.stream(stream), call_id)
