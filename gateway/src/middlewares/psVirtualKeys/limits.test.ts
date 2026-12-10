@@ -22,7 +22,12 @@ import {
   VirtualKeyContext,
   withPoolCredentials,
 } from './index';
-import { psRateLimit, VIRTUAL_KEY_RULE_ID } from '../psRateLimit';
+import {
+  psRateLimit,
+  tpdUnmeteredCall,
+  tpdUnmeteredPath,
+  VIRTUAL_KEY_RULE_ID,
+} from '../psRateLimit';
 import {
   resetRateLimitRuntime,
   setLocalRateLimits,
@@ -185,6 +190,71 @@ describe('psRateLimit: the key own rate_limits', () => {
     for (let i = 0; i < 3; i++) expect((await chat(app)).status).toBe(200);
     key = undefined;
     for (let i = 0; i < 3; i++) expect((await chat(app)).status).toBe(200);
+  });
+});
+
+describe('tpd: routes whose tokens no counter sees', () => {
+  test('tpdUnmeteredPath: batch and job creates however spelled; counted and routed paths pass', () => {
+    for (const path of [
+      '/v1/fine_tuning/jobs',
+      '/v1/fine_tuning/jobs/',
+      '/v1/fine_tuning//jobs',
+      '/v1/batches//',
+      '/v1/batches/x',
+      '/v1/proxy/batches',
+      '/v1/messages/batches',
+      '/v1/proxy/model-invocation-job',
+      '/v1/proxy/projects/p/locations/l/batchPredictionJobs',
+      '/v1/proxy/v2/embed-jobs',
+    ])
+      expect([path, tpdUnmeteredPath(path)]).toEqual([path, true]);
+    for (const path of [
+      '/v1/batches',
+      '/v1/batches/',
+      '/v1/batches/batch_1/cancel',
+      '/v1/fine_tuning/jobs/ftjob-1/cancel',
+      '/v1/chat/completions',
+      '/v1/proxy/chat/completions',
+      '/v1/files',
+      '/v1/feedback',
+    ])
+      expect([path, tpdUnmeteredPath(path)]).toEqual([path, false]);
+  });
+
+  test('tpdUnmeteredCall (tryPost): fine-tuning creates and proxy job writes, for a key with tpd only', async () => {
+    let key: Record<string, unknown> | undefined = {
+      id: 'vk-tpd-call',
+      rate_limits: { tpd: 1000 },
+    };
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      const r = key ? resolved(key) : undefined;
+      if (r?.active)
+        c.set(VIRTUAL_KEY_CONTEXT as any, {
+          virtualKey: r.virtualKey,
+          credentials: r.credentials,
+        } satisfies VirtualKeyContext);
+      return next();
+    });
+    app.all('*', (c) => {
+      const fn = c.req.header('x-fn') ?? 'proxy';
+      return tpdUnmeteredCall(c, fn, c.req.method) ?? c.text('ok');
+    });
+    const call = (path: string, fn: string, method = 'POST') =>
+      app.request(path, { method, headers: { 'x-fn': fn } });
+    expect((await call('/v1/fine_tuning/jobs', 'createFinetune')).status).toBe(
+      403
+    );
+    expect((await call('/v1/batches//', 'proxy')).status).toBe(403);
+    expect((await call('/v1/batches//', 'proxy', 'GET')).status).toBe(200);
+    expect((await call('/v1/proxy/chat/completions', 'proxy')).status).toBe(
+      200
+    );
+    expect((await call('/v1/batches', 'createBatch')).status).toBe(200);
+    key = { id: 'vk-tpm-call', rate_limits: { tpm: 1000 } };
+    expect((await call('/v1/fine_tuning/jobs', 'createFinetune')).status).toBe(
+      200
+    );
   });
 });
 

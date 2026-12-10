@@ -205,14 +205,58 @@ export function batchTokenChargeOf(c: {
  * is refused too; the model endpoints count every token.
  */
 export function tpdUnmeteredPath(path: string): boolean {
-  if (/^\/v1\/fine_tuning\/jobs\/?$/.test(path)) return true;
-  if (BATCH_CREATE_PATH.test(path) || RATE_LIMITED_PATHS.has(path))
+  // Charged (POST /v1/batches[/]) or routed to a handler that starts no
+  // work (batch and fine-tuning job cancels).
+  if (BATCH_CREATE_PATH.test(path)) return false;
+  if (/^\/v1\/(batches|fine_tuning\/jobs)\/[^/]+\/cancel$/.test(path))
     return false;
-  if (!isRateLimitedPath(path) || path.startsWith('/v1/prompts/')) return false;
-  const rest = path.replace(/^\/v1(\/proxy)?/, '');
-  return /batch|invocation-job|customization-job|embed-jobs|fine[_-]?tun|tuningjob/i.test(
-    rest
+  if (
+    !path.startsWith('/v1/') ||
+    isMcpProxyPath(path) ||
+    RATE_LIMITED_PATHS.has(path) ||
+    path.startsWith('/v1/prompts/')
+  )
+    return false;
+  // Every other POST (fine-tuning job creation, and whatever falls to the
+  // proxy catch-alls, odd slashes included) is tested on its path.
+  return TPD_UNMETERED_PATH.test(path.replace(/^\/v1(\/proxy)?/, ''));
+}
+
+const TPD_UNMETERED_PATH =
+  /batch|invocation-job|customization-job|embed-jobs|fine[_-]?tun|tuningjob/i;
+
+/** The 403 for a key with tpd on a call tpd cannot count (module doc). */
+export function tpdUnmeteredRefusal(c: Context): Response {
+  markRefused(c, 'rate_limit');
+  return c.json(
+    errorBody(
+      "This route starts provider work whose tokens the virtual key's tokens-per-day limit cannot count; use POST /v1/batches (OpenAI, Azure OpenAI) or a model endpoint",
+      'permission_error',
+      'virtual_key_tpd_unmetered_route'
+    ),
+    403
   );
+}
+
+/**
+ * tryPost's second check (module doc): for a key with tpd, a fine-tuning
+ * job create, or a proxy write whose path tpdUnmeteredPath refuses, gets
+ * the 403 whatever route led there; else undefined.
+ */
+export function tpdUnmeteredCall(
+  c: Context,
+  fn: string,
+  method: string
+): Response | undefined {
+  if (virtualKeyOfContext(c)?.virtualKey.rate_limits?.tpd === undefined)
+    return undefined;
+  const write = !['GET', 'DELETE'].includes(method.toUpperCase());
+  if (
+    fn === 'createFinetune' ||
+    (fn === 'proxy' && write && tpdUnmeteredPath(c.req.path))
+  )
+    return tpdUnmeteredRefusal(c);
+  return undefined;
 }
 
 /** Endpoints whose output is tokens (max_tokens counts in the estimate). */
@@ -480,17 +524,8 @@ export function psRateLimit(options: PsRateLimitOptions = {}) {
     if (
       virtualKeyOfContext(c)?.virtualKey.rate_limits?.tpd !== undefined &&
       tpdUnmeteredPath(path)
-    ) {
-      markRefused(c, 'rate_limit');
-      return c.json(
-        errorBody(
-          "This route starts provider work whose tokens the virtual key's tokens-per-day limit cannot count; use POST /v1/batches (OpenAI, Azure OpenAI) or a model endpoint",
-          'permission_error',
-          'virtual_key_tpd_unmetered_route'
-        ),
-        403
-      );
-    }
+    )
+      return tpdUnmeteredRefusal(c);
     if (!keyOnly && !isRateLimitedPath(path)) return next();
     const vars = env<Record<string, string | undefined>>(c);
     const headers = Object.fromEntries(c.req.raw.headers) as Record<

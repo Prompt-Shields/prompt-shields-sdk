@@ -1061,6 +1061,10 @@ describe('configs, realtime, batches and /v1/models (#343 remainder)', () => {
         ],
         ['/v1/messages/batches', 'anthropic', { requests: [] }],
         ['/v1/fine_tuning/jobs', 'openai', { training_file: 'file-in' }],
+        // Odd spellings fall to the proxy catch-all: refused all the same.
+        ['/v1/batches//', 'openai', BATCH],
+        ['/v1/batches/x', 'openai', BATCH],
+        ['/v1/fine_tuning//jobs', 'openai', { training_file: 'file-in' }],
       ]) {
         const res = await post(app, path, body, {
           authorization: `Bearer ${VK}`,
@@ -1157,6 +1161,11 @@ describe('configs, realtime, batches and /v1/models (#343 remainder)', () => {
       expect(
         batchLineTokens({ body: noMax }, '/v1/chat/completions', 1000)
       ).toBe(noMaxInput + 1000);
+      // The largest max field set wins.
+      const both = { ...noMax, max_tokens: 0, max_completion_tokens: 100000 };
+      expect(batchLineTokens({ body: both }, '/v1/chat/completions')).toBe(
+        Math.ceil(JSON.stringify(both).length / 4) + 100000
+      );
       // Azure OpenAI's paths have no /v1.
       expect(batchEndpoint('/chat/completions')).toBe('/v1/chat/completions');
       expect(batchEndpoint('/v1/../admin')).toBeUndefined();

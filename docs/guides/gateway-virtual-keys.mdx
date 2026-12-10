@@ -197,9 +197,9 @@ tokens are counted against it, by estimate, when the batch is created:
   with the same size limit) and estimates every line. Every line must call
   the batch's own `endpoint` (400 `virtual_key_batch_input_invalid`
   otherwise). A line's input is its whole `body` at four characters a
-  token, so tools, images, instructions and `response_format` count; on a
+  token, so tools, images (by the length of their URL or data URI), instructions and `response_format` count (tokens a provider adds server-side, such as built-in tools' prompts, are not); on a
   generative endpoint (anything but embeddings and moderations) its output
-  is its `max_tokens` (or `max_completion_tokens` / `max_output_tokens`),
+  is the largest of its `max_tokens`, `max_completion_tokens` and `max_output_tokens`,
   or, when it sets none, `PS_VIRTUAL_KEYS_BATCH_DEFAULT_OUTPUT_TOKENS`
   (default 32768, a deliberately high ceiling), times its `n`. Reading
   stops as soon as the running estimate passes what is left: 429
@@ -232,7 +232,7 @@ creation (`POST /v1/fine_tuning/jobs`), and on the pass-through proxy
 asynchronous job (`batches`, `messages/batches`, Bedrock
 `model-invocation-job` and `model-customization-jobs`, Vertex AI
 `batchPredictionJobs` and `tuningJobs`, Gemini `:batch*`, Cohere
-`embed-jobs`, fine-tunes). The match is deliberately broad; model calls
+`embed-jobs`, fine-tunes), however the path is spelled (`/v1/batches//`, `/v1/batches/x`, `/v1/fine_tuning//jobs` included; only `/v1/batches[/]` itself, which is counted, and the batch and fine-tuning job cancel routes pass). The match is deliberately broad; model calls
 through the proxy are counted per call as usual.
 
 With `allowed_models`:

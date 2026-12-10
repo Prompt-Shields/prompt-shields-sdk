@@ -24,7 +24,7 @@
  * `virtual_key_batch_input_invalid` otherwise); its input is its whole
  * `body` at four characters a token (messages, tools, images, instructions,
  * response_format alike), and on a generative endpoint its output is its
- * max_tokens / max_completion_tokens / max_output_tokens, or else
+ * largest of max_tokens / max_completion_tokens / max_output_tokens, or else
  * `PS_VIRTUAL_KEYS_BATCH_DEFAULT_OUTPUT_TOKENS` (32768 by default), times
  * `n`. What the key's tpd counter has left is read first: a counter with
  * nothing left refuses the batch before the file is read, and reading
@@ -153,13 +153,15 @@ export function batchLineTokens(
   const body = line?.body ?? {};
   const input = Math.ceil(JSON.stringify(body).length / 4);
   if (NON_GENERATIVE.has(endpoint)) return input;
-  const max = [
+  // The largest one set: a provider may honour any of them.
+  const set = [
     body?.max_tokens,
     body?.max_completion_tokens,
     body?.max_output_tokens,
   ]
     .map(safeCount)
-    .find((n) => n !== undefined);
+    .filter((n): n is number => n !== undefined);
+  const max = set.length ? Math.max(...set) : undefined;
   const n = Math.max(1, safeCount(body?.n) ?? 1);
   return input + (max ?? defaultOutput) * n;
 }

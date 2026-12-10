@@ -64,6 +64,7 @@ import {
   virtualKeyTargetDenied,
   withPoolCredentials,
 } from '../middlewares/psVirtualKeys';
+import { tpdUnmeteredCall } from '../middlewares/psRateLimit';
 import {
   batchInputDenied,
   batchTokenCharge,
@@ -413,7 +414,9 @@ export async function tryPost(
     method
   );
   if (vkDenied) return vkDenied;
-  const uncountable = batchTokensUncountable(c, providerOption.provider, fn);
+  const uncountable =
+    batchTokensUncountable(c, providerOption.provider, fn) ??
+    tpdUnmeteredCall(c, fn, method);
   if (uncountable) return uncountable;
   const replayable = !(
     requestBody instanceof ReadableStream || requestBody instanceof FormData
