@@ -1,6 +1,6 @@
 ---
 title: Cost Attribution
-description: Attribute AI spend to teams, projects, calling services and cost tags, and read it back as a monthly showback, a time series or FOCUS sub-accounts
+description: Attribute AI spend to teams, projects, calling services and cost tags, split shared spend with allocation rules, and read it back as a monthly showback, a time series or FOCUS sub-accounts
 ---
 
 # Cost Attribution
@@ -63,6 +63,50 @@ So a tag with an unbounded set of values (a request id) never multiplies the rol
 
 `cost_cents` are allocated with the largest-remainder method, so **the groups plus `unallocated` equal `total.cost_cents` to the cent**. `meta.partial` is true when the month starts before rollup retention.
 
+With `group_by=team` or `project`, the tenant's [shared-cost allocation rules](#shared-cost-allocation) are applied: `cost_usd` and `cost_cents` are after the rules, `allocated_in_usd` / `allocated_out_usd` say what they moved, and `meta.allocation` reports each rule. Pass `allocation=none` for the cost as attributed.
+
+## Shared-cost allocation
+
+Some spend is shared: a platform team's calls made for everyone, the unallocated bucket, a shared virtual key. **Allocation rules** split it across teams or projects. They are applied when showback and the FOCUS export are read; events and rollups keep the spend where it was attributed, so changing or deleting a rule restates every month it covers.
+
+Rules are managed with `/api/v1/admin/cost-allocation-rules` (scope `admin:costs`, which the `billing` role has; `admin:read` can list them) and listed for FinOps tools at `GET /partner/v1/cost/allocation-rules` (`usage:read`):
+
+```bash
+# The platform team's spend, split by the other teams' request counts
+curl -X POST "$COLLECTOR/api/v1/admin/cost-allocation-rules" \
+  -H "Authorization: Bearer $PS_ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name": "platform", "source": {"type": "team", "id": "'$PLATFORM_TEAM'"},
+       "method": "proportional", "basis": "requests", "target_type": "team"}'
+
+# Unallocated spend, 60/40 to two teams
+curl -X POST "$COLLECTOR/api/v1/admin/cost-allocation-rules" \
+  -H "Authorization: Bearer $PS_ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name": "unallocated", "position": 10, "source": {"type": "unallocated"},
+       "method": "fixed", "target_type": "team",
+       "targets": [{"id": "'$PAYMENTS'", "percent": "60"}, {"id": "'$SEARCH'", "percent": "40"}]}'
+```
+
+| Field | Meaning |
+| --- | --- |
+| `source` | The spend to move: `{"type": "team", "id"}`, `{"type": "project", "id"}`, `{"type": "unallocated"}` (spend with no team), `{"type": "service", "value"}` (a calling service) or `{"type": "tag", "key", "value"}` (a cost tag; the key must be in `settings.cost_tag_keys`, so showback and the export see the same spend) |
+| `target_type`, `targets` | `team` or `project`, and the ids that receive the spend |
+| `method` | `fixed`: each target's `percent` (up to 4 decimals, adding up to exactly 100). `proportional`: in proportion to each target's own `cost`, `requests` or `tokens` that month (`basis`, default `cost`) |
+| `position` | Lower applies first |
+| `starts`, `ends` | Optional first and last month (`YYYY-MM`, inclusive) |
+| `enabled` | A disabled rule is kept but not applied |
+
+A proportional rule without `targets` splits over every team (or project) with usage of its own that month, except the source. A team's or project's "own usage" is its spend that no rule moves.
+
+**No double counting.** Each usage row is moved by at most one rule: the first enabled rule, by `position`, whose source matches it. What a target receives is not moved again. Amounts are split in whole micro-dollars with the largest-remainder method, so the allocated parts add up to the source exactly, and the showback groups plus `unallocated` still equal the tenant's total to the cent. Request and token counts are not moved in showback.
+
+**Showback views.** In `group_by=team`, a rule with project targets credits each project's current team. In `group_by=project`, a rule with team targets moves nothing (its status is `not_applicable`). Other groupings are never allocated. Each rule in `meta.allocation.rules` has a `status`: `applied`, `no_source_spend`, `no_basis` (no target had usage of its own, so the spend stays), `not_applicable` or `tag_key_not_kept`.
+
+**FOCUS.** The export splits each moved row into allocated rows with the FOCUS `Allocated*` columns; see [Export AI cost (FOCUS)](/api-reference/sync/focus-export#shared-cost-allocation).
+
+**Shared virtual keys.** Events do not record the virtual key itself, so select a shared key's spend through the team or project it is bound to, or a cost tag.
+
+A team or project cannot be deleted while a rule names it (409). Every rule change is in the audit trail (`cost_allocation_rule.create`, `.update`, `.delete`).
+
 ## Usage time series
 
 `GET /partner/v1/usage/series` accepts `group_by=team`, `project`, `service`, `model_family`, `cloud_project`, `cloud_account` and `tag:<key>` alongside the existing dimensions; points for teams and projects carry their `name`. `group_by=use_case` is the asset's use case (what `project` meant before projects existed).
@@ -73,7 +117,8 @@ So a tag with an unbounded set of values (a request id) never multiplies the rol
 
 - `SubAccountId` / `SubAccountName`: the team, `SubAccountType` `Team` (all null for unattributed spend);
 - `Tags`: the calls' cost tags plus `ps:project_id` and `ps:project`, next to the registry tags (`ps:business_unit`, `ps:use_case`, `ps:environment`);
-- `x_ProjectId`, `x_ProjectName`, `x_CallingService`.
+- `x_ProjectId`, `x_ProjectName`, `x_CallingService`;
+- `AllocatedMethodId`, `AllocatedMethodDetails`, `AllocatedResourceId`, `AllocatedResourceName`, `AllocatedTags` on rows split by [allocation rules](#shared-cost-allocation).
 
 ## Gateway metric
 
@@ -89,4 +134,4 @@ The monthly showback is also sent as a `spend.digest` webhook, each team's share
 
 Budgets can be keyed on a cost tag too: a `tag:<key>` budget in the SDK, the gateway or a central policy's `budgets` section counts the spend of calls whose tag `<key>` has the budget's value (`X-PS-Tags` at the gateway, `ps_metadata.tags` in the SDK, read as the collector reads them), and in `block` mode stops only those calls. See the [budget.v1 format](https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/schemas/budget/README.md).
 
-Shared-cost allocation rules (FOCUS `Allocated*`) and anomaly grouping by team or project are planned.
+Anomaly grouping by team or project is planned. Budget alerts and the monthly digests use spend as attributed, before allocation rules.

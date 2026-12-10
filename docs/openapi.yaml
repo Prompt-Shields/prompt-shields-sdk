@@ -878,11 +878,21 @@ components:
 
     ShowbackAmounts:
       type: object
-      required: [cost_usd, cost_cents, requests, cost_requests, tokens_in, tokens_out]
+      required:
+        - cost_usd
+        - cost_cents
+        - allocated_in_usd
+        - allocated_out_usd
+        - requests
+        - cost_requests
+        - tokens_in
+        - tokens_out
       properties:
         cost_usd:
           type: string
-          description: Summed estimated cost in USD, exact to 6 decimal places (a decimal string)
+          description: |
+            Summed estimated cost in USD, exact to 6 decimal places (a
+            decimal string), after the shared-cost allocation rules
           example: "12.345678"
         cost_cents:
           type: integer
@@ -890,6 +900,16 @@ components:
             Whole cents, allocated with the largest-remainder method so the
             groups plus `unallocated` add up to `total.cost_cents` exactly
           example: 1235
+        allocated_in_usd:
+          type: string
+          description: Cost the allocation rules moved to this group (6 decimals)
+          example: "1.250000"
+        allocated_out_usd:
+          type: string
+          description: |
+            Cost the allocation rules moved away from this group (6
+            decimals). In `total`, both are the cost moved
+          example: "0.000000"
         requests:
           type: integer
           example: 1200
@@ -942,7 +962,7 @@ components:
           $ref: '#/components/schemas/ShowbackAmounts'
         meta:
           type: object
-          required: [group_by, period, from, to, currency, rolled_up_at, partial]
+          required: [group_by, period, from, to, currency, rolled_up_at, partial, allocation]
           properties:
             group_by:
               type: string
@@ -966,6 +986,228 @@ components:
             partial:
               type: boolean
               description: The month starts before rollup retention, so its oldest days are gone
+            allocation:
+              $ref: '#/components/schemas/ShowbackAllocation'
+
+    ShowbackAllocation:
+      type: object
+      description: |
+        The shared-cost allocation rules of the month (`allocation=apply`
+        with `group_by` team or project; otherwise `applied` is false and
+        `rules` empty)
+      required: [applied, rules]
+      properties:
+        applied:
+          type: boolean
+          description: At least one rule moved cost
+        rules:
+          type: array
+          items:
+            type: object
+            required: [id, name, method, basis, target_type, status, allocated_usd]
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              method:
+                type: string
+                enum: [fixed, proportional]
+              basis:
+                type: ["string", "null"]
+                enum: [cost, requests, tokens, null]
+              target_type:
+                type: string
+                enum: [team, project]
+              status:
+                type: string
+                enum: [applied, no_source_spend, no_basis, not_applicable, tag_key_not_kept]
+                description: |
+                  `applied`; `no_source_spend` (nothing to move this month);
+                  `no_basis` (no target has usage of its own for a
+                  proportional rule, so the spend stays); `not_applicable`
+                  (team targets in a `group_by=project` report, so the
+                  spend stays); `tag_key_not_kept` (a tag source whose key
+                  is no longer in `settings.cost_tag_keys`)
+              allocated_usd:
+                type: string
+                description: Cost the rule moved (6 decimals)
+
+    CostAllocationSource:
+      type: object
+      description: |
+        The spend a rule moves: `team` or `project` (with `id`),
+        `unallocated` (spend with no team), `service` (`value`, the calling
+        service) or `tag` (`key`, one of `settings.cost_tag_keys`, and
+        `value`). Select a shared virtual key through its team, project or
+        a cost tag.
+      required: [type]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          enum: [team, project, unallocated, service, tag]
+        id:
+          type: string
+          format: uuid
+          nullable: true
+        key:
+          type: string
+          maxLength: 63
+          nullable: true
+        value:
+          type: string
+          maxLength: 256
+          nullable: true
+
+    CostAllocationTarget:
+      type: object
+      required: [id]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: A team or project id (by the rule's `target_type`)
+        percent:
+          type: string
+          nullable: true
+          description: |
+            Fixed rules only: more than 0, at most 100, at most 4 decimals
+            (a number is accepted too); a fixed rule's percents add up to
+            exactly 100
+          example: "33.3333"
+
+    CostAllocationRuleRequest:
+      type: object
+      required: [name, source, method, target_type]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._ -]*$'
+        description:
+          type: string
+          maxLength: 1000
+          nullable: true
+        enabled:
+          type: boolean
+          default: true
+        position:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 0
+          description: Lower applies first; a usage row is moved by the first matching rule only
+        source:
+          $ref: '#/components/schemas/CostAllocationSource'
+        method:
+          type: string
+          enum: [fixed, proportional]
+        basis:
+          type: string
+          enum: [cost, requests, tokens]
+          nullable: true
+          description: "Proportional rules: the targets' own usage the split follows. Default: cost"
+        target_type:
+          type: string
+          enum: [team, project]
+        targets:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/CostAllocationTarget'
+          description: |
+            Required for a fixed rule. A proportional rule without targets
+            splits over every team or project with usage of its own that
+            month, except its source
+        starts:
+          type: string
+          nullable: true
+          pattern: '^\d{4}-(0[1-9]|1[0-2])$'
+          description: First month (UTC, inclusive) the rule applies to
+        ends:
+          type: string
+          nullable: true
+          pattern: '^\d{4}-(0[1-9]|1[0-2])$'
+          description: Last month (UTC, inclusive) the rule applies to
+
+    CostAllocationRule:
+      type: object
+      required:
+        - id
+        - name
+        - description
+        - enabled
+        - position
+        - source
+        - method
+        - basis
+        - target_type
+        - targets
+        - starts
+        - ends
+        - allocated_method_id
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        enabled:
+          type: boolean
+        position:
+          type: integer
+        source:
+          $ref: '#/components/schemas/CostAllocationSource'
+        method:
+          type: string
+          enum: [fixed, proportional]
+        basis:
+          type: ["string", "null"]
+          enum: [cost, requests, tokens, null]
+        target_type:
+          type: string
+          enum: [team, project]
+        targets:
+          type: array
+          items:
+            $ref: '#/components/schemas/CostAllocationTarget'
+        starts:
+          type: string
+          nullable: true
+        ends:
+          type: string
+          nullable: true
+        allocated_method_id:
+          type: string
+          description: The FOCUS export's `AllocatedMethodId` for this rule
+          example: ps:allocation-rule:0193b6a2-0000-7000-8000-000000000001
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    CostAllocationRuleList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          description: Every rule, enabled or not, in the order they apply
+          items:
+            $ref: '#/components/schemas/CostAllocationRule'
 
     UsageSeries:
       type: object
@@ -1144,6 +1386,10 @@ components:
         - ConsumedQuantity
         - ConsumedUnit
         - AllocatedMethodDetails
+        - AllocatedMethodId
+        - AllocatedResourceId
+        - AllocatedResourceName
+        - AllocatedTags
         - Tags
         - x_EstimatedCost
         - x_RequestCount
@@ -1238,6 +1484,29 @@ components:
           type: ["string", "null"]
         AllocatedMethodDetails:
           type: ["object", "null"]
+          description: |
+            On an allocated row (a shared-cost allocation rule split the
+            origin row): `{"Elements": [{"AllocatedRatio", "UsageUnit"?,
+            "UsageQuantity"?}], "x_RuleId", "x_RuleName", "x_Method",
+            "x_Basis", "x_Period"}`. `AllocatedRatio` has 6 decimals and adds
+            up to 1 over the origin row's allocated rows; a proportional
+            rule adds `UsageUnit` (`USD`, `Requests` or `Tokens`) and
+            `UsageQuantity` (the target's own usage that month), a fixed
+            rule `x_Percent`. Null on rows no rule moved.
+        AllocatedMethodId:
+          type: ["string", "null"]
+          description: "`ps:allocation-rule:<rule id>` on an allocated row; see `GET /partner/v1/cost/allocation-rules`"
+        AllocatedResourceId:
+          type: ["string", "null"]
+          description: "The team or project id the allocated row's cost goes to"
+        AllocatedResourceName:
+          type: ["string", "null"]
+          description: "Its name (the id once it has none)"
+        AllocatedTags:
+          type: ["object", "null"]
+          description: |
+            `ps:allocated_team_id`, `ps:allocated_team` and, for a project
+            target, `ps:allocated_project_id` and `ps:allocated_project`
         Tags:
           type: ["object", "null"]
         x_EstimatedCost:
@@ -7638,6 +7907,14 @@ paths:
         groups plus `unallocated` equal `total.cost_cents`, the tenant's
         total for the month, to the cent. `group_by=project` also returns
         each project's current team. Aggregates only.
+
+        With `group_by` team or project, the tenant's shared-cost allocation
+        rules (`/api/v1/admin/cost-allocation-rules`) move cost between the
+        groups (`allocated_in_usd`, `allocated_out_usd`; `meta.allocation`
+        reports each rule). Request and token counts stay where they were
+        attributed, and the total does not change. A rule with project
+        targets is shown on each project's current team in the team view;
+        a rule with team targets moves nothing in the project view.
       parameters:
         - name: group_by
           in: query
@@ -7658,6 +7935,15 @@ paths:
             type: string
             pattern: '^\d{4}-(0[1-9]|1[0-2])$'
           description: "UTC month, YYYY-MM. Default: the current month"
+        - name: allocation
+          in: query
+          schema:
+            type: string
+            enum: [apply, none]
+            default: apply
+          description: |
+            `apply`: the shared-cost allocation rules move cost (team and
+            project groupings). `none`: cost as attributed
       security:
         - OAuth2: [usage:read]
         - PartnerApiKey: []
@@ -7676,6 +7962,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ShowbackReport'
+
+  /partner/v1/cost/allocation-rules:
+    get:
+      operationId: listCostAllocationRules
+      tags: [Assets]
+      summary: List the tenant's shared-cost allocation rules
+      description: |
+        Every rule, enabled or not, in the order they apply. A rule's
+        `allocated_method_id` is the `AllocatedMethodId` of the FOCUS
+        export rows it allocated, so this is the documentation of each
+        allocation method. Audited.
+      security:
+        - OAuth2: [usage:read]
+        - PartnerApiKey: []
+      responses:
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '200':
+          description: The rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostAllocationRuleList'
 
   /partner/v1/usage/focus-export:
     get:
@@ -7705,6 +8014,14 @@ paths:
         that would start a spreadsheet formula get a leading `'`. The
         request is audited (row count not recorded). Requires `usage:export`,
         which `registry:read` does not include.
+
+        With `allocation=apply` (the default), a row whose spend a
+        shared-cost allocation rule moves is replaced by one allocated row
+        per target (FOCUS 1.3+ data generator-calculated split cost
+        allocation): dimensions stay the origin row's, the `Allocated*`
+        columns name the rule and the target, and the summable columns are
+        split so the allocated rows add up to the origin row exactly.
+        Proportional ratios come from the daily rollups of the row's month.
       parameters:
         - name: start
           in: query
@@ -7744,6 +8061,15 @@ paths:
             `estimated`: `BilledCost`, `EffectiveCost`, `ListCost` and
             `ContractedCost` carry the estimated cost. `merge_safe`: they
             are 0 and the estimate is only in `x_EstimatedCost`.
+        - name: allocation
+          in: query
+          schema:
+            type: string
+            enum: [apply, none]
+            default: apply
+          description: |
+            `apply`: rows a shared-cost allocation rule moves are split into
+            allocated rows. `none`: rows as attributed, `Allocated*` null
       security:
         - OAuth2: [usage:export]
         - PartnerApiKey: []
@@ -9575,7 +9901,8 @@ paths:
       description: |
         Its memberships go with it. 409 while the team has projects or a
         live governance policy (also one created concurrently). A deleted
-        policy does not block; it keeps its history without the team.
+        policy does not block; it keeps its history without the team. 409
+        also while a cost allocation rule names the team.
       security:
         - TenantApiKey: []
         - AdminToken: []
@@ -9586,7 +9913,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: The team has projects or a governance policy
+          description: The team has projects or a governance policy, or a cost allocation rule names it
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -9727,7 +10054,8 @@ paths:
       description: |
         Its memberships go with it. 409 while the project has a live
         governance policy (also one created concurrently). A deleted policy
-        does not block; it keeps its history without the project.
+        does not block; it keeps its history without the project. 409 also
+        while a cost allocation rule names the project.
       security:
         - TenantApiKey: []
         - AdminToken: []
@@ -9738,7 +10066,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: The project has a governance policy
+          description: The project has a governance policy, or a cost allocation rule names it
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -12080,6 +12408,154 @@ paths:
           description: Row not found
         '409':
           description: The row is not flagged
+
+  /api/v1/admin/cost-allocation-rules:
+    get:
+      operationId: adminListCostAllocationRules
+      tags: [Admin]
+      summary: List the tenant's cost allocation rules
+      description: Every rule, enabled or not, in the order they apply.
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:costs
+      responses:
+        '200':
+          description: The rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostAllocationRuleList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+    post:
+      operationId: adminCreateCostAllocationRule
+      tags: [Admin]
+      summary: Create a cost allocation rule
+      description: |
+        A rule moves the spend its `source` selects to its targets, by fixed
+        percentages or in proportion to the targets' own cost, requests or
+        tokens in the month, whenever the monthly showback (team or project
+        grouping) and the FOCUS export are read. Events and rollups are not
+        changed, so a rule applies to every month it covers, past ones
+        included. Each usage row is moved by at most one rule (the first
+        enabled match by `position`), and what a target receives is not
+        moved again. The source and targets must be the tenant's own teams
+        and projects, and a `tag` source must use a key in the tenant's
+        `settings.cost_tag_keys`. At most 50 rules per tenant. Writes a
+        `cost_allocation_rule.create` audit trail row.
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:costs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CostAllocationRuleRequest'
+      responses:
+        '201':
+          description: The rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostAllocationRule'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '409':
+          description: A rule with this name exists, or the tenant has 50 rules
+        '422':
+          description: |
+            Invalid rule (percents not adding up to 100, a target that is
+            its own source, an unknown team or project, a tag key not kept)
+
+  /api/v1/admin/cost-allocation-rules/{rule_id}:
+    parameters:
+      - name: rule_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: adminGetCostAllocationRule
+      tags: [Admin]
+      summary: Get a cost allocation rule
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:costs
+      responses:
+        '200':
+          description: The rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostAllocationRule'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          description: Rule not found
+    put:
+      operationId: adminReplaceCostAllocationRule
+      tags: [Admin]
+      summary: Replace a cost allocation rule
+      description: |
+        Replaces the whole rule; reports read afterwards apply it as
+        replaced to every month it covers. Writes a
+        `cost_allocation_rule.update` audit trail row.
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:costs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CostAllocationRuleRequest'
+      responses:
+        '200':
+          description: The rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostAllocationRule'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          description: Rule not found
+        '409':
+          description: Another rule has this name
+        '422':
+          description: Invalid rule
+    delete:
+      operationId: adminDeleteCostAllocationRule
+      tags: [Admin]
+      summary: Delete a cost allocation rule
+      description: Writes a `cost_allocation_rule.delete` audit trail row.
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:costs
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          description: Rule not found
 
   /api/v1/admin/asset-lifecycle/sweep:
     post:

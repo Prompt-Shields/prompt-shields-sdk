@@ -34,7 +34,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import and_, case, func, select
 
-from collector import aibom, attestation, cost_attribution, focus_export, usage_rollups
+from collector import (
+    aibom,
+    attestation,
+    cost_allocation,
+    cost_attribution,
+    focus_export,
+    usage_rollups,
+)
 from collector.attestation import (
     AttestationState,
     add_attestation_summaries,
@@ -872,13 +879,19 @@ async def get_cost_showback(
         max_length=7,
         description="UTC month, YYYY-MM. Default: the current month",
     ),
+    allocation: Literal["apply", "none"] = Query(
+        default="apply",
+        description="`apply`: with group_by team or project, the tenant's shared-cost "
+        "allocation rules move cost between the groups. `none`: cost as attributed",
+    ),
     principal: PartnerPrincipal = Depends(require_scope("usage:read")),  # noqa: B008 - FastAPI dependency marker, by design
 ):
     """Cost and usage of one UTC month per group, from the daily usage
     rollups (collector/cost_attribution.py). Spend no group claims is in
     ``unallocated``; ``cost_cents`` are allocated so the groups plus
     unallocated equal ``total.cost_cents``, the tenant's total for the
-    month, to the cent."""
+    month, to the cent. Shared-cost allocation rules
+    (collector/cost_allocation.py) move cost, never the total."""
     await _enforce_rate_limit(request, response, principal)
     tenant_settings = await _tenant_settings(request, principal)
     dimension, tag_key = _check_group_by(
@@ -890,6 +903,11 @@ async def get_cost_showback(
         start, end = cost_attribution.month_window(period)
     except ValueError as exc:
         raise _bad_request(str(exc)) from exc
+    rules = (
+        await cost_allocation.load_rules(request.state.db, principal.tenant_id)
+        if allocation == "apply"
+        else []
+    )
     body = await cost_attribution.showback(
         request.state.db,
         principal.tenant_id,
@@ -897,7 +915,10 @@ async def get_cost_showback(
         tag_key=tag_key,
         start=start,
         end=end,
+        allocation_rules=rules,
+        tenant_settings=tenant_settings,
     )
+    allocated = body.pop("allocation")
     mark = await usage_rollups.watermark(request.state.db, principal.tenant_id)
     body["meta"] = {
         "group_by": group_by,
@@ -908,6 +929,7 @@ async def get_cost_showback(
         "rolled_up_at": mark.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if mark else None,
         # The month starts before rollup retention: older days are gone.
         "partial": start < rollup_cutoff(tenant_settings, now),
+        "allocation": allocated,
     }
     await _audit(request, principal, "/partner/v1/cost/showback", "GET", 200, len(body["data"]))
     return body
@@ -942,6 +964,11 @@ async def export_usage_focus(
         "they are 0 (FOCUS rule for a data generator that is not the invoice "
         "issuer), and the estimate is only in `x_EstimatedCost`",
     ),
+    allocation: Literal["apply", "none"] = Query(
+        default="apply",
+        description="`apply`: rows a shared-cost allocation rule moves are split into "
+        "allocated rows (FOCUS `Allocated*` columns). `none`: rows as attributed",
+    ),
     principal: PartnerPrincipal = Depends(require_scope("usage:export")),  # noqa: B008 - FastAPI dependency marker, by design
 ):
     """AI usage cost as FOCUS v1.4 Cost and Usage rows, streamed.
@@ -967,9 +994,12 @@ async def export_usage_focus(
     cutoff = await get_retention_cutoff(db, principal.tenant_id, now)
     if cutoff is not None and cutoff > start_at:
         start_at = min(cutoff, end_at)
-    tenant_name = (
-        await db.execute(select(Tenant.name).where(Tenant.id == principal.tenant_id))
-    ).scalar_one_or_none() or str(principal.tenant_id)
+    tenant = (
+        await db.execute(
+            select(Tenant.name, Tenant.settings).where(Tenant.id == principal.tenant_id)
+        )
+    ).one_or_none()
+    tenant_name = (tenant.name if tenant else None) or str(principal.tenant_id)
 
     await _audit(request, principal, "/partner/v1/usage/focus-export", "GET", 200)
 
@@ -998,6 +1028,8 @@ async def export_usage_focus(
             granularity=granularity,
             cost_mode=cost_mode,
             fmt=format,
+            allocation=allocation == "apply",
+            tenant_settings=(tenant.settings if tenant else None) or {},
         ),
         media_type=focus_export.MEDIA_TYPES[format],
         headers=headers,

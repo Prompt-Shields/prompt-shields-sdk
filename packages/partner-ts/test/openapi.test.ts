@@ -331,6 +331,10 @@ const SCHEMAS: Record<string, string> = {
   ShowbackAmounts: 'ShowbackAmounts',
   ShowbackGroup: 'ShowbackGroup',
   ShowbackReport: 'ShowbackReport',
+  ShowbackAllocation: 'ShowbackAllocation',
+  CostAllocationRule: 'CostAllocationRule',
+  CostAllocationSource: 'CostAllocationSource',
+  CostAllocationTarget: 'CostAllocationTarget',
   ChangeEvent: 'ChangeEvent',
   AttestationStatus: 'AttestationStatus',
   Attestation: 'Attestation',
@@ -489,6 +493,10 @@ const UNMAPPED_SCHEMAS = new Set([
   'ActivatePolicyRequest',
   'PriceSection',
   'PriceOverride',
+  // Shared-cost allocation rules (#347): written over the tenant admin API;
+  // the partner list is unwrapped to CostAllocationRule[].
+  'CostAllocationRuleRequest',
+  'CostAllocationRuleList',
   // Cost reconciliation over the tenant admin API (#348).
   'CostReconciliationList',
   'CostReconciliationRun',
@@ -564,6 +572,7 @@ const OPERATIONS: Record<string, Operation> = {
   'GET /partner/v1/usage/series': { methods: ['usage.series'], params: 'UsageSeriesParams' },
   'GET /partner/v1/usage/series/export': { methods: ['usage.seriesExport'], params: 'UsageSeriesExportParams' },
   'GET /partner/v1/cost/showback': { methods: ['usage.showback'], params: 'ShowbackParams' },
+  'GET /partner/v1/cost/allocation-rules': { methods: ['usage.allocationRules'] },
   'GET /partner/v1/health': { methods: ['health'] },
   // Provider admin credentials (#93): client.providerCredentials and
   // client.providerKeyFingerprints. The /api/v1/admin copies take the tenant
@@ -771,6 +780,11 @@ const OPERATIONS: Record<string, Operation> = {
   'DELETE /api/v1/admin/projects/{project_id}/payload-logging': NOT_WRAPPED,
   'GET /api/v1/admin/legal-hold': NOT_WRAPPED,
   'GET /api/v1/admin/cost-reconciliations': NOT_WRAPPED,
+  'GET /api/v1/admin/cost-allocation-rules': NOT_WRAPPED,
+  'POST /api/v1/admin/cost-allocation-rules': NOT_WRAPPED,
+  'GET /api/v1/admin/cost-allocation-rules/{rule_id}': NOT_WRAPPED,
+  'PUT /api/v1/admin/cost-allocation-rules/{rule_id}': NOT_WRAPPED,
+  'DELETE /api/v1/admin/cost-allocation-rules/{rule_id}': NOT_WRAPPED,
   'POST /api/v1/admin/cost-reconciliations/run': NOT_WRAPPED,
   'POST /api/v1/admin/cost-reconciliations/{reconciliation_id}/acknowledge': NOT_WRAPPED,
   'PUT /api/v1/admin/legal-hold': NOT_WRAPPED,
