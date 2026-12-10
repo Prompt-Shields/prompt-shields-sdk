@@ -63,18 +63,68 @@ const ALLOWED = [
   '64:ff9b::808:808',
 ];
 
+// Private and shared ranges, and IPv6 forms embedding them: refused only
+// under `public` (caller-chosen token URLs without an allowlist, #377).
+const PRIVATE = [
+  '10.0.0.5', // what 10-0-0-5.nip.io resolves to
+  '10.255.255.255',
+  '172.16.0.1',
+  '172.31.255.254',
+  '192.168.1.10',
+  '100.64.0.1', // shared address space (CGNAT)
+  '100.127.255.254',
+  '198.18.0.1', // benchmarking
+  '198.19.255.254',
+  'fd12:3456::1', // unique local
+  'fc00::1',
+  'fec0::1', // site-local (deprecated)
+  '::ffff:10.0.0.7',
+  '::ffff:c0a8:10a', // ::ffff:192.168.1.10
+  '::a00:5', // IPv4-compatible 10.0.0.5
+  '::ffff:0:a00:5', // SIIT
+  '64:ff9b::a00:5', // NAT64
+  '2002:a00:5::1', // 6to4
+  '2001:0:4136:e378:8000:63bf:f5ff:fffa', // Teredo, client 10.0.0.5
+];
+const PUBLIC = [
+  '8.8.8.8',
+  '1.1.1.1',
+  '172.15.255.255', // just outside 172.16.0.0/12
+  '172.32.0.1',
+  '100.63.255.255', // just outside 100.64.0.0/10
+  '100.128.0.1',
+  '198.17.255.255',
+  '198.20.0.1',
+  '11.0.0.1',
+  '2606:4700::1111',
+  '64:ff9b::808:808',
+  '2002:808:808::1',
+];
+
 describe('isRefusedAddress', () => {
-  test.each(METADATA)('refuses %s under both policies', (ip) => {
+  test.each(METADATA)('refuses %s under every policy', (ip) => {
     expect(isRefusedAddress(ip, 'metadata')).toBe(true);
     expect(isRefusedAddress(ip, 'local')).toBe(true);
+    expect(isRefusedAddress(ip, 'public')).toBe(true);
   });
-  test.each(LOOPBACK)('refuses loopback %s only under local', (ip) => {
+  test.each(LOOPBACK)('refuses loopback %s under local and public', (ip) => {
     expect(isRefusedAddress(ip, 'metadata')).toBe(false);
     expect(isRefusedAddress(ip, 'local')).toBe(true);
+    expect(isRefusedAddress(ip, 'public')).toBe(true);
   });
   test.each(ALLOWED)('admits public and private %s', (ip) => {
     expect(isRefusedAddress(ip, 'metadata')).toBe(false);
     expect(isRefusedAddress(ip, 'local')).toBe(false);
+  });
+  test.each(PRIVATE)('refuses private %s only under public', (ip) => {
+    expect(isRefusedAddress(ip, 'metadata')).toBe(false);
+    expect(isRefusedAddress(ip, 'local')).toBe(false);
+    expect(isRefusedAddress(ip, 'public')).toBe(true);
+  });
+  test.each(PUBLIC)('admits public %s under every policy', (ip) => {
+    expect(isRefusedAddress(ip, 'metadata')).toBe(false);
+    expect(isRefusedAddress(ip, 'local')).toBe(false);
+    expect(isRefusedAddress(ip, 'public')).toBe(false);
   });
 });
 
@@ -148,7 +198,7 @@ describe('checkedLookup (the connection uses only checked addresses)', () => {
   });
   afterEach(() => setEgressResolverForTests(null));
 
-  const get = (host: string, policy: 'metadata' | 'local') =>
+  const get = (host: string, policy: 'metadata' | 'local' | 'public') =>
     new Promise<string>((resolve, reject) => {
       http
         .get(
@@ -188,6 +238,22 @@ describe('checkedLookup (the connection uses only checked addresses)', () => {
     expect(isEgressRefused(err)).toBe(true);
     expect(seen).toEqual([]);
   });
+
+  test('public policy refuses a private address on the pinned path', async () => {
+    setEgressResolverForTests(resolveTo('10.0.0.5'));
+    const err = await get('10-0-0-5.nip.io', 'public').catch((e) => e);
+    expect(isEgressRefused(err)).toBe(true);
+    expect(seen).toEqual([]);
+  });
+
+  test('a failed lookup fails the pinned connection', async () => {
+    setEgressResolverForTests(async () => {
+      throw Object.assign(new Error('nx'), { code: 'ENOTFOUND' });
+    });
+    const err = await get('nx.invalid', 'local').catch((e) => e);
+    expect(err).toMatchObject({ code: 'ENOTFOUND' });
+    expect(seen).toEqual([]);
+  });
 });
 
 describe('withEgressGuard', () => {
@@ -224,6 +290,39 @@ describe('withEgressGuard', () => {
     await expect(
       withEgressGuard('https://nx.invalid/', { method: 'GET' }, 'metadata')
     ).resolves.toEqual({ method: 'GET' });
+  });
+
+  test('refuseUnresolved: a failed or slow lookup is thrown, not left to fetch', async () => {
+    // The unpinned path (behind a proxy the proxy would resolve the name,
+    // possibly to an internal address, #377).
+    setEgressResolverForTests(async () => {
+      throw Object.assign(new Error('nx'), { code: 'ENOTFOUND' });
+    });
+    const err = await withEgressGuard('https://nx.invalid/', {}, 'public', {
+      refuseUnresolved: true,
+    }).catch((e) => e);
+    expect(err).toMatchObject({ code: 'ENOTFOUND' });
+    expect(isEgressRefused(err)).toBe(false);
+    // An empty answer is a refusal under any option.
+    setEgressResolverForTests(async () => []);
+    await expect(
+      withEgressGuard('https://empty.invalid/', {}, 'public', {
+        refuseUnresolved: true,
+      })
+    ).rejects.toBeInstanceOf(EgressRefusedError);
+  });
+
+  test('public policy refuses a name resolving to a private address', async () => {
+    setEgressResolverForTests(resolveTo('203.0.113.9', '10.0.0.5'));
+    await expect(
+      withEgressGuard('https://10-0-0-5.nip.io/', {}, 'public')
+    ).rejects.toBeInstanceOf(EgressRefusedError);
+    await expect(
+      withEgressGuard('https://10-0-0-5.nip.io/', {}, 'local')
+    ).resolves.toEqual({});
+    await expect(
+      withEgressGuard('https://10.0.0.5/', {}, 'public')
+    ).rejects.toBeInstanceOf(EgressRefusedError);
   });
 
   describe("fetch's default dispatcher", () => {

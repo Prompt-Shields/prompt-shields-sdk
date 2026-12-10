@@ -60,7 +60,14 @@ beforeEach(() => {
   _resetGcpHostTokenCache();
   _resetOAuthTokenCache();
   jest.useRealTimers();
+  // Token hosts resolve to a public documentation address unless a test
+  // says otherwise (no real DNS in tests).
+  setEgressResolverForTests(async () => [
+    { address: '203.0.113.10', family: 4 },
+  ]);
 });
+
+afterEach(() => setEgressResolverForTests(null));
 
 afterAll(() => fetchSpy.mockRestore());
 
@@ -246,12 +253,69 @@ describe('OAuth client credentials for OpenAI-compatible upstreams', () => {
       }
     );
 
-    test('a token host resolving to a private address is allowed', async () => {
+    test.each([
+      '10.1.2.3',
+      '172.20.0.4',
+      '192.168.0.10',
+      '100.64.1.1',
+      'fd12:3456::1',
+      '::ffff:10.0.0.5',
+    ])(
+      'without OAUTH_TOKEN_URL_ALLOWED_HOSTS a token host resolving to private %s is a 400 without any request',
+      async (address) => {
+        // e.g. 10-0-0-5.nip.io: a public name for a private address.
+        const resolver = resolveTo(address);
+        setEgressResolverForTests(resolver);
+        const err: any = await openaiHeaders({
+          ...oauth,
+          oauthTokenUrl: 'https://10-0-0-5.nip.io/token',
+        }).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(GatewayError);
+        expect(err.status).toBe(400);
+        expect(err.message).toBe('Invalid OAuth token URL');
+        expect(resolver).toHaveBeenCalledWith('10-0-0-5.nip.io');
+        expect(fetchSpy).not.toHaveBeenCalled();
+      }
+    );
+
+    test('one private address among public ones is enough to refuse', async () => {
+      setEgressResolverForTests(
+        jest.fn(async () => [
+          { address: '203.0.113.10', family: 4 },
+          { address: '10.0.0.5', family: 4 },
+        ])
+      );
+      await expect(openaiHeaders(oauth)).rejects.toMatchObject({
+        status: 400,
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    test('an allowlisted token host may resolve to a private address (internal IdP)', async () => {
+      mockEnv.OAUTH_TOKEN_URL_ALLOWED_HOSTS = 'idp.example.com';
       setEgressResolverForTests(resolveTo('10.1.2.3'));
       fetchSpy.mockResolvedValue(tokenResponse('private-ok'));
       const headers: any = await openaiHeaders(oauth);
       expect(headers.Authorization).toBe('Bearer private-ok');
     });
+
+    test.each(['ENOTFOUND', 'EAI_AGAIN', 'ETIMEOUT'])(
+      'a token host whose lookup fails (%s) is refused, not left to a proxy',
+      async (code) => {
+        // Under jest fetch's dispatcher is in another realm, so this is the
+        // unpinned path a proxy deployment takes.
+        const resolver = jest.fn(async () => {
+          throw Object.assign(new Error('lookup failed'), { code });
+        });
+        setEgressResolverForTests(resolver);
+        const err: any = await openaiHeaders(oauth).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(GatewayError);
+        expect(err.status).toBe(502);
+        expect(err.message).toBe('OAuth token request failed');
+        expect(resolver).toHaveBeenCalledWith('idp.example.com');
+        expect(fetchSpy).not.toHaveBeenCalled();
+      }
+    );
 
     test('an allowlisted host is still resolved and checked', async () => {
       mockEnv.OAUTH_TOKEN_URL_ALLOWED_HOSTS = 'idp.example.com';
@@ -280,6 +344,36 @@ describe('OAuth client credentials for OpenAI-compatible upstreams', () => {
         status: 400,
       });
       expect(fetchSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('upstream status is not reflected (#377)', () => {
+    let warn: jest.SpyInstance;
+    beforeEach(() => {
+      warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => warn.mockRestore());
+
+    test.each([
+      [400, 'OAuth token request was rejected'],
+      [401, 'OAuth token request was rejected'],
+      [403, 'OAuth token request was rejected'],
+      [404, 'OAuth token request was rejected'],
+      [500, 'OAuth token request failed'],
+      [503, 'OAuth token request failed'],
+    ])('status %i reads as %j', async (status, message) => {
+      fetchSpy.mockResolvedValue(new Response(`echo ${SECRET}`, { status }));
+      const err: any = await openaiHeaders(oauth).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GatewayError);
+      expect(err.status).toBe(502);
+      expect(err.message).toBe(message);
+      expect(err.message).not.toContain(String(status));
+      expect(err.message).not.toContain(SECRET);
+      // The operator still sees the exact status, without secrets.
+      const logged = warn.mock.calls.map((a) => a.join(' ')).join('\n');
+      expect(logged).toContain(`status ${status}`);
+      expect(logged).toContain('idp.example.com');
+      expect(logged).not.toContain(SECRET);
     });
   });
 

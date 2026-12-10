@@ -9,16 +9,24 @@
  *   OAUTH_TOKEN_URL_ALLOWED_HOSTS the host must be on that list; otherwise IP
  *   literals, loopback, single-label, `*.svc` and internal-TLD names are
  *   refused too. The host is then resolved and refused when it resolves to a
- *   loopback, link-local or cloud metadata address, and on Node the
- *   connection is pinned to the checked addresses (#377), unless the operator
- *   lists it in both OAUTH_TOKEN_URL_ALLOWED_HOSTS and TRUSTED_CUSTOM_HOSTS.
+ *   loopback, link-local or cloud metadata address, and, when
+ *   OAUTH_TOKEN_URL_ALLOWED_HOSTS is unset, also a private or shared address
+ *   (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7, ...: policy
+ *   `public`), so `10-0-0-5.nip.io` cannot reach the private network. On
+ *   Node the connection is pinned to the checked addresses (#377). Behind an
+ *   outbound proxy (not pinned) a host that does not resolve locally is
+ *   refused rather than left to the proxy. Only a host the operator lists in
+ *   both OAUTH_TOKEN_URL_ALLOWED_HOSTS and TRUSTED_CUSTOM_HOSTS skips this.
  *   Redirects are not followed. AWS `awsAuthType: oauth`
  *   (./awsOAuthWebIdentity.ts) fetches its token through here as well.
  * - Tokens are cached per (token URL, client id, client secret, scope,
  *   audience) via a SHA-256 key, so a caller only gets a cached token if it
  *   presented the same secret. Nothing is shared across clients.
  * - The client secret and token never reach error messages or logs; upstream
- *   error bodies are dropped.
+ *   error bodies are dropped. The upstream status is not reflected to the
+ *   caller either (only "rejected" for 4xx vs "failed" otherwise), so the
+ *   endpoint cannot be used to probe hosts from the gateway's vantage point;
+ *   the exact status is logged with the host.
  */
 import { Context } from 'hono';
 import { GatewayError } from '../errors/GatewayError';
@@ -26,7 +34,7 @@ import {
   isSafeUpstreamURL,
   isTrustedUpstreamHost,
 } from '../middlewares/requestValidator';
-import { isEgressRefused, withEgressGuard } from './egressGuard';
+import { EgressPolicy, isEgressRefused, withEgressGuard } from './egressGuard';
 import { Environment } from './env';
 import { externalServiceFetch } from './fetch';
 
@@ -153,25 +161,36 @@ export async function oauthCacheKey(
 
 /**
  * #377: the request init for the token URL, with the host resolved and
- * checked (policy `local`: loopback, link-local and metadata refused) and,
- * on Node, the connection pinned to the checked addresses. Only a host the
- * operator names in both OAUTH_TOKEN_URL_ALLOWED_HOSTS and
- * TRUSTED_CUSTOM_HOSTS skips it, keeping what those settings meant before.
+ * checked and, on Node, the connection pinned to the checked addresses.
+ * Policy `local` (loopback, link-local and metadata refused) when the
+ * operator set OAUTH_TOKEN_URL_ALLOWED_HOSTS, since the host is then one
+ * they chose and may be an internal IdP; policy `public` (private and shared
+ * ranges refused too) when it is unset and the caller chose the host freely.
+ * A host that does not resolve locally is refused (it matters only behind an
+ * outbound proxy, where the connection is not pinned and the proxy would
+ * otherwise resolve it). Only a host the operator names in both
+ * OAUTH_TOKEN_URL_ALLOWED_HOSTS and TRUSTED_CUSTOM_HOSTS skips it, keeping
+ * what those settings meant before.
  */
+/** The egress policy for a token URL (see guardTokenRequest). */
+export function tokenEgressPolicy(allow: string[]): EgressPolicy {
+  return allow.length ? 'local' : 'public';
+}
+
 async function guardTokenRequest(
   tokenUrl: string,
   init: RequestInit,
   c?: Context | Record<string, any>
 ): Promise<RequestInit> {
   const host = new URL(tokenUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (
-    allowedHosts(c).includes(host) &&
-    isTrustedUpstreamHost(tokenUrl, c as Context)
-  ) {
+  const allow = allowedHosts(c);
+  if (allow.includes(host) && isTrustedUpstreamHost(tokenUrl, c as Context)) {
     return init;
   }
   try {
-    return await withEgressGuard(tokenUrl, init, 'local');
+    return await withEgressGuard(tokenUrl, init, tokenEgressPolicy(allow), {
+      refuseUnresolved: true,
+    });
   } catch (err) {
     if (isEgressRefused(err))
       throw new GatewayError('Invalid OAuth token URL', 400);
@@ -218,9 +237,17 @@ async function requestToken(
     throw new GatewayError('OAuth token request failed', 502);
   }
   if (!response.ok) {
-    // Deliberately drop the body: some servers echo request parameters.
+    // Deliberately drop the body (some servers echo request parameters) and
+    // the exact status (#377): a caller-chosen URL must not turn the gateway
+    // into a probe that reports what a host answers. 4xx still reads as
+    // "rejected" so a caller can tell bad credentials from an outage.
+    console.warn(
+      `[oauth] token request to ${new URL(tokenUrl).host} failed with status ${response.status}`
+    );
     throw new GatewayError(
-      `OAuth token request failed with status ${response.status}`,
+      response.status >= 400 && response.status < 500
+        ? 'OAuth token request was rejected'
+        : 'OAuth token request failed',
       502
     );
   }
