@@ -462,6 +462,17 @@ request) and, once the response or stream ends, settles the actual cost,
 priced exactly as telemetry prices it (a failed call or a cache hit costs 0;
 an unpriced call keeps its estimate).
 
+With a central policy that has a `prices` section (#348), USD budgets use
+the tenant's negotiated prices on both sides: the estimate (`./psBudget/prices.ts`,
+the same matching and arithmetic as `../policyPull/prices.ts` and the
+collector's `collector/prices.py`, over the estimate's own tokens) and the
+route policy's tier costs the downgrade compares are repriced, and the
+settled cost is the negotiated one telemetry reports. A per-1k override also
+gives a model with no list price an estimate. Without a central policy, or
+without an override for the model in force at the call's time, nothing
+changes. Shared vectors: `budget_estimates` in
+`schemas/pricing/negotiated-vectors.v1.json`.
+
 - `warn`: never changes the call.
 - `downgrade`: the least remaining amount of the matching downgrade budgets
   is a cost ceiling; a call estimated above it moves to the most capable
