@@ -89,6 +89,7 @@ import type {
   UpdateWebhookSubscriptionParams,
   ShowbackParams,
   ShowbackReport,
+  CostAllocationRule,
   UsageSeries,
   UsageSeriesExportParams,
   UsageSeriesParams,
@@ -804,6 +805,16 @@ export class UsageResource {
    */
   showback(params: ShowbackParams = {}): Promise<ShowbackReport> {
     return this.client.get<ShowbackReport>('/partner/v1/cost/showback', { ...params });
+  }
+
+  /**
+   * `GET /partner/v1/cost/allocation-rules`: the tenant's shared-cost
+   * allocation rules, in the order they apply. A rule's `allocatedMethodId`
+   * is the FOCUS export's `AllocatedMethodId`. Needs `usage:read`.
+   */
+  async allocationRules(): Promise<CostAllocationRule[]> {
+    const res = await this.client.get<{ data: CostAllocationRule[] }>('/partner/v1/cost/allocation-rules');
+    return res.data;
   }
 
   /**

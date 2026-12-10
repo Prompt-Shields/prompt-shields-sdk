@@ -13,10 +13,13 @@ take ``admin:read``.
                                            and partner credentials
   POST   /teams | GET /teams               create | list
   GET | PATCH | DELETE /teams/{id}         read | rename | delete (409 while
-                                           it has projects or a policy, #340)
+                                           it has projects or a policy, #340,
+                                           or a cost allocation rule names
+                                           it, #347)
   POST   /projects | GET /projects         create | list (?team_id=)
   GET | PATCH | DELETE /projects/{id}      read | rename or move | delete (409
-                                           while it has a policy, #340)
+                                           while it has a policy, #340, or a
+                                           cost allocation rule names it)
   POST   /memberships | GET /memberships   grant a role | list (?principal_id=,
                                            ?team_id=, ?project_id=)
   GET | PATCH | DELETE /memberships/{id}   read | change role | remove
@@ -76,7 +79,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from collector import idp_sync, policies_api, rbac
+from collector import cost_allocation, idp_sync, policies_api, rbac
 from collector.admin_auth import (
     ADMIN_SCOPES,
     AdminPrincipal,
@@ -206,6 +209,19 @@ async def _no_virtual_keys(db: AsyncSession, bound, what: str) -> None:
     if (await db.execute(select(VirtualKey.id).where(bound))).first() is not None:
         raise _problem(
             409, "Conflict", f"Delete the {what}'s virtual keys first (DELETE /virtual-keys/{{id}})"
+        )
+
+
+async def _no_allocation_rules(db: AsyncSession, tenant_id: UUID, what: str, ref: UUID) -> None:
+    """409 while a shared-cost allocation rule (#347) names the team or
+    project as its source or a target: change or delete the rule first."""
+    names = await cost_allocation.referencing_rules(db, tenant_id, what, ref)
+    if names:
+        raise _problem(
+            409,
+            "Conflict",
+            f"The {what} is named by cost allocation rules ({', '.join(names)}); change "
+            "or delete them first (/cost-allocation-rules/{id})",
         )
 
 
@@ -755,6 +771,7 @@ async def delete_team(
         raise _problem(409, "Conflict", "Delete or move the team's projects first")
     await _no_policy(db, Policy.team_id == row.id, "team")
     await _no_virtual_keys(db, VirtualKey.team_id == row.id, "team")
+    await _no_allocation_rules(db, principal.tenant_id, "team", row.id)
     memberships = (
         (await db.execute(select(Membership).where(Membership.team_id == row.id)))
         .scalars()
@@ -948,6 +965,7 @@ async def delete_project(
     row = await _get(db, Project, principal.tenant_id, project_id, "Project", lock=True)
     await _no_policy(db, Policy.project_id == row.id, "project")
     await _no_virtual_keys(db, VirtualKey.project_id == row.id, "project")
+    await _no_allocation_rules(db, principal.tenant_id, "project", row.id)
     memberships = (
         (await db.execute(select(Membership).where(Membership.project_id == row.id)))
         .scalars()

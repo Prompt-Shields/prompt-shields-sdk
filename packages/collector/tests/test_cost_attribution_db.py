@@ -224,6 +224,7 @@ async def test_series_and_showback_by_team_project_service_and_tag(env):
     assert body["meta"]["period"] == PERIOD and body["meta"]["partial"] is False
     keys = set(body["data"][0])
     schema_keys = {"key", "name", "team_id", "team_name", "cost_usd", "cost_cents",
+                   "allocated_in_usd", "allocated_out_usd",
                    "requests", "cost_requests", "tokens_in", "tokens_out"}
     assert keys == schema_keys
 

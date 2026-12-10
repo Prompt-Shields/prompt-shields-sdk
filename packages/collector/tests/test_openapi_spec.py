@@ -22,6 +22,7 @@ from collector import (
     audit_trail,
     cloud_inventory,
     cloud_inventory_import,
+    cost_allocation_api,
     cost_reconciliation,
     credential_vault_api,
     idp_sync,
@@ -208,6 +209,9 @@ def test_webhook_schemas_match_serializers():
         ("ResolveVirtualKeyRequest", virtual_keys_api.ResolveVirtualKeyBody),
         ("VirtualKeyRateLimits", virtual_keys_api.VirtualKeyRateLimitsBody),
         ("VirtualKeyBudget", virtual_keys_api.VirtualKeyBudgetBody),
+        ("CostAllocationRuleRequest", cost_allocation_api.RuleBody),
+        ("CostAllocationSource", cost_allocation_api.SourceBody),
+        ("CostAllocationTarget", cost_allocation_api.TargetBody),
     ],
 )
 def test_request_bodies_match_models(schema, model):
@@ -508,6 +512,7 @@ ADMIN_ROUTERS = (
     payload_logging.admin_router,
     virtual_keys_api.router,
     cost_reconciliation.admin_router,
+    cost_allocation_api.admin_router,
 )
 
 
@@ -714,6 +719,42 @@ def test_cost_showback_schema_matches_the_report():
     assert amounts == set(SCHEMAS["ShowbackAmounts"]["properties"])
     assert _props("ShowbackGroup") == amounts | {"key", "name", "team_id", "team_name"}
     assert cost_attribution.allocate_cents([Decimal("0.005")]) == [1]
+
+
+def test_cost_allocation_rule_schemas_match_the_serializer():
+    from collector import cost_allocation
+
+    now = datetime.now(UTC)
+    row = SimpleNamespace(
+        id=uuid.uuid4(), name="r", description=None, enabled=True, position=0,
+        source={"type": "unallocated"}, method="fixed", basis=None, target_type="team",
+        targets=[{"id": str(uuid.uuid4()), "percent": "100"}], starts=None, ends=None,
+        created_at=now, updated_at=None,
+    )
+    keys = set(cost_allocation_api.serialize(row))
+    assert _props("CostAllocationRule") == keys
+    assert set(SCHEMAS["CostAllocationRule"]["required"]) == keys
+    request = SCHEMAS["CostAllocationRuleRequest"]["properties"]
+    assert request["method"]["enum"] == list(cost_allocation.METHODS)
+    assert request["basis"]["enum"] == list(cost_allocation.BASES)
+    assert request["target_type"]["enum"] == list(cost_allocation.TARGET_TYPES)
+    assert SCHEMAS["CostAllocationSource"]["properties"]["type"]["enum"] == list(
+        cost_allocation.SOURCE_TYPES
+    )
+    rule = SCHEMAS["ShowbackAllocation"]["properties"]["rules"]["items"]
+    assert set(rule["properties"]) == set(rule["required"])
+    assert set(rule["properties"]["status"]["enum"]) == {
+        cost_allocation.APPLIED,
+        cost_allocation.NO_SOURCE_SPEND,
+        cost_allocation.NO_BASIS,
+        cost_allocation.NOT_APPLICABLE,
+        cost_allocation.TAG_KEY_NOT_KEPT,
+    }
+    op = SPEC["paths"]["/partner/v1/cost/allocation-rules"]["get"]
+    assert op["security"][0] == {"OAuth2": ["usage:read"]}
+    for path in ("/partner/v1/cost/showback", "/partner/v1/usage/focus-export"):
+        params = {p["name"]: p["schema"] for p in SPEC["paths"][path]["get"]["parameters"]}
+        assert params["allocation"]["enum"] == ["apply", "none"]
 
 
 def test_usage_series_schemas_match_the_serializer():
