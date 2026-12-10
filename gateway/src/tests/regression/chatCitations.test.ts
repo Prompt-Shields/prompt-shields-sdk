@@ -33,7 +33,11 @@ import {
   parsePolicyBundle,
   setCentralPolicy,
 } from '../../middlewares/policyPull/state';
-import { CLOSE, OPEN } from '../../middlewares/psPseudonymise/core';
+import {
+  CLOSE,
+  OPEN,
+  Pseudonymisation,
+} from '../../middlewares/psPseudonymise/core';
 import { citedTextBlocks } from '../../adapters/messagesViaResponses/responseTransform';
 import {
   anthropicChatAnnotations,
@@ -712,7 +716,12 @@ describe('citation helpers', () => {
     expect(
       flatUrlCitations([
         chatAnnotation(0, 3),
-        { type: 'url_citation', start_index: 1, end_index: 2, url: 'u' },
+        {
+          type: 'url_citation',
+          start_index: 1,
+          end_index: 2,
+          url: 'https://u.example',
+        },
         { type: 'file_citation', file_id: 'f' },
         { type: 'url_citation', url_citation: { url: 'no-span' } },
         null,
@@ -729,7 +738,7 @@ describe('citation helpers', () => {
         type: 'url_citation',
         start_index: 1,
         end_index: 2,
-        url: 'u',
+        url: 'https://u.example',
         title: '',
       },
     ]);
@@ -753,5 +762,257 @@ describe('citation helpers', () => {
         },
       ])
     ).toEqual([]);
+  });
+});
+
+// ── (5) Hardening: bounds, placeholders, guardrails, input ──────────────────
+
+describe('citation hardening', () => {
+  const EMAIL = 'kari.nordmann@example.no';
+  const tok = (n: number) => `${OPEN}EMAIL_${n}${CLOSE}`;
+  const policy = (sections: Record<string, unknown>) =>
+    setCentralPolicy(
+      parsePolicyBundle(
+        {
+          schema: 'ps-policy-bundle.v1',
+          tenant: { version: 'default@1', sections },
+        },
+        '"cc"'
+      )
+    );
+
+  test('restoreAnnotated is linear: 50k placeholders restore quickly', () => {
+    const p = new Pseudonymisation();
+    p.pseudonymiseChat([{ role: 'user', content: `mail ${EMAIL}` }]);
+    const text = `${tok(1)} `.repeat(50_000);
+    const length = Array.from(text).length;
+    const annotations: any[] = [chatAnnotation(0, length)];
+    const t0 = Date.now();
+    const out = p.restoreAnnotated(text, annotations);
+    const ms = Date.now() - t0;
+    expect(out).toBe(`${EMAIL} `.repeat(50_000));
+    expect(annotations[0].url_citation.end_index).toBe(Array.from(out).length);
+    // ~90 ms locally; was tens of seconds before the single-pass rewrite
+    expect(ms).toBeLessThan(500);
+  });
+
+  test('restoreAnnotated moves each annotation on its own and drops one inside a placeholder', () => {
+    const p = new Pseudonymisation();
+    p.pseudonymiseChat([{ role: 'user', content: `mail ${EMAIL}` }]);
+    const text = `Ask ${tok(1)}. ${SPAN}`;
+    const at = Array.from(`Ask ${tok(1)}. `).length;
+    const annotations: any[] = [
+      chatAnnotation(at, at + SPAN.length),
+      chatAnnotation(5, at), // starts inside the placeholder
+      chatAnnotation(0, 10_000), // out of range
+      { type: 'file_citation', index: 1 },
+    ];
+    const out = p.restoreAnnotated(text, annotations);
+    expect(out).toBe(`Ask ${EMAIL}. ${SPAN}`);
+    expect(annotations).toHaveLength(2);
+    const a = annotations[0].url_citation;
+    expect(out.slice(a.start_index, a.end_index)).toBe(SPAN);
+    expect(annotations[1]).toEqual({ type: 'file_citation', index: 1 });
+  });
+
+  test('a citation cut is never inside a placeholder', () => {
+    const text = `Write to ${tok(1)} today.`;
+    const inside = Array.from('Write to ').length + 3;
+    const blocks = citedTextBlocks(text, [
+      {
+        type: 'url_citation',
+        start_index: inside,
+        end_index: Array.from(text).length,
+        url: DOC_URL,
+        title: TITLE,
+      },
+    ]);
+    expect(blocks.map((b) => b.text)).toEqual([
+      'Write to ',
+      `${tok(1)} today.`,
+    ]);
+  });
+
+  test('only http(s) URLs are cited; annotations and cited text are bounded', () => {
+    expect(
+      flatUrlCitations([
+        {
+          type: 'url_citation',
+          url_citation: {
+            start_index: 0,
+            end_index: 1,
+            url: 'javascript:alert(1)',
+          },
+        },
+        {
+          type: 'url_citation',
+          url_citation: {
+            start_index: 0,
+            end_index: 1,
+            url: 'data:text/html,x',
+          },
+        },
+      ])
+    ).toEqual([]);
+    const many = Array.from({ length: 5000 }, (_, i) =>
+      chatAnnotation(i, i + 1)
+    );
+    expect(flatUrlCitations(many)).toHaveLength(256);
+    const long = 'x'.repeat(10_000);
+    const blocks = citedTextBlocks(long, [
+      {
+        type: 'url_citation',
+        start_index: 0,
+        end_index: 10_000,
+        url: DOC_URL,
+        title: TITLE,
+      },
+    ]);
+    expect(blocks[0].text).toHaveLength(10_000);
+    expect(blocks[0].citations[0].cited_text).toHaveLength(2048);
+  });
+
+  test('a stream with thousands of annotations sends at most 256 citations', async () => {
+    const text = 'x'.repeat(4000);
+    const many = Array.from({ length: 4000 }, (_, i) =>
+      chatAnnotation(i, i + 1)
+    );
+    upstream(OPENAI_URL, () => chatSSE(text, many));
+    const { msg, citations } = await messagesStream(OPENAI_SEARCH);
+    expect(msg.content[0].text).toBe(text);
+    expect(citations).toHaveLength(256);
+  });
+
+  test('output redact guardrails reach cited text and titles (JSON and stream)', async () => {
+    policy({
+      guardrails: {
+        version: 1,
+        rules: [
+          {
+            id: 'email-out',
+            check: 'pii',
+            categories: ['email'],
+            stages: ['output'],
+            action: 'redact',
+          },
+        ],
+      },
+    });
+    const cited = `Mail ${EMAIL}.`;
+    const annotation = {
+      type: 'url_citation',
+      url_citation: {
+        start_index: 0,
+        end_index: cited.length,
+        url: DOC_URL,
+        title: `Contact ${EMAIL}`,
+      },
+    };
+    upstream(OPENAI_URL, () => chatJSON(cited, [annotation]));
+    const res = await post(
+      app,
+      '/v1/messages',
+      messagesRequest(ASK, false),
+      headersFor(OPENAI_SEARCH)
+    );
+    const raw = await res.text();
+    expect(raw).not.toContain(EMAIL);
+    const msg = JSON.parse(raw);
+    expect(msg.content[0].citations[0].cited_text).toContain('[EMAIL]');
+    expect(msg.content[0].citations[0].title).toContain('[EMAIL]');
+
+    resetHarness();
+    upstream(OPENAI_URL, () => chatSSE(cited, [annotation]));
+    const res2 = await post(
+      app,
+      '/v1/messages',
+      messagesRequest(ASK, true),
+      headersFor(OPENAI_SEARCH)
+    );
+    expect(await res2.text()).not.toContain(EMAIL);
+
+    resetHarness();
+    upstream(ANTHROPIC_URL, () =>
+      json({
+        ...ANTHROPIC_SEARCH_ANSWER,
+        content: [
+          {
+            type: 'text',
+            text: SPAN,
+            citations: [{ ...CITATION, title: `Contact ${EMAIL}` }],
+          },
+        ],
+      })
+    );
+    const res3 = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(CHAT_ASK, false),
+      {
+        'x-portkey-config': JSON.stringify(ANTHROPIC),
+        'x-portkey-strict-open-ai-compliance': 'true',
+      }
+    );
+    const body3 = await res3.text();
+    expect(body3).not.toContain(EMAIL);
+    expect(body3).toContain('url_citation');
+  });
+
+  test('history: cited text and titles are pseudonymised before an Anthropic target', async () => {
+    policy({
+      pseudonymisation: { version: 1, enabled: true, categories: ['email'] },
+    });
+    upstream(ANTHROPIC_URL, () =>
+      json({
+        ...ANTHROPIC_SEARCH_ANSWER,
+        content: [{ type: 'text', text: 'Ok.' }],
+      })
+    );
+    const res = await post(
+      app,
+      '/v1/messages',
+      messagesRequest(
+        [
+          ...ASK,
+          {
+            role: 'assistant',
+            content: [
+              {
+                type: 'text',
+                text: `Write to ${EMAIL}.`,
+                citations: [
+                  {
+                    ...CITATION,
+                    title: `Contact ${EMAIL}`,
+                    cited_text: `Write to ${EMAIL}.`,
+                    encrypted_index: 'Eo8BCioIAhgBIiQ',
+                  },
+                  {
+                    type: 'char_location',
+                    cited_text: `Write to ${EMAIL}.`,
+                    document_index: 0,
+                    document_title: `Notes for ${EMAIL}`,
+                    start_char_index: 0,
+                    end_char_index: 10,
+                  },
+                ],
+              },
+            ],
+          },
+          { role: 'user', content: 'Thanks.' },
+        ],
+        false
+      ),
+      headersFor(ANTHROPIC)
+    );
+    expect(res.status).toBe(200);
+    const sent = upstreamCalls[0].body;
+    expect(JSON.stringify(sent)).not.toContain(EMAIL);
+    const citations = sent.messages[1].content[0].citations;
+    expect(citations[0].cited_text).toContain(OPEN);
+    expect(citations[0].title).toContain(OPEN);
+    expect(citations[1].document_title).toContain(OPEN);
+    // the encrypted index travels unchanged
+    expect(citations[0].encrypted_index).toBe('Eo8BCioIAhgBIiQ');
   });
 });

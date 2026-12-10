@@ -23,9 +23,10 @@ import { toAnthropicStopReason } from './responseTransform';
 import { webSearchCitation } from '../messagesViaResponses/responseTransform';
 import { flatUrlCitations } from '../chatCitations';
 import {
+  MAX_CITATIONS,
+  MAX_CITED_TEXT,
   UrlCitation,
   codePointLength,
-  codePointSlice,
   googleGroundingOutput,
   mergeGroundingMetadata,
 } from '../responses/webSearchOutput';
@@ -109,14 +110,20 @@ function flushCitations(state: StreamState, events: string[]) {
     );
   }
   if (!candidates.length) return;
-  const blockEnd = codePointLength(state.text);
-  for (const a of candidates) {
+  // the code points once per flush (cited text slices them)
+  const chars = Array.from(state.text);
+  const blockEnd = chars.length;
+  for (const a of candidates.slice(0, MAX_CITATIONS)) {
     const from = Math.max(a.start_index, state.textBlockStart);
     const to = Math.min(a.end_index, blockEnd);
     if (from >= to) continue;
     const key = `${a.url}|${from}|${to}`;
     if (state.sentCitations.has(key)) continue;
-    const citation = webSearchCitation(a, codePointSlice(state.text, from, to));
+    if (state.sentCitations.size >= MAX_CITATIONS) break;
+    const citation = webSearchCitation(
+      a,
+      chars.slice(from, Math.min(to, from + MAX_CITED_TEXT)).join('')
+    );
     if (!citation) continue;
     state.sentCitations.add(key);
     events.push(
@@ -368,8 +375,12 @@ export function transformStreamChunk(
   }
 
   // PS fork (#73): citations, sent when their text block closes
-  state.annotations.push(...flatUrlCitations(delta?.annotations));
-  if (isRecord(choice?.groundingMetadata)) {
+  // (bounded: the provider's stream is untrusted)
+  for (const a of flatUrlCitations(delta?.annotations)) {
+    if (state.annotations.length >= MAX_CITATIONS) break;
+    state.annotations.push(a);
+  }
+  if (isRecord(choice?.groundingMetadata) && state.grounding.length < 64) {
     state.grounding.push(choice.groundingMetadata);
   }
 

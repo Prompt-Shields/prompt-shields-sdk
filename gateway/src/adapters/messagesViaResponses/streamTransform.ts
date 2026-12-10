@@ -25,7 +25,11 @@ import {
   webSearchBlocks,
   webSearchCitation,
 } from './responseTransform';
-import { codePointSlice } from '../responses/webSearchOutput';
+import {
+  MAX_CITATIONS,
+  MAX_CITED_TEXT,
+  codePointSlice,
+} from '../responses/webSearchOutput';
 
 type BlockType = 'thinking' | 'text' | 'tool_use';
 
@@ -44,6 +48,8 @@ export interface ResponsesToMessagesStreamState {
     sentArgs?: boolean;
     /** Text streamed into a text block, for the cited text of citations. */
     text?: string;
+    /** PS fork (#73): citations seen on this text block */
+    citations?: number;
   } | null;
   hasToolUse: boolean;
   /** Provider that issued the encrypted reasoning (bound into signatures) */
@@ -298,10 +304,17 @@ export function transformResponsesStreamChunk(
       ) {
         break;
       }
+      // PS fork (#73): bounded per block (the stream is untrusted)
+      block.citations = (block.citations ?? 0) + 1;
+      if (block.citations > MAX_CITATIONS) break;
       const text = block.text ?? '';
       const cited =
         Number.isInteger(a?.start_index) && Number.isInteger(a?.end_index)
-          ? codePointSlice(text, a.start_index, a.end_index)
+          ? codePointSlice(
+              text,
+              a.start_index,
+              Math.min(a.end_index, a.start_index + MAX_CITED_TEXT)
+            )
           : '';
       const citation = webSearchCitation(a, cited);
       if (citation) {

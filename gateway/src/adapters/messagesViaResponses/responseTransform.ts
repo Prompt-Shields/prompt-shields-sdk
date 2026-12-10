@@ -22,6 +22,11 @@ import {
 } from '../../types/messagesResponse';
 import { NormalizedUsage, toMessagesError, toMessagesUsage } from '../shared';
 import { encodeReasoningSignature } from './reasoningSignature';
+import {
+  MAX_CITATIONS,
+  capCitedText,
+  isWebUrl,
+} from '../responses/webSearchOutput';
 
 const pos = (v: unknown) =>
   typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
@@ -147,13 +152,17 @@ export function webSearchCitation(
   annotation: any,
   citedText: string
 ): Record<string, any> | null {
-  if (annotation?.type !== 'url_citation' || typeof annotation.url !== 'string')
+  // PS fork (#73): http(s) URLs only; cited text bounded
+  if (annotation?.type !== 'url_citation' || !isWebUrl(annotation.url))
     return null;
   return {
     type: 'web_search_result_location',
     url: annotation.url,
-    title: typeof annotation.title === 'string' ? annotation.title : null,
-    cited_text: citedText,
+    title:
+      typeof annotation.title === 'string'
+        ? capCitedText(annotation.title)
+        : null,
+    cited_text: capCitedText(citedText),
     encrypted_index: '',
   };
 }
@@ -164,28 +173,41 @@ export function webSearchCitation(
  * its citations (one per URL), the rest plain blocks. Text without usable
  * annotations is one plain block. PS fork (#73): annotation indices count
  * code points (as webSearchOutput.ts writes them), not UTF-16 units; the
- * Chat Completions route (chatCitations.ts) shares this.
+ * Chat Completions route (chatCitations.ts) shares this. At most
+ * MAX_CITATIONS annotations are used, and no cut falls inside a `⟦…⟧`
+ * pseudonymisation placeholder (a span is widened to cover it), so the
+ * placeholder can still be restored.
  */
 export function citedTextBlocks(
   text: string,
   annotations: unknown
 ): Record<string, any>[] {
   const chars = Array.from(text);
-  const spans = (Array.isArray(annotations) ? annotations : []).filter(
-    (a: any) =>
-      a?.type === 'url_citation' &&
-      typeof a.url === 'string' &&
-      Number.isInteger(a.start_index) &&
-      Number.isInteger(a.end_index) &&
-      a.start_index >= 0 &&
-      a.end_index <= chars.length &&
-      a.start_index < a.end_index
-  );
+  const spans: { start: number; end: number; a: any }[] = [];
+  const placeholders = placeholderRanges(chars);
+  for (const a of Array.isArray(annotations) ? annotations : []) {
+    if (spans.length >= MAX_CITATIONS) break;
+    if (
+      a?.type !== 'url_citation' ||
+      !isWebUrl(a.url) ||
+      !Number.isInteger(a.start_index) ||
+      !Number.isInteger(a.end_index) ||
+      a.start_index < 0 ||
+      a.end_index > chars.length ||
+      a.start_index >= a.end_index
+    )
+      continue;
+    spans.push({
+      start: snapOut(placeholders, a.start_index, false),
+      end: snapOut(placeholders, a.end_index, true),
+      a,
+    });
+  }
   if (!spans.length) return [{ type: 'text', text }];
   const cuts = new Set<number>([0, chars.length]);
-  for (const a of spans) {
-    cuts.add(a.start_index);
-    cuts.add(a.end_index);
+  for (const sp of spans) {
+    cuts.add(sp.start);
+    cuts.add(sp.end);
   }
   const points = [...cuts].sort((x, y) => x - y);
   const blocks: Record<string, any>[] = [];
@@ -193,11 +215,14 @@ export function citedTextBlocks(
     const [from, to] = [points[i], points[i + 1]];
     const segment = chars.slice(from, to).join('');
     const citations: Record<string, any>[] = [];
-    for (const a of spans) {
-      if (a.start_index > from || a.end_index < to) continue;
-      if (citations.some((c) => c.url === a.url)) continue;
+    const urls = new Set<string>();
+    for (const { start, end, a } of spans) {
+      if (start > from || end < to || urls.has(a.url)) continue;
       const c = webSearchCitation(a, segment);
-      if (c) citations.push(c);
+      if (c) {
+        urls.add(a.url);
+        citations.push(c);
+      }
     }
     const last = blocks[blocks.length - 1];
     if (!citations.length && last && !last.citations) {
@@ -211,6 +236,40 @@ export function citedTextBlocks(
     }
   }
   return blocks;
+}
+
+/**
+ * PS fork (#73): code point ranges [start, end) of `⟦…⟧` runs (at most 64
+ * code points; pseudonymisation placeholders), in order.
+ */
+function placeholderRanges(chars: string[]): [number, number][] {
+  const out: [number, number][] = [];
+  let open = -1;
+  for (let i = 0; i < chars.length; i++) {
+    if (chars[i] === '⟦') open = i;
+    else if (chars[i] === '⟧' && open >= 0) {
+      if (i - open < 64) out.push([open, i + 1]);
+      open = -1;
+    }
+  }
+  return out;
+}
+
+/**
+ * PS fork (#73): `i` moved out of any placeholder range it falls inside:
+ * to the range's end when `toEnd`, else to its start.
+ */
+function snapOut(ranges: [number, number][], i: number, toEnd: boolean) {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const [s, e] = ranges[mid];
+    if (i <= s) hi = mid - 1;
+    else if (i >= e) lo = mid + 1;
+    else return toEnd ? e : s;
+  }
+  return i;
 }
 
 /** Messages usage, with the web search count when searches ran. */

@@ -19,7 +19,10 @@
  */
 
 import {
+  MAX_CITATIONS,
   UrlCitation,
+  capCitedText,
+  isWebUrl,
   anthropicBlockAnnotations,
   codePointLength,
   googleGroundingOutput,
@@ -40,16 +43,18 @@ export interface ChatUrlCitation {
  * Chat Completions annotations as flat url_citations (the Responses shape).
  * Other annotation types and malformed entries are dropped. An annotation
  * already in the flat shape (some OpenAI-compatible providers) is kept.
+ * Only http(s) URLs, at most MAX_CITATIONS (the answer is untrusted).
  */
 export function flatUrlCitations(annotations: unknown): UrlCitation[] {
   const out: UrlCitation[] = [];
   if (!Array.isArray(annotations)) return out;
   for (const a of annotations) {
+    if (out.length >= MAX_CITATIONS) break;
     if (a?.type !== 'url_citation') continue;
     const c =
       a.url_citation && typeof a.url_citation === 'object' ? a.url_citation : a;
     if (
-      typeof c.url !== 'string' ||
+      !isWebUrl(c.url) ||
       !Number.isInteger(c.start_index) ||
       !Number.isInteger(c.end_index)
     ) {
@@ -60,7 +65,7 @@ export function flatUrlCitations(annotations: unknown): UrlCitation[] {
       start_index: c.start_index,
       end_index: c.end_index,
       url: c.url,
-      title: typeof c.title === 'string' ? c.title : '',
+      title: typeof c.title === 'string' ? capCitedText(c.title) : '',
     });
   }
   return out;
@@ -90,7 +95,9 @@ export function choiceUrlCitations(
 ): UrlCitation[] {
   const own = flatUrlCitations(annotations);
   if (own.length) return own;
-  return googleGroundingOutput(groundingMetadata, text, false).annotations;
+  return googleGroundingOutput(groundingMetadata, text, false)
+    .annotations.filter((a) => isWebUrl(a.url))
+    .slice(0, MAX_CITATIONS);
 }
 
 /**
@@ -106,7 +113,10 @@ export function anthropicChatAnnotations(blocks: unknown): ChatUrlCitation[] {
   for (const block of blocks) {
     if (block?.type !== 'text' || typeof block.text !== 'string') continue;
     const end = offset + codePointLength(block.text);
-    out.push(...anthropicBlockAnnotations(block.citations, offset, end));
+    for (const a of anthropicBlockAnnotations(block.citations, offset, end)) {
+      if (out.length >= MAX_CITATIONS) break;
+      out.push(a);
+    }
     offset = end;
   }
   return chatAnnotations(out);

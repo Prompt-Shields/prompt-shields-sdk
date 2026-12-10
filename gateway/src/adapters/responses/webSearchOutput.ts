@@ -82,6 +82,28 @@ export function webSearchCallItem(
   };
 }
 
+/**
+ * PS fork (#73): bounds on citations taken from a provider answer, which is
+ * untrusted (a custom host, or text a prompt injection steered): at most
+ * MAX_CITATIONS per message, cited text cut to MAX_CITED_TEXT UTF-16 units.
+ */
+export const MAX_CITATIONS = 256;
+export const MAX_CITED_TEXT = 2048;
+
+/** PS fork (#73): an http(s) URL; citations to anything else are dropped. */
+export function isWebUrl(url: unknown): url is string {
+  return typeof url === 'string' && /^https?:\/\//i.test(url);
+}
+
+/** PS fork (#73): `text` cut to MAX_CITED_TEXT, never inside a pair. */
+export function capCitedText(text: string): string {
+  if (text.length <= MAX_CITED_TEXT) return text;
+  let end = MAX_CITED_TEXT;
+  const c = text.charCodeAt(end - 1);
+  if (c >= 0xd800 && c <= 0xdbff) end--;
+  return text.slice(0, end);
+}
+
 /** Number of Unicode code points in `s` (low surrogates are not counted). */
 export function codePointLength(s: string): number {
   let n = 0;
@@ -140,7 +162,7 @@ export function anthropicCitation(
 ): UrlCitation | null {
   if (
     citation?.type !== 'web_search_result_location' ||
-    typeof citation.url !== 'string'
+    !isWebUrl(citation.url)
   ) {
     return null;
   }
@@ -161,9 +183,14 @@ export function anthropicBlockAnnotations(
 ): UrlCitation[] {
   const out: UrlCitation[] = [];
   if (!Array.isArray(citations) || end <= start) return out;
+  const seen = new Set<string>();
   for (const c of citations) {
+    if (out.length >= MAX_CITATIONS) break;
     const a = anthropicCitation(c, start, end);
-    if (a && !out.some((o) => o.url === a.url)) out.push(a);
+    if (a && !seen.has(a.url)) {
+      seen.add(a.url);
+      out.push(a);
+    }
   }
   return out;
 }
@@ -273,7 +300,15 @@ export function codePointSlice(
   start: number,
   end: number
 ): string {
-  return Array.from(text).slice(start, end).join('');
+  // PS fork (#73): stops at `end` rather than splitting the whole text
+  let out = '';
+  let i = 0;
+  for (const ch of text) {
+    if (i >= end) break;
+    if (i >= start) out += ch;
+    i++;
+  }
+  return out;
 }
 
 /** A grounding segment's [start, end) code point range in `text`, or null. */

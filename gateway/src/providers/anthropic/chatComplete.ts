@@ -29,6 +29,7 @@ import {
   chatAnnotations,
 } from '../../adapters/chatCitations';
 import {
+  MAX_CITATIONS,
   anthropicBlockAnnotations,
   codePointLength,
 } from '../../adapters/responses/webSearchOutput';
@@ -934,7 +935,9 @@ export const getAnthropicStreamChunkTransform = (
       if (cb?.type === 'text') {
         streamState.textBlock = {
           start: streamState.textLength ?? 0,
-          citations: Array.isArray(cb.citations) ? [...cb.citations] : [],
+          citations: Array.isArray(cb.citations)
+            ? cb.citations.slice(0, MAX_CITATIONS)
+            : [],
         };
       } else {
         streamState.textBlock = undefined;
@@ -944,8 +947,13 @@ export const getAnthropicStreamChunkTransform = (
       if (typeof d?.text === 'string') {
         streamState.textLength =
           (streamState.textLength ?? 0) + codePointLength(d.text);
-      } else if (d?.type === 'citations_delta' && d.citation) {
-        streamState.textBlock?.citations.push(d.citation);
+      } else if (
+        d?.type === 'citations_delta' &&
+        d.citation &&
+        streamState.textBlock &&
+        streamState.textBlock.citations.length < MAX_CITATIONS
+      ) {
+        streamState.textBlock.citations.push(d.citation);
       }
     }
 

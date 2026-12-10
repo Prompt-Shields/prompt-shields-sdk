@@ -179,9 +179,16 @@ Anthropic target (also Vertex AI, Azure AI Inference and Claude Platform on
 AWS Claude models) gets web search citations as `message.annotations`
 (`{ type: "url_citation", url_citation: { start_index, end_index, url,
 title } }`, offsets in code points of `content`), and in a stream as a
-`delta.annotations` chunk right after the cited text block. Only the URL
-and title travel; `encrypted_index` never reaches a Chat Completions client,
-and a Messages client gets an empty one. Not mapped:
+`delta.annotations` chunk right after the cited text block. Annotations
+carry only the URL and title, and a Messages client gets an empty
+`encrypted_index`. Without strict OpenAI compliance a Chat Completions
+client also gets the raw Anthropic blocks in `content_blocks`, including
+`encrypted_index`, as before; with strict compliance it never sees them.
+Citations from a provider are bounded, since the answer is untrusted: only
+`http:` / `https:` URLs, at most 256 per message, cited text and titles cut
+to 2,048 characters, and a cut never falls inside a pseudonymisation
+placeholder. Output guardrails scan `cited_text` and titles, and
+pseudonymisation replaces them in the history sent upstream. Not mapped:
 
 - Perplexity's top-level `citations` (a URL list with no spans): the `[n]`
   markers stay in the text.
@@ -193,7 +200,9 @@ and a Messages client gets an empty one. Not mapped:
 - In a Messages stream, an annotation that arrives after its text block has
   closed (e.g. after a tool call started).
 - With pseudonymisation on, a stream's annotation offsets refer to the
-  provider's (pseudonymised) text; in JSON they follow the restored text.
+  provider's (pseudonymised) text. In JSON they follow the restored text,
+  and an annotation with an offset inside a placeholder is removed. Output
+  guardrail redaction does not move offsets.
 
 Annotation offsets count Unicode code points on both routes.
 
