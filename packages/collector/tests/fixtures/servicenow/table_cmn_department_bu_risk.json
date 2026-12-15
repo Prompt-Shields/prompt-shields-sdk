@@ -1,0 +1,9 @@
+{
+  "_fixture": "Hand-built in the documented Table API / IRE response shape; NOT recorded from a live ServiceNow instance (no PDI was available). Class hierarchy, identification rule and sys_ids are illustrative.",
+  "result": [
+    {
+      "sys_id": "a1d2e3f4a5b64c7d8e9f0a1b2c3d4e5f",
+      "name": "Customer Care"
+    }
+  ]
+}
