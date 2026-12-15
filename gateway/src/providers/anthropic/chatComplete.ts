@@ -33,6 +33,15 @@ import {
   anthropicBlockAnnotations,
   codePointLength,
 } from '../../adapters/responses/webSearchOutput';
+import {
+  extendedBlockAnnotations,
+  extendedChatAnnotations,
+  CitationCall,
+  citationCallOf,
+  citationCallOfRequest,
+  extendedRequest,
+  historyCitedBlocks,
+} from '../../adapters/citationsExtended';
 
 // TODO: this configuration does not enforce the maximum token limit for the input parameter. If you want to enforce this, you might need to add a custom validation function or a max property to the ParameterConfig interface, and then use it in the input configuration. However, this might be complex because the token count is not a simple length check, but depends on the specific tokenization method used by the model.
 
@@ -147,13 +156,24 @@ interface AnthropicMessage extends Message, PromptCache {
   content: AnthropicMessageContentItem[];
 }
 
-const transformAssistantMessage = (msg: Message): AnthropicMessage => {
+const transformAssistantMessage = (
+  msg: Message,
+  citationCall?: CitationCall
+): AnthropicMessage => {
   let transformedContent: AnthropicContentItem[] = [];
   let inputContent: ContentType[] | string | undefined =
     msg.content_blocks ?? msg.content;
   const containsToolCalls = msg.tool_calls && msg.tool_calls.length;
+  // PS fork (#73, opt-in): annotations whose gateway-signed encrypted index
+  // verifies go back as text block citations (adapters/citationsExtended.ts)
+  const cited =
+    citationCall && !msg.content_blocks
+      ? historyCitedBlocks(inputContent, (msg as any).annotations, citationCall)
+      : null;
 
-  if (inputContent && typeof inputContent === 'string') {
+  if (cited) {
+    transformedContent.push(...(cited as AnthropicContentItem[]));
+  } else if (inputContent && typeof inputContent === 'string') {
     transformedContent.push({
       type: 'text',
       text: inputContent,
@@ -247,8 +267,15 @@ const transformAndAppendImageContentItem = (
 
 const transformAndAppendFileContentItem = (
   item: ContentType,
-  transformedMessage: AnthropicMessage
+  transformedMessage: AnthropicMessage,
+  extendedCitations = false
 ) => {
+  // PS fork (#73, opt-in): `citations: { enabled: true }` on a file part
+  // asks for document citations (adapters/citationsExtended.ts)
+  const citations =
+    extendedCitations && (item as any).citations?.enabled === true
+      ? { citations: { enabled: true } }
+      : {};
   const mimeType =
     (item.file?.mime_type as keyof typeof fileExtensionMimeTypeMap) ||
     fileExtensionMimeTypeMap.pdf;
@@ -259,6 +286,7 @@ const transformAndAppendFileContentItem = (
         type: 'url',
         url: item.file.file_url,
       },
+      ...citations,
     });
   } else if (item.file?.file_data) {
     const contentType =
@@ -270,6 +298,7 @@ const transformAndAppendFileContentItem = (
         data: item.file.file_data,
         media_type: mimeType,
       },
+      ...citations,
     });
   }
 };
@@ -309,7 +338,10 @@ export const AnthropicChatCompleteConfig: ProviderConfig = {
     {
       param: 'messages',
       required: true,
-      transform: (params: Params) => {
+      transform: (params: Params, providerOptions?: unknown) => {
+        // PS fork (#73): opt-in citation mappings
+        const citationCall = citationCallOf(providerOptions);
+        const extendedCitations = !!citationCall;
         let messages: AnthropicMessage[] = [];
         // Transform the chat messages into a simple prompt
         if (params.messages) {
@@ -317,7 +349,7 @@ export const AnthropicChatCompleteConfig: ProviderConfig = {
             if (SYSTEM_MESSAGE_ROLES.includes(msg.role)) return;
 
             if (msg.role === 'assistant') {
-              messages.push(transformAssistantMessage(msg));
+              messages.push(transformAssistantMessage(msg, citationCall));
             } else if (msg.role === 'tool') {
               // even though anthropic supports images in tool results, openai doesn't support it yet
               messages.push(transformToolMessage(msg));
@@ -342,7 +374,11 @@ export const AnthropicChatCompleteConfig: ProviderConfig = {
                 } else if (item.type === 'image_url') {
                   transformAndAppendImageContentItem(item, transformedMessage);
                 } else if (item.type === 'file') {
-                  transformAndAppendFileContentItem(item, transformedMessage);
+                  transformAndAppendFileContentItem(
+                    item,
+                    transformedMessage,
+                    extendedCitations
+                  );
                 }
               });
               messages.push(transformedMessage as AnthropicMessage);
@@ -634,12 +670,16 @@ export const getAnthropicChatCompleteResponseTransform = (provider: string) => {
     response: AnthropicChatCompleteResponse | AnthropicErrorResponse,
     responseStatus: number,
     responseHeaders: Headers,
-    strictOpenAiCompliance: boolean
+    strictOpenAiCompliance: boolean,
+    gatewayRequestUrl?: string,
+    gatewayRequest?: Params
   ) => ChatCompletionResponse | ErrorResponse = (
     response,
     responseStatus,
     _responseHeaders,
-    strictOpenAiCompliance
+    strictOpenAiCompliance,
+    _gatewayRequestUrl,
+    gatewayRequest
   ) => {
     if (responseStatus !== 200 && 'error' in response) {
       return AnthropicErrorResponseTransform(response, provider);
@@ -665,7 +705,10 @@ export const getAnthropicChatCompleteResponseTransform = (provider: string) => {
       });
 
       // PS fork (#73): web search citations as url_citation annotations
-      const annotations = anthropicChatAnnotations(response.content);
+      // (opt-in: with encrypted indices and URL document citations)
+      const annotations = extendedRequest(gatewayRequest)
+        ? extendedChatAnnotations(response.content, gatewayRequest)
+        : anthropicChatAnnotations(response.content);
 
       const toolCalls: any = [];
       response.content.forEach((item) => {
@@ -748,12 +791,14 @@ export const getAnthropicStreamChunkTransform = (
     response: string,
     fallbackId: string,
     streamState: AnthropicStreamState,
-    strictOpenAiCompliance: boolean
+    strictOpenAiCompliance: boolean,
+    gatewayRequest?: Params
   ) => string | undefined = (
     responseChunk,
     fallbackId,
     streamState,
-    strictOpenAiCompliance
+    strictOpenAiCompliance,
+    gatewayRequest
   ) => {
     if (streamState.toolIndex == undefined) {
       streamState.toolIndex = -1;
@@ -764,14 +809,20 @@ export const getAnthropicStreamChunkTransform = (
     if (chunk.startsWith('event: content_block_stop')) {
       const block = streamState.textBlock;
       streamState.textBlock = undefined;
-      const spans = block
-        ? anthropicBlockAnnotations(
-            block.citations,
-            block.start,
-            streamState.textLength ?? 0
-          )
-        : [];
-      if (!spans.length) return;
+      const end = streamState.textLength ?? 0;
+      const annotations = !block
+        ? []
+        : extendedRequest(gatewayRequest)
+          ? extendedBlockAnnotations(
+              block.citations,
+              block.start,
+              end,
+              gatewayRequest
+            )
+          : chatAnnotations(
+              anthropicBlockAnnotations(block.citations, block.start, end)
+            );
+      if (!annotations.length) return;
       return (
         `data: ${JSON.stringify({
           id: fallbackId,
@@ -781,7 +832,7 @@ export const getAnthropicStreamChunkTransform = (
           provider: provider,
           choices: [
             {
-              delta: { annotations: chatAnnotations(spans) },
+              delta: { annotations },
               index: 0,
               logprobs: null,
               finish_reason: null,

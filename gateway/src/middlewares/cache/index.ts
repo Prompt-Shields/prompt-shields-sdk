@@ -137,6 +137,11 @@ export interface CacheScopeInput {
    * never share entries. Absent: the scope is as before.
    */
   pseudonymisation?: string;
+  /**
+   * PS fork (#73): `extended` when the call has the opt-in citation
+   * mappings, which change the answer's shape. Absent: as before.
+   */
+  citations?: string;
 }
 
 /**
@@ -153,6 +158,7 @@ export const computeCacheScope = async ({
   requestURL,
   forwardHeaders,
   pseudonymisation,
+  citations,
 }: CacheScopeInput): Promise<string> => {
   const ambientAws = ['assumedRole', 'serviceRole'].includes(
     providerOption?.awsAuthType
@@ -171,6 +177,7 @@ export const computeCacheScope = async ({
       // self-hosted model) two custom hosts must not share entries.
       upstream: requestURL ?? '',
       ...(pseudonymisation ? { pseudonymisation } : {}),
+      ...(citations ? { citations } : {}),
     })
   );
 };

@@ -144,6 +144,7 @@ export class CacheService {
       pseudonymisation: this.honoContext.get(
         PSEUDONYMISATION_CACHE_SCOPE_KEY as any
       ),
+      citations: context.providerOption?.psCitations,
     });
     setCacheScopeForTarget(this.honoContext, context.index, cacheScope);
 

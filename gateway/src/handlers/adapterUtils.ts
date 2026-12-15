@@ -42,6 +42,7 @@ import {
   estimateResponsesInputTokens,
 } from '../adapters/messages/estimateTokens';
 import { toMessagesError } from '../adapters/shared';
+import { extendedCitationsFor } from '../adapters/citationsExtended';
 import { OPEN_AI } from '../globals';
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -539,7 +540,8 @@ async function adaptNonStreamingResponse(
       json,
       status,
       adapterCtx.provider,
-      adapterCtx.originalRequest?.model
+      adapterCtx.originalRequest?.model,
+      extendedCitationsFor(c)
     );
   } else {
     if (status === 200 && !isPlainObject(json)) outStatus = 502;
@@ -633,7 +635,10 @@ function adaptStreamingResponse(
       }
     })();
   } else if (originalFn === 'messages') {
-    const state = messagesCreateStreamState(adapterCtx.originalRequest?.model);
+    const state = messagesCreateStreamState(
+      adapterCtx.originalRequest?.model,
+      extendedCitationsFor(c)
+    );
 
     (async () => {
       try {

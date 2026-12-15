@@ -29,6 +29,7 @@ import {
   toMessagesUsage,
 } from '../shared';
 import { choiceUrlCitations } from '../chatCitations';
+import { groundingSearchBlocks } from '../citationsExtended';
 import {
   citedTextBlocks,
   newCitationBudget,
@@ -81,7 +82,9 @@ export function transformChatCompletionsToMessages(
   response: ChatCompletionResponse | ErrorResponse,
   responseStatus: number,
   provider: string,
-  requestedModel?: string
+  requestedModel?: string,
+  /** PS fork (#73): opt-in citation mappings (citationsExtended.ts) */
+  extendedCitations = false
 ): MessagesResponse | ErrorResponse {
   // PS fork (#73): errors use the Anthropic error envelope; a body that is
   // not an object is a failed request (api_error), not a 500
@@ -100,6 +103,7 @@ export function transformChatCompletionsToMessages(
   const thinkingBlocks: ContentBlock[] = [];
   const textBlocks: ContentBlock[] = [];
   const toolBlocks: ContentBlock[] = [];
+  const searchBlocks: ContentBlock[] = [];
   let finishReason: string | null = null;
 
   // Process choices. PS fork (#73): the provider's arrays may hold null or
@@ -176,6 +180,12 @@ export function transformChatCompletionsToMessages(
     // PS fork (#73): url_citation annotations (or Google Search grounding)
     // become web_search_result_location citations, the text split at the
     // cited spans as on the Responses route (chatCitations.ts)
+    // PS fork (#73, opt-in): grounding queries as web search blocks
+    if (extendedCitations && isRecord(choice.groundingMetadata)) {
+      searchBlocks.push(
+        ...(groundingSearchBlocks(choice.groundingMetadata) as ContentBlock[])
+      );
+    }
     if (text) {
       textBlocks.push(
         ...(citedTextBlocks(
@@ -187,9 +197,11 @@ export function transformChatCompletionsToMessages(
     }
   }
 
-  // PS fork (#73): Anthropic order is thinking, text, then tool_use
+  // PS fork (#73): Anthropic order is thinking, (web search,) text, then
+  // tool_use
   const content: ContentBlock[] = [
     ...thinkingBlocks,
+    ...searchBlocks,
     ...textBlocks,
     ...toolBlocks,
   ];

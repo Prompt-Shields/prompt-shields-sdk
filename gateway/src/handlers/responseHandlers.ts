@@ -19,6 +19,7 @@ import { env } from 'hono/adapter';
 import { OpenAIModelResponseJSONToStreamGenerator } from '../providers/open-ai-base/createModelResponse';
 import { anthropicMessagesJsonToStreamGenerator } from '../providers/anthropic-base/utils/streamGenerator';
 import { endpointStrings } from '../providers/types';
+import { markCitationsMode } from '../adapters/citationsExtended';
 
 /**
  * Handles various types of responses based on the specified parameters
@@ -57,6 +58,9 @@ export async function responseHandler(
   const responseContentType = response.headers?.get('content-type');
   const isSuccessStatusCode = [200, 246].includes(response.status);
   const provider = providerOptions.provider;
+  // PS fork (#73): the response transforms read the opt-in citation mode
+  // from the gateway request (adapters/citationsExtended.ts)
+  markCitationsMode(gatewayRequest, providerOptions);
 
   const providerConfig = Providers[provider];
   let providerTransformers = Providers[provider]?.responseTransforms;

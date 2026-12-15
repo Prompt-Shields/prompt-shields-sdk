@@ -7,6 +7,11 @@
  * only: matched text is never returned or stored. Best effort, so it can
  * only raise a call's sensitivity level, never lower it.
  */
+import {
+  annotationStrings,
+  mapAllAnnotationStrings,
+} from '../../utils/annotationText';
+import { dropSpanAnnotations } from '../../utils/annotationOffsets';
 
 // Python's \w and \b are Unicode-aware; [\p{L}\p{N}_] and the boundary B
 // below keep the matches identical to the SDK's (\d stays ASCII here).
@@ -689,6 +694,12 @@ export function requestText(body: unknown): string {
       for (const item of node) walk(item, key, all, depth + 1);
     } else if (typeof node === 'object') {
       for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+        // PS fork (#73): every string of a citation (title, URL, index,
+        // cited text, any other field) is request text; read only
+        if ((k === 'annotations' || k === 'citations') && Array.isArray(v)) {
+          out.push(...annotationStrings(v));
+          continue;
+        }
         if (SKIP_KEYS.has(k)) continue;
         const args =
           ARG_KEYS.has(k) && typeof v === 'object' && !Array.isArray(v);
@@ -716,6 +727,7 @@ export function mapRequestText(
     const entries: [string | number, unknown][] = isArray
       ? (node as unknown[]).map((v, i) => [i, v])
       : Object.entries(node as Record<string, unknown>);
+    const content = isArray ? undefined : (node as any).content;
     for (const [k, v] of entries) {
       const childKey = isArray ? key : (k as string);
       // An Anthropic document given as plain text (`source: {type: "text",
@@ -733,6 +745,16 @@ export function mapRequestText(
           (v as any).data = next;
           changed++;
         }
+        continue;
+      }
+      // PS fork (#73): every string of a citation (title, URL, index,
+      // cited text, any other field) is request text
+      if (
+        !isArray &&
+        (childKey === 'annotations' || childKey === 'citations') &&
+        Array.isArray(v)
+      ) {
+        changed += mapAllAnnotationStrings(v, fn);
         continue;
       }
       if (!isArray && SKIP_KEYS.has(childKey)) continue;
@@ -753,6 +775,14 @@ export function mapRequestText(
         walk(v, childKey, all || args, depth + 1);
       }
     }
+    // PS fork (#73): a redacted message's annotation offsets no longer fit
+    // its text (no edit map here): drop the ones with offsets.
+    if (
+      typeof content === 'string' &&
+      (node as any).content !== content &&
+      Array.isArray((node as any).annotations)
+    )
+      dropSpanAnnotations((node as any).annotations);
   };
   walk(body, '', false, 0);
   return changed;

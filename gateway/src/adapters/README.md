@@ -231,6 +231,94 @@ neither pseudonymised upstream nor restored. Not moved: native Gemini
 
 Annotation offsets count Unicode code points on both routes.
 
+**Opt-in citation mappings** (`src/adapters/citationsExtended.ts`). The
+operator decides: `PS_CITATIONS_EXTENDED=true` turns them on for every call
+(`x-ps-citations: default` turns them off for one call),
+`PS_CITATIONS_EXTENDED=allow_header` lets a call turn them on with
+`x-ps-citations: extended`, and anything else (the default) keeps them off
+and ignores the header. The mode is never read from a config (a
+`psCitations` field is removed where the config is parsed). Encrypted
+indices need `PS_CITATIONS_SECRET` (at least 32 characters); without it no
+index leaves the gateway and no history citation goes upstream. With the
+mode on, the gateway also maps:
+
+- Perplexity `search_results` (else `citations`): each `[n]` marker cites
+  source n over the clause that ends at the marker (from the last sentence
+  end, line break or marker run before it; `[1][2]` share one clause), as
+  `message.annotations` (on the finishing chunk in a stream). A Messages
+  client gets them as `web_search_result_location` citations, as any other
+  annotation. Markers are found by pattern, so a `[2]` that is not a
+  citation (an array index in code) can be cited too.
+- Anthropic web search citations carry their `encrypted_index` on the Chat
+  Completions annotation, signed by the gateway
+  (`url_citation.encrypted_index` = `ps1.<mac>.<index>`, HMAC-SHA256 under
+  a key derived from `PS_CITATIONS_SECRET` over the caller, the cited URL
+  and Anthropic's index; the caller is the virtual key, else the OIDC
+  subject, else a digest of the provider credential and host plus the
+  caller's `x-ps-team` / `x-ps-project`, which are unauthenticated and only
+  keep apart callers that share a credential and name themselves). An index
+  that is not a base64 token of at most 4,096 characters is dropped. A URL
+  any part of which (path included) reads as personal data is cited
+  without an index: it would be pseudonymised on the way back and the
+  citation dropped.
+- History to Anthropic: an assistant message's `url_citation` annotations
+  whose signed index verifies (same secret, same caller, same URL) go back
+  as `web_search_result_location` text block citations with Anthropic's
+  index, the text split at the cited spans. Unsigned, forged, another
+  caller's or another URL's indices are dropped and the text goes as
+  before, so a client cannot make the gateway send arbitrary data upstream
+  in a citation. The cited text is the annotated span of the message
+  (Anthropic's own cited text, a page excerpt, is not in a Chat Completions
+  message), the title is `null`, and the URL goes without its query and
+  fragment. With pseudonymisation on, psPseudonymise moves the offsets to
+  the pseudonymised text first (`utils/annotationOffsets.ts`, as for the
+  default mapping); a span is never cut inside a placeholder. A history
+  message whose text an input guardrail redacted sends no citations (no
+  edit map there, so its offsets are dropped).
+- Every string in request annotations and Anthropic text block
+  `citations` (`title`, `url`, `encrypted_index`, `cited_text` and any
+  other field, at any depth, on every one; message-level and content-part)
+  is scanned by input guardrails and
+  pseudonymised like message text (`src/utils/annotationText.ts`; offsets
+  are kept), for every provider and whatever the mode: OpenAI-compatible
+  targets get annotations as given. Objects nested more than 32 levels
+  inside an annotation are replaced with null. A changed URL or index no
+  longer verifies, so that citation is dropped.
+- Cited URLs (all of the above) are parsed and re-serialised: http(s), at
+  most 2,048 characters, no whitespace or control characters, no user
+  info; a URL whose decoded query or fragment holds personal data is not
+  cited.
+- With a pseudonymised prompt, extended annotations (JSON and stream)
+  follow the restored text and titles as in the default mapping; one
+  inside a restored placeholder is dropped.
+- Document citations: a `file` part with `citations: { enabled: true }` asks
+  Anthropic for them. `char_location`, `page_location` and
+  `content_block_location` citations of a document given by `file_url`
+  (http(s)) become `url_citation` annotations to that URL (title: the
+  document title), over the cited text block's span. The page, character
+  or block range is not kept: an annotation has no field for it. Citations
+  of base64, text or file-id documents are dropped: a Chat Completions
+  annotation cites a URL, and making one up (a `data:` URL, a file id)
+  would not be faithful and would copy the document into the answer. The
+  `file_url` is echoed as given (it may be a presigned URL with a token in
+  its query): it ends up in the answer, so in cached answers and response
+  logs, as it already is in request logs.
+- Gemini grounding for a Messages client: each `webSearchQueries` entry (at
+  most 16) as a `server_tool_use` (`web_search`, `input.query`) and a
+  `web_search_tool_result` block. Gemini does not say which query found
+  which page, so all web sources (URL and title, no encrypted content) go
+  on the first result. In JSON the blocks come before the text; in a
+  stream, grounding arrives with the last chunk, so they follow the text.
+  `usage.server_tool_use` is not set (the searches are billed by Google,
+  not as Anthropic web searches).
+
+Still not mapped: citations in a Messages client's history sent to a Chat
+Completions target. OpenAI's Chat Completions API takes no `annotations`
+on input messages (it rejects unknown message fields), and no
+OpenAI-compatible target documents them, so the text is kept as before.
+Cached answers of the two modes are kept apart (the mode is part of the
+cache scope).
+
 ## Adding a New Adapter
 
 1. Create a folder: `src/adapters/{api-name}/`

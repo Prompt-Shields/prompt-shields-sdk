@@ -27,6 +27,7 @@
  */
 import { findEntitySpans } from '../router/pii';
 import { PyJsonError, PyNumber, PyValue, pyDumps, pyLoads } from './pyjson';
+import { withAllAnnotationStrings } from '../../utils/annotationText';
 import {
   annotationSpan,
   CodePointCounter,
@@ -667,6 +668,10 @@ export function walkContent(content: Json, text: TextFn, depth = 0): Json {
       p = Array.isArray(p.annotations)
         ? { ...p, ...annotatedText(p.text, p.annotations, text, 'text') }
         : { ...p, text: text(p.text) };
+    // PS fork (#73): every other string of a part's citations (URL, index,
+    // any field; titles above, offsets kept)
+    if (Array.isArray(p.annotations))
+      p = { ...p, annotations: withAllAnnotationStrings(p.annotations, text) };
     if (p.type === 'refusal' && typeof p.refusal === 'string')
       p = { ...p, refusal: text(p.refusal) };
     // PS fork (#73): citations quote the answer (and name documents)
@@ -727,11 +732,8 @@ function annotationTitle(a: Json, text: TextFn): Json {
 /** PS fork (#73): a text block citation's quoted text and titles. */
 function citation(c: Json, text: TextFn): Json {
   if (!isObj(c)) return c;
-  let out = c;
-  for (const name of ['cited_text', 'title', 'document_title'])
-    if (typeof out[name] === 'string')
-      out = { ...out, [name]: text(out[name]) };
-  return out;
+  // every string field: cited text, titles, URL, encrypted index, any other
+  return (withAllAnnotationStrings([c], (s) => text(s)) as Json[])[0] ?? c;
 }
 
 function walkDocumentSource(source: Json, text: TextFn, depth: number): Json {
@@ -797,6 +799,10 @@ export function walkMessage(message: Json, text: TextFn): Json {
         };
       return tc;
     });
+  // PS fork (#73): every other string of the citations in history (URL,
+  // index, any field; titles above, offsets kept)
+  if (Array.isArray(out.annotations))
+    out.annotations = withAllAnnotationStrings(out.annotations, text);
   return out;
 }
 

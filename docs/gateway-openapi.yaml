@@ -204,6 +204,7 @@ paths:
       - $ref: '#/components/parameters/XPsEnvironment'
       - $ref: '#/components/parameters/XPsCallId'
       - $ref: '#/components/parameters/XPsPseudonymise'
+      - $ref: '#/components/parameters/XPsCitations'
     post:
       operationId: createChatCompletion
       tags: [Chat]
@@ -627,6 +628,7 @@ paths:
       - $ref: '#/components/parameters/XPsEnvironment'
       - $ref: '#/components/parameters/XPsCallId'
       - $ref: '#/components/parameters/XPsPseudonymise'
+      - $ref: '#/components/parameters/XPsCitations'
     post:
       operationId: createMessage
       tags: [Messages]
@@ -2494,6 +2496,26 @@ components:
         type: string
         enum: ['true', 'false', '1', '0', 'yes', 'no', 'on', 'off']
       example: 'true'
+      x-ps-sent-upstream: never
+    XPsCitations:
+      name: x-ps-citations
+      in: header
+      required: false
+      description: |
+        Opt-in citation mappings for this call (#73), honoured only where
+        the operator allows it. With the gateway setting
+        `PS_CITATIONS_EXTENDED=allow_header`, `extended` (also `true`, `1`,
+        `yes`, `on`) maps Perplexity search results, Anthropic encrypted
+        indices (signed by the gateway) and URL document citations, history
+        citations back to Anthropic, and Gemini grounding queries as web
+        search blocks. With `PS_CITATIONS_EXTENDED=true` they are on and
+        `default` (also `false`, `0`, `no`, `off`) turns them off for this
+        call. Otherwise (the default) the header is ignored. Other values
+        are ignored. Never sent upstream.
+      schema:
+        type: string
+        enum: ['extended', 'default', 'true', 'false', '1', '0', 'yes', 'no', 'on', 'off']
+      example: extended
       x-ps-sent-upstream: never
     XPsCallId:
       name: x-ps-call-id

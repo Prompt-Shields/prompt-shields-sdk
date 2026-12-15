@@ -22,6 +22,7 @@ import {
 import { toAnthropicStopReason } from './responseTransform';
 import { webSearchCitation } from '../messagesViaResponses/responseTransform';
 import { flatUrlCitations } from '../chatCitations';
+import { groundingSearchEvents } from '../citationsExtended';
 import {
   MAX_CITATIONS,
   MAX_CITED_TEXT,
@@ -87,6 +88,26 @@ interface StreamState {
   grounding: any[];
   /** PS fork (#73): citations already sent (url|start|end) */
   sentCitations: Set<string>;
+  /** PS fork (#73): opt-in citation mappings (citationsExtended.ts) */
+  extendedCitations: boolean;
+  /** PS fork (#73): grounding web search blocks sent (opt-in) */
+  searchBlocksSent: boolean;
+}
+
+/**
+ * PS fork (#73, opt-in): grounding queries as web search blocks, once, after
+ * the other blocks have closed (grounding arrives with the last chunk).
+ */
+function flushSearchBlocks(state: StreamState, events: string[]) {
+  if (!state.extendedCitations || state.searchBlocksSent) return;
+  if (!state.grounding.length) return;
+  state.searchBlocksSent = true;
+  events.push(
+    ...groundingSearchEvents(
+      mergeGroundingMetadata(state.grounding),
+      () => state.contentBlockIndex++
+    )
+  );
 }
 
 /** PS fork (#73): a plain (non-null, non-array) object. */
@@ -226,6 +247,7 @@ export function transformStreamChunk(
     state.finishing = true;
     closeOpenBlock(state, events);
     flushBufferedTools(state, events);
+    flushSearchBlocks(state, events);
     state.stopReason = toAnthropicStopReason(
       state.finishReason,
       state.hasToolUse
@@ -457,6 +479,7 @@ export function transformStreamChunk(
     state.finishing = true;
     closeOpenBlock(state, events);
     flushBufferedTools(state, events);
+    flushSearchBlocks(state, events);
   }
 
   return events.length > 0 ? events.join('') : undefined;
@@ -465,7 +488,10 @@ export function transformStreamChunk(
 /**
  * Create initial stream state
  */
-export function createStreamState(requestedModel?: unknown): StreamState {
+export function createStreamState(
+  requestedModel?: unknown,
+  extendedCitations = false
+): StreamState {
   return {
     messageId: '',
     model: '',
@@ -491,5 +517,7 @@ export function createStreamState(requestedModel?: unknown): StreamState {
     annotations: [],
     grounding: [],
     sentCitations: new Set(),
+    extendedCitations,
+    searchBlocksSent: false,
   };
 }

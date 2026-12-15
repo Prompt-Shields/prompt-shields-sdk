@@ -93,6 +93,10 @@ import {
   RESPONSES_PROVIDER_OPERATIONS,
 } from './adapterUtils';
 import {
+  stripCitationsConfig,
+  withCitationsMode,
+} from '../adapters/citationsExtended';
+import {
   MESSAGES_VIA_RESPONSES_HEADER,
   messagesViaResponsesOverride,
   stripIssuedReasoning,
@@ -712,6 +716,8 @@ async function tryPostToProvider(
   method: string = 'POST',
   hooksEndpoint?: endpointStrings
 ): Promise<Response> {
+  // PS fork (#73): opt-in citation mappings (gateway setting / header)
+  providerOption = withCitationsMode(c, providerOption);
   const requestContext = new RequestContext(
     c,
     providerOption,
@@ -1508,6 +1514,8 @@ export function constructConfigFromRequestHeaders(
 
   if (requestHeaders[`x-${POWERED_BY}-config`]) {
     let parsedConfigJson = JSON.parse(requestHeaders[`x-${POWERED_BY}-config`]);
+    // PS fork (#73): the citation mode is the operator's, never a config's
+    stripCitationsConfig(parsedConfigJson);
     parsedConfigJson.default_input_guardrails = defaultsConfig.input_guardrails;
     parsedConfigJson.default_output_guardrails =
       defaultsConfig.output_guardrails;
