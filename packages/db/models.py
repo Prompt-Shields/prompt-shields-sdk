@@ -1095,18 +1095,21 @@ class VirtualKeyObject(Base):
     provider makes for an owned one: a batch's output file, a fine-tuning
     job's result files and model) and lets a key reach only the objects it
     owns, unless the key's ``object_scope`` is ``pool``. One owner per
-    (tenant, object id), first writer wins; an admin can reassign. Ids only:
-    never object content, names or metadata. Deleting the key removes its
-    rows, which makes its objects unknown (reachable by ``pool`` keys only).
+    (tenant, object id), first writer wins; an admin can reassign, one
+    object or all of a key's at once. Ids only: never object content, names
+    or metadata. Deleting the key keeps its rows (migration 083: no foreign
+    key to ``virtual_keys``), so no other ``key``-scoped key can reach or
+    claim its objects until an admin moves them; they go with the tenant's
+    erasure or, when the tenant opts in, with the object retention purge
+    (collector.retention).
     """
 
     __tablename__ = "virtual_key_objects"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid7)
     tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
-    virtual_key_id = Column(
-        UUID(as_uuid=True), ForeignKey("virtual_keys.id", ondelete="CASCADE"), nullable=False
-    )
+    # The owning key's id; no foreign key (083): the row outlives the key.
+    virtual_key_id = Column(UUID(as_uuid=True), nullable=False)
     object_id = Column(Text, nullable=False)
     # file | batch | response | fine_tuning.job | vector_store | ... (informational)
     object_type = Column(Text, nullable=False)
@@ -1118,6 +1121,7 @@ class VirtualKeyObject(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "object_id", name="uq_virtual_key_objects_object"),
         Index("ix_virtual_key_objects_key", "virtual_key_id", "created_at"),
+        Index("ix_virtual_key_objects_tenant_created", "tenant_id", "created_at"),
     )
 
 

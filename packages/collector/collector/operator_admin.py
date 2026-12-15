@@ -326,6 +326,16 @@ def _check_settings(values: dict) -> None:
                 f"settings.retention_days must be an integer between "
                 f"{retention.MIN_RETENTION_DAYS} and {retention.MAX_RETENTION_DAYS}",
             )
+    if retention.OBJECT_RETENTION_SETTING_KEY in values:
+        days = values[retention.OBJECT_RETENTION_SETTING_KEY]
+        if days is not None and retention.valid_object_retention_days(days) is None:
+            raise _problem(
+                400,
+                "Bad Request",
+                f"settings.{retention.OBJECT_RETENTION_SETTING_KEY} must be 0 (keep forever) "
+                f"or an integer between {retention.MIN_RETENTION_DAYS} and "
+                f"{retention.MAX_RETENTION_DAYS}",
+            )
     raw_ids = values.get(user_identity.STORE_RAW_KEY)
     if raw_ids is not None and not isinstance(raw_ids, bool):
         raise _problem(
@@ -383,7 +393,12 @@ async def _get_tenant(db, tenant_id: UUID, for_update: bool = False) -> Tenant:
     stmt = select(Tenant).where(Tenant.id == tenant_id)
     if for_update:
         # Concurrent settings merges must not overwrite each other's keys.
-        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        # FOR NO KEY UPDATE, like the other settings writers: serializes them
+        # without blocking inserts that reference the tenant (webhook
+        # deliveries written under the audit chain lock).
+        stmt = stmt.with_for_update(key_share=True).execution_options(
+            populate_existing=True
+        )
     row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise _problem(404, "Not Found", "Tenant not found")

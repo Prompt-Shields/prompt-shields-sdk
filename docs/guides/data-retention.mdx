@@ -49,6 +49,7 @@ Retention per data class:
 | Usage events | `retention_days` or `PS_RETENTION_DAYS_DEFAULT` (365 days) |
 | Usage rollups | `PS_USAGE_ROLLUP_RETENTION_DAYS` (760 days, about 25 months) |
 | Audit trail (`audit_events`) | forever, unless `PS_AUDIT_EVENT_RETENTION_DAYS` is set |
+| Virtual key object records (`virtual_key_objects`) | forever, unless the tenant's `virtual_key_object_retention_days` or `PS_VIRTUAL_KEY_OBJECT_RETENTION_DAYS_DEFAULT` is set ([details](/guides/gateway-virtual-keys#files-batches-and-other-provider-objects)) |
 
 A tenant on **legal hold** is skipped by every purge (usage events and everything purged with them, rollups, payloads, `partner_audit_log` and the audit trail) until the hold is lifted; the purge result says `legal_hold: true`. A tenant admin places or lifts it with `PUT /api/v1/admin/legal-hold` (`{"enabled": true}`, scope `admin:privacy`), audited as `tenant.legal_hold.set`. Erasure (tenant or end user) is an explicit request and still runs during a hold.
 

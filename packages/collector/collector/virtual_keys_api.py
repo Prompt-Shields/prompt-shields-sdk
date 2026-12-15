@@ -20,19 +20,38 @@ Through RBAC (#338) the owner and admin roles hold it.
                                       fixed: issue a new key to change it)
   POST   /virtual-keys/{id}/revoke    revoke (gateways stop accepting it
                                       within their 30 s cache)
-  DELETE /virtual-keys/{id}           delete
+  DELETE /virtual-keys/{id}           delete; the key's object records are
+                                      kept (fail closed: no other key-scoped
+                                      key reaches or claims them), or moved
+                                      with ?reassign_objects_to=<key id>
+                                      [&match=credential|provider]
   GET    /virtual-keys/{id}/objects   the provider objects the key owns
-                                      (newest first, ?limit= up to 500)
+                                      (newest first, ?limit= up to 500);
+                                      also for a deleted key with records
   POST   /virtual-keys/{id}/objects   assign an object to the key
                                       {object_id, object_type, provider?,
                                       reassign?}: for objects created outside
                                       the gateway or before ownership was
                                       recorded; 409 when another key owns it
                                       and reassign is not true
+  POST   /virtual-keys/{id}/objects/reassign
+                                      {to_virtual_key_id, match?}: move every
+                                      object of key {id} (which may be
+                                      deleted) to another active key of the
+                                      tenant whose pool reaches them; all or
+                                      nothing (409 naming how many it cannot
+                                      reach)
+  GET|PUT /virtual-keys/object-retention
+                                      {retention_days: 0 | 1-36500 | null}:
+                                      days the retention purge keeps object
+                                      records (0: forever; null: the
+                                      deployment default, itself forever
+                                      unless the operator set one)
 
 Every change, and every refused change, writes an ``audit_events`` row
-(virtual_key.create | update | revoke | delete | object_assign) with ids
-and field names, never the key.
+(virtual_key.create | update | revoke | delete | object_assign |
+objects_reassign | object_retention_set) with ids, counts and field names,
+never the key.
 
 Gateway, under /api/v1 (tenant ingest key holding ``virtual-keys:resolve``):
 
@@ -56,12 +75,16 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
+from db.models import Tenant
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 
-from collector import audit_trail, tenant_keys
+from collector import audit_trail, payload_logging, retention, tenant_keys
 from collector import virtual_keys as vk
 from collector.admin_auth import AdminPrincipal, created_by, require_admin
 from collector.audit import record_read
@@ -184,6 +207,22 @@ class AssignObjectBody(BaseModel):
     reassign: bool = False
 
 
+class ReassignObjectsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    to_virtual_key_id: UUID
+    match: str = Field(default=vk.MATCH_CREDENTIAL, max_length=16)
+
+
+class ObjectRetentionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 0: keep forever; None: the deployment default.
+    retention_days: int | None = Field(
+        default=None, ge=0, le=retention.MAX_RETENTION_DAYS, strict=True
+    )
+
+
 def _problem(status: int, title: str, detail: str) -> HTTPException:
     return HTTPException(
         status_code=status,
@@ -199,8 +238,8 @@ def _not_found() -> HTTPException:
     return _problem(404, "Not Found", "No virtual key with this id")
 
 
-async def _one(db, tenant_id: UUID, key_id: UUID):
-    row = await vk.find(db, tenant_id, key_id)
+async def _one(db, tenant_id: UUID, key_id: UUID, *, for_update: bool = False):
+    row = await vk.find(db, tenant_id, key_id, for_update=for_update)
     if row is None:
         raise _not_found()
     return row
@@ -208,6 +247,12 @@ async def _one(db, tenant_id: UUID, key_id: UUID):
 
 async def _view(db, tenant_id: UUID, row) -> dict:
     return vk.serialize(row, await vk.pool(db, tenant_id, row.id))
+
+
+def _is_deadlock(exc: DBAPIError) -> bool:
+    orig = getattr(exc, "orig", None)
+    code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return code == "40P01" or "deadlock detected" in str(exc)
 
 
 async def _audited(
@@ -224,18 +269,26 @@ async def _audited(
     tenant_id = principal.tenant_id
     actor = audit_trail.tenant_key_actor(request)
     try:
-        status, body, target_id = await work()
-        await audit_trail.record(
-            db,
-            tenant_id=tenant_id,
-            action=action,
-            actor=actor,
-            target_type=vk.TARGET_TYPE,
-            target_id=target_id,
-            status_code=status,
-            details=details,
-        )
-        await db.commit()
+        try:
+            status, body, target_id = await work()
+            await audit_trail.record(
+                db,
+                tenant_id=tenant_id,
+                action=action,
+                actor=actor,
+                target_type=vk.TARGET_TYPE,
+                target_id=target_id,
+                status_code=status,
+                details=details,
+            )
+            await db.commit()
+        except DBAPIError as exc:
+            # Key rows are locked in a fixed order, so a deadlock should not
+            # happen; if one does (in the work or the audit write), answer
+            # and audit a retryable conflict instead of a 500.
+            if not _is_deadlock(exc):
+                raise
+            raise _problem(409, "Conflict", "Concurrent change; try again") from exc
     except HTTPException as exc:
         await db.rollback()
         await audit_trail.record_committed(
@@ -343,6 +396,74 @@ async def create_virtual_key(
     return out
 
 
+_RETENTION = _BASE + "/object-retention"
+
+
+def _retention_view(tenant_settings: dict) -> dict:
+    raw = (tenant_settings or {}).get(retention.OBJECT_RETENTION_SETTING_KEY)
+    return {
+        "retention_days": retention.valid_object_retention_days(raw),
+        "effective_retention_days": retention.object_retention_days_for(tenant_settings),
+    }
+
+
+async def _tenant(db, tenant_id: UUID) -> Tenant:
+    row = (await db.execute(select(Tenant).where(Tenant.id == tenant_id))).scalar_one_or_none()
+    if row is None:
+        raise _problem(404, "Not Found", "No such tenant")
+    return row
+
+
+# Registered before /virtual-keys/{key_id}, which would otherwise match.
+@router.get(_RETENTION, summary="How long virtual key object records are kept")
+async def get_object_retention(request: Request, principal: AdminPrincipal = _ADMIN):
+    """``retention_days`` is the tenant's own setting (null: none);
+    ``effective_retention_days`` what the purge applies (null: forever)."""
+    db = request.state.db
+    try:
+        # Read before record_read commits (which expires the row).
+        view = _retention_view(dict((await _tenant(db, principal.tenant_id)).settings or {}))
+    except HTTPException as exc:
+        await record_read(request, tenant_id=principal.tenant_id, status_code=exc.status_code)
+        raise
+    await record_read(request, tenant_id=principal.tenant_id, status_code=200)
+    return view
+
+
+@router.put(_RETENTION, summary="Set how long virtual key object records are kept")
+async def put_object_retention(
+    body: ObjectRetentionBody, request: Request, principal: AdminPrincipal = _ADMIN
+):
+    """Records older than this are deleted by the retention purge
+    (``python -m collector.retention purge``, the Helm retentionPurge
+    CronJob). A purged record makes its object one of unknown owner: its
+    owner gets 404 too, only ``pool``-scoped keys reach it."""
+    db = request.state.db
+    tenant_id = principal.tenant_id
+    details: dict = {"retention_days": body.retention_days}
+
+    async def work():
+        # Row lock and fresh read (as PUT /legal-hold and /payload-logging
+        # do): the whole settings document is written back, so an unlocked
+        # read could undo a concurrent legal hold or payload logging change.
+        tenant = await payload_logging._tenant_for_update(db, tenant_id)
+        new_settings = dict(tenant.settings or {})
+        if body.retention_days is None:
+            new_settings.pop(retention.OBJECT_RETENTION_SETTING_KEY, None)
+        else:
+            new_settings[retention.OBJECT_RETENTION_SETTING_KEY] = body.retention_days
+        tenant.settings = new_settings  # reassign so the JSONB change is flushed
+        await db.flush()
+        view = _retention_view(new_settings)
+        details["effective_retention_days"] = view["effective_retention_days"]
+        return 200, view, None
+
+    _, out = await _audited(
+        request, principal, "virtual_key.object_retention_set", None, details, work
+    )
+    return out
+
+
 @router.get(_ONE, summary="Get a virtual key")
 async def get_virtual_key(key_id: UUID, request: Request, principal: AdminPrincipal = _ADMIN):
     db = request.state.db
@@ -371,7 +492,9 @@ async def update_virtual_key(
     fields = body.model_fields_set
 
     async def work():
-        row = await _one(db, tenant_id, key_id)
+        # Locked: a pool change must not race a bulk object move
+        # (vk.reassign_objects takes the same lock on its target).
+        row = await _one(db, tenant_id, key_id, for_update=True)
         try:
             if "name" in fields:
                 if body.name is None:
@@ -452,18 +575,54 @@ async def revoke_virtual_key(key_id: UUID, request: Request, principal: AdminPri
     return out
 
 
+async def _reassign(db, tenant_id: UUID, from_id: UUID, to_id: UUID, match: str) -> int:
+    try:
+        return await vk.reassign_objects(db, tenant_id, from_id, to_id, match=match)
+    except LookupError as exc:
+        raise _problem(404, "Not Found", "No virtual key with the target id") from exc
+    except vk.ReassignRefused as exc:
+        raise _problem(409, "Conflict", str(exc)) from exc
+    except ValueError as exc:
+        raise _bad(exc) from exc
+
+
 @router.delete(_ONE, status_code=204, summary="Delete a virtual key")
-async def delete_virtual_key(key_id: UUID, request: Request, principal: AdminPrincipal = _ADMIN):
+async def delete_virtual_key(
+    key_id: UUID,
+    request: Request,
+    reassign_objects_to: UUID | None = None,
+    match: Literal["credential", "provider"] = vk.MATCH_CREDENTIAL,
+    principal: AdminPrincipal = _ADMIN,
+):
+    """By default the key's object records are kept: its objects stay
+    unreachable to every other ``key``-scoped key and cannot be claimed
+    until an admin moves them (POST .../objects/reassign, which works on a
+    deleted key). With ``reassign_objects_to`` they move to that key first,
+    in the same transaction (all or nothing)."""
     db = request.state.db
     tenant_id = principal.tenant_id
+    details: dict = {}
+    if reassign_objects_to is not None:
+        details["reassign_objects_to"] = str(reassign_objects_to)
+        details["match"] = match
 
     async def work():
-        row = await _one(db, tenant_id, key_id)
+        if reassign_objects_to is not None:
+            # Both rows, in the order vk.reassign_objects locks them, so a
+            # crosswise delete-and-reassign cannot deadlock.
+            for kid in sorted({key_id, reassign_objects_to}):
+                await vk.find(db, tenant_id, kid, for_update=True)
+        row = await _one(db, tenant_id, key_id, for_update=True)
+        if reassign_objects_to is not None:
+            details["objects_reassigned"] = await _reassign(
+                db, tenant_id, key_id, reassign_objects_to, match
+            )
+        details["objects_kept"] = await vk.count_objects(db, tenant_id, key_id)
         await db.delete(row)
         await db.flush()
         return 204, None, key_id
 
-    await _audited(request, principal, "virtual_key.delete", key_id, {}, work)
+    await _audited(request, principal, "virtual_key.delete", key_id, details, work)
     return Response(status_code=204)
 
 
@@ -473,7 +632,11 @@ async def list_virtual_key_objects(
 ):
     db = request.state.db
     try:
-        await _one(db, principal.tenant_id, key_id)
+        # A deleted key's records are kept (083): list them too.
+        if await vk.find(db, principal.tenant_id, key_id) is None and not await vk.has_objects(
+            db, principal.tenant_id, key_id
+        ):
+            raise _not_found()
         if not 1 <= limit <= vk.MAX_OBJECTS_PER_CALL:
             raise _problem(400, "Bad Request", f"limit must be 1-{vk.MAX_OBJECTS_PER_CALL}")
     except HTTPException as exc:
@@ -524,6 +687,48 @@ async def assign_virtual_key_object(
         request, principal, "virtual_key.object_assign", key_id, details, work
     )
     response.status_code = status
+    return out
+
+
+@router.post(
+    _ONE + "/objects/reassign",
+    summary="Move every provider object of a virtual key to another key",
+)
+async def reassign_virtual_key_objects(
+    key_id: UUID,
+    body: ReassignObjectsBody,
+    request: Request,
+    principal: AdminPrincipal = _ADMIN,
+):
+    """For a rotation (issue the new key, move the objects, revoke the old
+    one) or a deleted key. The source may be a deleted key of this tenant;
+    the target must be an active key of this tenant whose pool holds the
+    credentials that made the objects (``match: credential``, default) or
+    at least credentials of their providers (``match: provider``)."""
+    db = request.state.db
+    tenant_id = principal.tenant_id
+    details: dict = {"to_virtual_key_id": str(body.to_virtual_key_id), "match": body.match}
+
+    async def work():
+        if await vk.find(db, tenant_id, key_id) is None and not await vk.has_objects(
+            db, tenant_id, key_id
+        ):
+            raise _not_found()
+        moved = await _reassign(db, tenant_id, key_id, body.to_virtual_key_id, body.match)
+        details["objects_reassigned"] = moved
+        return (
+            200,
+            {
+                "from_virtual_key_id": str(key_id),
+                "to_virtual_key_id": str(body.to_virtual_key_id),
+                "reassigned": moved,
+            },
+            key_id,
+        )
+
+    _, out = await _audited(
+        request, principal, "virtual_key.objects_reassign", key_id, details, work
+    )
     return out
 
 
