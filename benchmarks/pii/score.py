@@ -6,6 +6,7 @@
     PYTHONPATH=packages/sdk python benchmarks/pii/score.py --extended --gate
     PYTHONPATH=packages/sdk python benchmarks/pii/score.py --extended --holdout --gate
     PYTHONPATH=packages/sdk python benchmarks/pii/score.py --holdout2 --gate
+    PYTHONPATH=packages/sdk python benchmarks/pii/score.py --checksum --gate
 
 Scoring is per example and per category, the way the detectors report
 (category presence, never spans): for each category, an example is a true
@@ -19,7 +20,9 @@ instead, which also reports person_name and postal_address (#351);
 set for the opt-in categories (only those four categories are scored there);
 `--holdout2` scores on ``dataset.optin.v2.jsonl``, the second held-out set,
 for person_name and postal_address only (``dataset.optin.v1.jsonl`` was used
-to tune those two since).
+to tune those two since); `--checksum` scores national_id and iban on
+``dataset.checksum.v1.jsonl`` (valid vs. invalid checksums). `report.py`
+writes the committed report for every detector and dataset.
 
 `thresholds.json` holds the recall gate. A key is a category (all locales)
 or `category@locale`. The gateway port is scored the same way by
@@ -39,6 +42,7 @@ HERE = Path(__file__).resolve().parent
 DATASET = HERE / "dataset.v1.jsonl"
 OPTIN_DATASET = HERE / "dataset.optin.v1.jsonl"
 OPTIN_V2_DATASET = HERE / "dataset.optin.v2.jsonl"
+CHECKSUM_DATASET = HERE / "dataset.checksum.v1.jsonl"
 THRESHOLDS = HERE / "thresholds.json"
 
 # Labelled in the dataset, but the default detector never reports them: they
@@ -48,6 +52,8 @@ UNSUPPORTED = ("person_name", "postal_address")
 OPTIN_CATEGORIES = ("financial_data", "health_data", "person_name", "postal_address")
 # The categories the second held-out set labels and scores.
 OPTIN_V2_CATEGORIES = ("person_name", "postal_address")
+# The categories the checksum set (valid vs. invalid Nordic IDs and IBANs) scores.
+CHECKSUM_CATEGORIES = ("iban", "national_id")
 
 
 def load_dataset(path: Path = DATASET) -> list[dict]:
@@ -144,6 +150,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--holdout2", action="store_true",
                     help="score names and addresses on the second held-out set "
                          "(implies --extended)")
+    ap.add_argument("--checksum", action="store_true",
+                    help="score national_id and iban on the checksum set")
     args = ap.parse_args(argv)
 
     if args.extended or args.holdout or args.holdout2:
@@ -153,7 +161,9 @@ def main(argv: list[str] | None = None) -> int:
         from prompt_shields.pii import detect_pii_categories as detect
         name, unsupported = "prompt_shields.pii", UNSUPPORTED
 
-    if args.holdout2:
+    if args.checksum:
+        records, cats = load_dataset(CHECKSUM_DATASET), CHECKSUM_CATEGORIES
+    elif args.holdout2:
         records, cats = load_dataset(OPTIN_V2_DATASET), OPTIN_V2_CATEGORIES
     elif args.holdout:
         records, cats = load_dataset(OPTIN_DATASET), OPTIN_CATEGORIES
@@ -169,7 +179,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(("MISS " if want else "FP   ") + f"{rec['id']}: {rec['text']}")
     if args.gate:
         thresholds = load_thresholds()
-        if args.holdout2:
+        if args.checksum:
+            thresholds = thresholds["checksum"]
+        elif args.holdout2:
             thresholds = {"min_recall": thresholds["opt_in"]["min_recall_holdout_v2"]}
         elif args.holdout:
             thresholds = {"min_recall": thresholds["opt_in"]["min_recall_holdout"]}
