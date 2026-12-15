@@ -530,6 +530,7 @@ const UNMAPPED_SCHEMAS = new Set([
   'VirtualKeyRateLimits',
   'VirtualKeyBudget',
   'VirtualKeyTags',
+  'VirtualKeyStorageBuckets',
   'VirtualKeyObject',
   'AssignVirtualKeyObjectRequest',
   'RecordVirtualKeyObjectsRequest',
