@@ -76,7 +76,8 @@ GCP_AMBIENT_CREDENTIALS_ENABLED=true                  # optional; let Vertex cal
 OAUTH_TOKEN_URL_ALLOWED_HOSTS=login.example.com       # optional; restrict caller OAuth client-credentials token URLs to these hosts
 PS_TELEMETRY_CREDENTIAL_FINGERPRINT=true              # optional; add a stable api_key_fingerprint (key or client identity hash, never a token) to telemetry
 PS_TELEMETRY_PII_EXTENDED=true                        # optional; add detected_pii_extended (extended PII category counts, never text) to telemetry
-PS_CITATIONS_EXTENDED=true                            # optional; opt-in citation mappings (Perplexity search results, history and document citations, Gemini search queries; per call: x-ps-citations), see src/adapters/README.md
+PS_CITATIONS_EXTENDED=allow_header                    # optional; opt-in citation mappings (Perplexity search results, history and document citations, Gemini search queries): true = on for all calls, allow_header = per call with x-ps-citations: extended, unset = off (header ignored); see src/adapters/README.md
+PS_CITATIONS_SECRET=<at least 32 random characters>   # optional; signs encrypted citation indices for history citations; unset = none leave or go back upstream
 OPENAI_AMBIENT_CREDENTIALS_ENABLED=true               # optional; let openai callers use this host's workload identity federation (openai auth type workload)
 ANTHROPIC_AMBIENT_CREDENTIALS_ENABLED=true            # optional; same for anthropic (anthropic auth type workload)
 ```

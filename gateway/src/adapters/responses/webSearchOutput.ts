@@ -90,9 +90,22 @@ export function webSearchCallItem(
 export const MAX_CITATIONS = 256;
 export const MAX_CITED_TEXT = 2048;
 
-/** PS fork (#73): an http(s) URL; citations to anything else are dropped. */
+/**
+ * PS fork (#73): an http(s) URL of at most MAX_URL characters, without
+ * whitespace or control characters, that parses as a URL; citations to
+ * anything else are dropped.
+ */
+export const MAX_URL = 2048;
 export function isWebUrl(url: unknown): url is string {
-  return typeof url === 'string' && /^https?:\/\//i.test(url);
+  if (typeof url !== 'string' || url.length > MAX_URL) return false;
+  if (!/^https?:\/\//i.test(url) || /[\s\u0000-\u001f\u007f]/.test(url))
+    return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 /** PS fork (#73): `text` cut to MAX_CITED_TEXT, never inside a pair. */

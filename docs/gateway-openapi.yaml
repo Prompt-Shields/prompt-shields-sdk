@@ -2502,13 +2502,16 @@ components:
       in: header
       required: false
       description: |
-        Opt-in citation mappings for this call (#73): `extended` (also
-        `true`, `1`, `yes`, `on`) maps Perplexity search results, Anthropic
-        encrypted indices and URL document citations, history citations
-        back to Anthropic, and Gemini grounding queries as web search
-        blocks; `default` (also `false`, `0`, `no`, `off`) turns them off
-        where the gateway setting `PS_CITATIONS_EXTENDED=true` turns them
-        on. Other values are ignored. Never sent upstream.
+        Opt-in citation mappings for this call (#73), honoured only where
+        the operator allows it. With the gateway setting
+        `PS_CITATIONS_EXTENDED=allow_header`, `extended` (also `true`, `1`,
+        `yes`, `on`) maps Perplexity search results, Anthropic encrypted
+        indices (signed by the gateway) and URL document citations, history
+        citations back to Anthropic, and Gemini grounding queries as web
+        search blocks. With `PS_CITATIONS_EXTENDED=true` they are on and
+        `default` (also `false`, `0`, `no`, `off`) turns them off for this
+        call. Otherwise (the default) the header is ignored. Other values
+        are ignored. Never sent upstream.
       schema:
         type: string
         enum: ['extended', 'default', 'true', 'false', '1', '0', 'yes', 'no', 'on', 'off']

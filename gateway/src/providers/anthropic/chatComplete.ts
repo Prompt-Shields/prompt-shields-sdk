@@ -36,7 +36,9 @@ import {
 import {
   extendedBlockAnnotations,
   extendedChatAnnotations,
-  extendedOption,
+  CitationCall,
+  citationCallOf,
+  citationCallOfRequest,
   extendedRequest,
   historyCitedBlocks,
 } from '../../adapters/citationsExtended';
@@ -156,17 +158,17 @@ interface AnthropicMessage extends Message, PromptCache {
 
 const transformAssistantMessage = (
   msg: Message,
-  extendedCitations = false
+  citationCall?: CitationCall
 ): AnthropicMessage => {
   let transformedContent: AnthropicContentItem[] = [];
   let inputContent: ContentType[] | string | undefined =
     msg.content_blocks ?? msg.content;
   const containsToolCalls = msg.tool_calls && msg.tool_calls.length;
-  // PS fork (#73, opt-in): annotations with Anthropic's encrypted index go
-  // back as text block citations (adapters/citationsExtended.ts)
+  // PS fork (#73, opt-in): annotations whose gateway-signed encrypted index
+  // verifies go back as text block citations (adapters/citationsExtended.ts)
   const cited =
-    extendedCitations && !msg.content_blocks
-      ? historyCitedBlocks(inputContent, (msg as any).annotations)
+    citationCall && !msg.content_blocks
+      ? historyCitedBlocks(inputContent, (msg as any).annotations, citationCall)
       : null;
 
   if (cited) {
@@ -338,7 +340,8 @@ export const AnthropicChatCompleteConfig: ProviderConfig = {
       required: true,
       transform: (params: Params, providerOptions?: unknown) => {
         // PS fork (#73): opt-in citation mappings
-        const extendedCitations = extendedOption(providerOptions);
+        const citationCall = citationCallOf(providerOptions);
+        const extendedCitations = !!citationCall;
         let messages: AnthropicMessage[] = [];
         // Transform the chat messages into a simple prompt
         if (params.messages) {
@@ -346,7 +349,7 @@ export const AnthropicChatCompleteConfig: ProviderConfig = {
             if (SYSTEM_MESSAGE_ROLES.includes(msg.role)) return;
 
             if (msg.role === 'assistant') {
-              messages.push(transformAssistantMessage(msg, extendedCitations));
+              messages.push(transformAssistantMessage(msg, citationCall));
             } else if (msg.role === 'tool') {
               // even though anthropic supports images in tool results, openai doesn't support it yet
               messages.push(transformToolMessage(msg));
@@ -810,12 +813,15 @@ export const getAnthropicStreamChunkTransform = (
       const annotations = !block
         ? []
         : extendedRequest(gatewayRequest)
-          ? extendedBlockAnnotations(
-              block.citations,
-              block.start,
-              end,
-              gatewayRequest
-            )
+          ? // pseudonymised: the stream's offsets are the provider's text's
+            citationCallOfRequest(gatewayRequest)?.pseudonymised
+            ? []
+            : extendedBlockAnnotations(
+                block.citations,
+                block.start,
+                end,
+                gatewayRequest
+              )
           : chatAnnotations(
               anthropicBlockAnnotations(block.citations, block.start, end)
             );

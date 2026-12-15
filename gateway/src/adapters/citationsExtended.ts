@@ -1,29 +1,33 @@
 /**
  * PS fork (#73): opt-in citation mappings the default mapping
- * (chatCitations.ts) leaves out. Off unless `PS_CITATIONS_EXTENDED=true` or
- * the request sends `x-ps-citations: extended` (`x-ps-citations: default`
- * turns it off for one call).
+ * (chatCitations.ts) leaves out. Off unless the operator sets
+ * `PS_CITATIONS_EXTENDED`: `true` turns them on for every call
+ * (`x-ps-citations: default` turns them off for one call), `allow_header`
+ * lets a call turn them on with `x-ps-citations: extended`, anything else
+ * (or unset) keeps them off and ignores the header.
  *
  * - Perplexity `search_results` / `citations` (URL lists with `[n]` markers
  *   in the text) as Chat Completions `url_citation` annotations, each over
  *   the clause that ends at its marker. A Messages client then gets them as
  *   `web_search_result_location` citations through the default mapping.
  * - Anthropic text block citations for a Chat Completions client: web search
- *   citations keep their `encrypted_index` on the annotation
- *   (`url_citation.encrypted_index`), and document citations
- *   (`char_location`, `page_location`, `content_block_location`) of a
- *   document the request gave by URL cite that URL.
- * - History: an assistant message's `url_citation` annotations that carry an
- *   `encrypted_index` go back to Anthropic as text block citations.
+ *   citations carry a gateway-signed `encrypted_index` on the annotation
+ *   (`url_citation.encrypted_index`, `ps1.<mac>.<index>`; needs
+ *   `PS_CITATIONS_SECRET`), and document citations (`char_location`,
+ *   `page_location`, `content_block_location`) of a document the request
+ *   gave by URL cite that URL.
+ * - History: an assistant message's `url_citation` annotations whose signed
+ *   index verifies (same secret, same caller, same URL) go back to
+ *   Anthropic as text block citations.
  * - Google Search grounding queries as Anthropic `server_tool_use` +
  *   `web_search_tool_result` blocks for a Messages client.
  *
  * Everything from a provider answer is untrusted and bounded as in the
- * default mapping: http(s) URLs only, at most MAX_CITATIONS citations per
- * message, titles and cited text cut to MAX_CITED_TEXT.
+ * default mapping: http(s) URLs only (citableUrl), at most MAX_CITATIONS
+ * citations per message, titles and cited text cut to MAX_CITED_TEXT.
  */
 
-import { randomUUID } from 'crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { Context } from 'hono';
 import { env } from 'hono/adapter';
 import { Options, SYSTEM_MESSAGE_ROLES } from '../types/requestBody';
@@ -38,33 +42,49 @@ import {
   newCitationBudget,
 } from './messagesViaResponses/responseTransform';
 import { ChatUrlCitation } from './chatCitations';
+import { findEntitySpans } from '../middlewares/router/pii';
+import { PSEUDONYMISED_KEY } from '../middlewares/psPseudonymise/contextKeys';
 
 // ── Mode ────────────────────────────────────────────────────────────────────
 
 /** Request header: `extended` turns the mappings on, `default` off. */
 export const CITATIONS_HEADER = 'x-ps-citations';
-/** Gateway setting: `true` turns them on unless a request says `default`. */
+/** Gateway setting: `true`, `allow_header`, or off (default). */
 export const CITATIONS_ENV = 'PS_CITATIONS_EXTENDED';
+/** Gateway secret for signed encrypted indices (at least 32 characters). */
+export const CITATIONS_SECRET_ENV = 'PS_CITATIONS_SECRET';
 
 const ON = new Set(['extended', 'true', '1', 'yes', 'on']);
 const OFF = new Set(['default', 'false', '0', 'no', 'off']);
 
+const lower = (v: unknown) =>
+  String(v ?? '')
+    .trim()
+    .toLowerCase();
+
+/** The operator's setting: on for all calls, on by header, or off. */
+export function citationsSetting(envValue: unknown): 'on' | 'header' | 'off' {
+  const v = lower(envValue);
+  if (v === 'true' || v === '1' || v === 'on') return 'on';
+  if (v === 'allow_header') return 'header';
+  return 'off';
+}
+
 /**
- * Whether a call gets the extended mappings: the header when it says on or
- * off, else the gateway setting. Any other header value is ignored.
+ * Whether a call gets the extended mappings. Off unless the operator turned
+ * them on (`true`; a call may say `default`) or allowed the header
+ * (`allow_header`; a call must say `extended`). Other header values are
+ * ignored.
  */
 export function extendedCitationsWanted(
   envValue: unknown,
   header: string | undefined | null
 ): boolean {
-  const h = typeof header === 'string' ? header.trim().toLowerCase() : '';
-  if (ON.has(h)) return true;
-  if (OFF.has(h)) return false;
-  return ON.has(
-    String(envValue ?? '')
-      .trim()
-      .toLowerCase()
-  );
+  const setting = citationsSetting(envValue);
+  const h = lower(header);
+  if (setting === 'on') return !OFF.has(h);
+  if (setting === 'header') return ON.has(h);
+  return false;
 }
 
 /** Whether this call gets the extended mappings. */
@@ -80,43 +100,234 @@ export function extendedCitationsFor(c: Context): boolean {
 }
 
 /**
+ * What the transforms of one extended call need: the signing key (absent:
+ * no encrypted index leaves or comes back), the caller it binds tags to,
+ * and whether the prompt was pseudonymised (offsets in the provider's text
+ * then differ from the client's).
+ */
+export interface CitationCall {
+  key?: Buffer;
+  binding: string;
+  pseudonymised: boolean;
+}
+
+// Keyed by the call's provider options (request transforms) and gateway
+// request body (response transforms). WeakMaps: a field on either could be
+// set by the caller.
+const callByOption = new WeakMap<object, CitationCall>();
+const callByRequest = new WeakMap<object, CitationCall>();
+
+/**
+ * Who a tag is bound to: the virtual key, else the OIDC subject, else a
+ * digest of the call's provider credential, provider and custom host.
+ */
+function bindingOf(c: Context, option: Options): string {
+  const get = (k: string): any => {
+    try {
+      return c.get(k as any);
+    } catch {
+      return undefined;
+    }
+  };
+  const vk = get('psVirtualKey')?.virtualKey?.id;
+  if (typeof vk === 'string' && vk) return `vk:${vk}`;
+  const sub = get('psOidcIdentity')?.subjectHash;
+  if (typeof sub === 'string' && sub) return `oidc:${sub}`;
+  const o: any = option ?? {};
+  return (
+    'cred:' +
+    createHash('sha256')
+      .update(
+        JSON.stringify([
+          o.provider ?? '',
+          o.apiKey ?? '',
+          o.customHost ?? '',
+          o.awsAccessKeyId ?? '',
+          o.awsRoleArn ?? '',
+          o.vertexProjectId ?? '',
+          o.resourceName ?? '',
+        ])
+      )
+      .digest('hex')
+  );
+}
+
+/** The signing key from PS_CITATIONS_SECRET (at least 32 characters). */
+function signingKey(c: Context): Buffer | undefined {
+  let secret = '';
+  try {
+    secret = String(env(c)?.[CITATIONS_SECRET_ENV] ?? '').trim();
+  } catch {
+    secret = '';
+  }
+  if (secret.length < 32) return undefined;
+  return createHmac('sha256', secret).update('ps-citations-v1').digest();
+}
+
+/**
  * The provider options of a call with `psCitations` set from the gateway
  * setting and the request header, never from the caller's config (a value
- * there is removed). Unchanged (same object) when nothing changes.
+ * there is removed). Unchanged (same object) when off and nothing to remove.
  */
 export function withCitationsMode(c: Context, option: Options): Options {
   if (extendedCitationsFor(c)) {
-    return option.psCitations === 'extended'
-      ? option
-      : { ...option, psCitations: 'extended' };
+    const out: Options = { ...option, psCitations: 'extended' };
+    let pseudonymised = false;
+    try {
+      pseudonymised = !!c.get(PSEUDONYMISED_KEY as any);
+    } catch {
+      pseudonymised = false;
+    }
+    callByOption.set(out, {
+      key: signingKey(c),
+      binding: bindingOf(c, option),
+      pseudonymised,
+    });
+    return out;
   }
   if (!option || !('psCitations' in option)) return option;
   const { psCitations: _drop, ...rest } = option;
   return rest as Options;
 }
 
-/** Whether provider options ask for the extended mappings. */
-export function extendedOption(option: unknown): boolean {
-  return (option as Options | undefined)?.psCitations === 'extended';
+/** The extended call of provider options, if any. */
+export function citationCallOf(option: unknown): CitationCall | undefined {
+  return option && typeof option === 'object'
+    ? callByOption.get(option)
+    : undefined;
 }
 
-// Gateway request bodies (`gatewayRequest` of the response transforms) of
-// calls with the extended mappings. A WeakSet: a field on the body could be
-// set by the caller.
-const extendedRequests = new WeakSet<object>();
+/** Whether provider options ask for the extended mappings. */
+export function extendedOption(option: unknown): boolean {
+  return !!citationCallOf(option);
+}
 
 /** Marks a call's gateway request body when its options ask for it. */
 export function markCitationsMode(request: unknown, option: unknown): void {
-  if (extendedOption(option) && request && typeof request === 'object')
-    extendedRequests.add(request);
+  const call = citationCallOf(option);
+  if (call && request && typeof request === 'object')
+    callByRequest.set(request, call);
+}
+
+/** The extended call of a response transform's gateway request, if any. */
+export function citationCallOfRequest(
+  request: unknown
+): CitationCall | undefined {
+  return request && typeof request === 'object'
+    ? callByRequest.get(request)
+    : undefined;
 }
 
 /** Whether a response transform's gateway request was marked. */
 export function extendedRequest(request: unknown): boolean {
-  return (
-    !!request && typeof request === 'object' && extendedRequests.has(request)
-  );
+  return !!citationCallOfRequest(request);
 }
+
+/**
+ * Removes `psCitations` / `ps_citations` from a parsed `x-portkey-config`
+ * and its targets, in place (the mode is the operator's, never a config's).
+ */
+export function stripCitationsConfig(config: unknown, depth = 0): void {
+  if (depth > 16 || !config || typeof config !== 'object') return;
+  if (Array.isArray(config)) {
+    for (const t of config) stripCitationsConfig(t, depth + 1);
+    return;
+  }
+  const o = config as Record<string, unknown>;
+  delete o.psCitations;
+  delete o.ps_citations;
+  if (Array.isArray(o.targets)) stripCitationsConfig(o.targets, depth + 1);
+}
+
+// ── Signed encrypted indices ────────────────────────────────────────────────
+
+const TAG_PREFIX = 'ps1.';
+
+function mac(key: Buffer, binding: string, url: string, index: string) {
+  return createHmac('sha256', key)
+    .update(`${binding}\u0000${url}\u0000${index}`)
+    .digest('base64url');
+}
+
+/**
+ * Anthropic's `encrypted_index` for `url` signed for this caller
+ * (`ps1.<mac>.<index>`), or undefined without a signing key or for an
+ * index that is not a base64 token of at most 4,096 characters.
+ */
+export function signedIndex(
+  call: CitationCall | undefined,
+  url: string,
+  index: unknown
+): string | undefined {
+  const idx = validEncryptedIndex(index);
+  if (!call?.key || !idx) return undefined;
+  return `${TAG_PREFIX}${mac(call.key, call.binding, url, idx)}.${idx}`;
+}
+
+/**
+ * The Anthropic index inside a signed one, when its signature verifies for
+ * this caller and `url`; else undefined (unsigned, forged, another caller's
+ * or another URL's indices never go upstream).
+ */
+export function verifiedIndex(
+  call: CitationCall | undefined,
+  url: string,
+  tagged: unknown
+): string | undefined {
+  if (!call?.key || typeof tagged !== 'string') return undefined;
+  if (tagged.length > 4096 + 64 || !tagged.startsWith(TAG_PREFIX))
+    return undefined;
+  const rest = tagged.slice(TAG_PREFIX.length);
+  const dot = rest.indexOf('.');
+  if (dot <= 0) return undefined;
+  const given = rest.slice(0, dot);
+  const idx = validEncryptedIndex(rest.slice(dot + 1));
+  if (!idx) return undefined;
+  const want = mac(call.key, call.binding, url, idx);
+  const a = Buffer.from(given);
+  const b = Buffer.from(want);
+  return a.length === b.length && timingSafeEqual(a, b) ? idx : undefined;
+}
+
+// ── URLs ────────────────────────────────────────────────────────────────────
+
+/**
+ * A URL fit to cite, re-serialised: http(s) (isWebUrl: parsed, at most
+ * 2,048 characters, no whitespace or control characters), no user info,
+ * and no personal data detected in its decoded query or fragment (a
+ * citation to such a URL is dropped). Undefined otherwise.
+ */
+export function citableUrl(url: unknown): string | undefined {
+  if (!isWebUrl(url)) return undefined;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (u.username || u.password) return undefined;
+  const tail = u.search + u.hash;
+  if (tail) {
+    let decoded = tail;
+    try {
+      decoded = decodeURIComponent(tail.replace(/\+/g, ' '));
+    } catch {
+      decoded = tail;
+    }
+    if (findEntitySpans(decoded).length) return undefined;
+  }
+  return u.href;
+}
+
+/** `url` without its query and fragment (what history sends upstream). */
+function upstreamUrl(url: string): string {
+  const u = new URL(url);
+  u.search = '';
+  u.hash = '';
+  return u.href;
+}
+
+const PLACEHOLDER = /\u27e6[^\u27e7]{1,62}\u27e7/;
 
 // ── Perplexity ──────────────────────────────────────────────────────────────
 
@@ -198,14 +409,15 @@ export function perplexityAnnotations(
     runStart = start;
     const n = Number(m[1]);
     const source = n >= 1 && n <= sources.length ? sources[n - 1] : undefined;
-    if (source && isWebUrl(source.url)) {
+    const url = source ? citableUrl(source.url) : undefined;
+    if (url) {
       out.push({
         type: 'url_citation',
         url_citation: {
           start_index: start,
           end_index: markerEnd,
-          url: source.url,
-          title: source.title,
+          url,
+          title: source?.title ?? '',
         },
       });
       if (out.length >= MAX_CITATIONS) break;
@@ -254,9 +466,9 @@ export function perplexityStreamAnnotations(
 
 /**
  * An Anthropic `encrypted_index` worth keeping: a non-empty token of
- * base64 / base64url characters, at most 4096 long. Anything else (free
- * text could carry personal data past pseudonymisation and guardrails,
- * which do not read this field) is dropped.
+ * base64 / base64url characters, at most 4096 long. Anything else is
+ * dropped. (A client's index never goes upstream unless the gateway signed
+ * it: see verifiedIndex.)
  */
 export function validEncryptedIndex(value: unknown): string | undefined {
   return typeof value === 'string' && /^[A-Za-z0-9+/=_-]{1,4096}$/.test(value)
@@ -349,26 +561,27 @@ export function extendedBlockAnnotations(
   const out: ChatUrlCitation[] = [];
   if (!Array.isArray(citations) || end <= start) return out;
   const seen = new Set<string>();
+  const call = citationCallOfRequest(request);
   let docs: DocumentSource[] | null | undefined;
   for (const c of citations.slice(0, MAX_CITATIONS)) {
     if (out.length >= MAX_CITATIONS) break;
-    let url: unknown;
+    let url: string | undefined;
     let title: unknown;
     let encrypted: string | undefined;
     if (c?.type === 'web_search_result_location') {
-      url = c.url;
+      url = citableUrl(c.url);
       title = c.title;
-      encrypted = validEncryptedIndex(c.encrypted_index);
+      if (url) encrypted = signedIndex(call, url, c.encrypted_index);
     } else if (
       DOCUMENT_CITATIONS.has(c?.type) &&
       Number.isInteger(c.document_index) &&
       c.document_index >= 0
     ) {
       docs ??= requestDocumentSources(request);
-      url = docs?.[c.document_index]?.url;
+      url = citableUrl(docs?.[c.document_index]?.url);
       title = c.document_title;
     }
-    if (!isWebUrl(url) || seen.has(url)) continue;
+    if (!url || seen.has(url)) continue;
     seen.add(url);
     out.push({
       type: 'url_citation',
@@ -422,10 +635,15 @@ export function extendedChatAnnotations(
  */
 export function historyCitedBlocks(
   text: unknown,
-  annotations: unknown
+  annotations: unknown,
+  call: CitationCall | undefined
 ): Record<string, any>[] | null {
   if (typeof text !== 'string' || !text || !Array.isArray(annotations))
     return null;
+  // no signing key: no index can be verified, nothing goes
+  if (!call?.key) return null;
+  // a pseudonymised message: its offsets no longer match the text
+  if (PLACEHOLDER.test(text)) return null;
   const flat: {
     type: 'url_citation';
     start_index: number;
@@ -438,10 +656,13 @@ export function historyCitedBlocks(
     if (a?.type !== 'url_citation') continue;
     const s =
       a.url_citation && typeof a.url_citation === 'object' ? a.url_citation : a;
-    const encrypted = validEncryptedIndex(s.encrypted_index);
+    const url = citableUrl(s.url);
+    const encrypted = url
+      ? verifiedIndex(call, url, s.encrypted_index)
+      : undefined;
     if (
+      !url ||
       !encrypted ||
-      !isWebUrl(s.url) ||
       !Number.isInteger(s.start_index) ||
       !Number.isInteger(s.end_index)
     )
@@ -450,7 +671,7 @@ export function historyCitedBlocks(
       type: 'url_citation',
       start_index: s.start_index,
       end_index: s.end_index,
-      url: s.url,
+      url,
       title: '',
       encrypted_index: encrypted,
     });
@@ -469,7 +690,12 @@ export function historyCitedBlocks(
         (f) => f.url === c.url && f.start_index < offset && f.end_index > from
       );
       if (!a) continue;
-      kept.push({ ...c, title: null, encrypted_index: a.encrypted_index });
+      kept.push({
+        ...c,
+        url: upstreamUrl(a.url),
+        title: null,
+        encrypted_index: a.encrypted_index,
+      });
     }
     if (kept.length) {
       block.citations = kept;
@@ -502,13 +728,14 @@ export function groundingSearchBlocks(grounding: any): Record<string, any>[] {
     : [];
   for (const chunk of chunks) {
     const w = chunk?.web;
-    if (!isWebUrl(w?.uri) || seen.has(w.uri)) continue;
-    seen.add(w.uri);
+    const url = citableUrl(w?.uri);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
     results.push({
       type: 'web_search_result',
-      url: w.uri,
+      url,
       title:
-        typeof w.title === 'string' && w.title ? capCitedText(w.title) : w.uri,
+        typeof w.title === 'string' && w.title ? capCitedText(w.title) : url,
       encrypted_content: '',
       page_age: null,
     });

@@ -27,6 +27,7 @@
  */
 import { findEntitySpans } from '../router/pii';
 import { PyJsonError, PyNumber, PyValue, pyDumps, pyLoads } from './pyjson';
+import { withAnnotationStrings } from '../../utils/annotationText';
 
 export const OPEN = '⟦'; // ⟦
 export const CLOSE = '⟧'; // ⟧
@@ -694,6 +695,9 @@ export function walkMessage(message: Json, text: TextFn): Json {
         };
       return tc;
     });
+  // PS fork (#73): citation titles, URLs and indices in history
+  if (Array.isArray(out.annotations))
+    out.annotations = withAnnotationStrings(out.annotations, text);
   return out;
 }
 

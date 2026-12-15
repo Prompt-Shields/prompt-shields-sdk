@@ -1,13 +1,15 @@
 /**
  * Opt-in citation mappings (#73, adapters/citationsExtended.ts), on
  * recorded fixtures against the whole gateway app, offline. Off by default;
- * on with `x-ps-citations: extended` or `PS_CITATIONS_EXTENDED=true`.
+ * on with `PS_CITATIONS_EXTENDED=true`, or per call with
+ * `x-ps-citations: extended` when `PS_CITATIONS_EXTENDED=allow_header`.
  *
  * - Perplexity `search_results` / `citations` and `[n]` markers as Chat
  *   annotations, and as `web_search_result_location` for a Messages client.
- * - Anthropic → Chat client: encrypted index kept on the annotation; URL
- *   document citations as that URL.
- * - History: annotations with an encrypted index back to Anthropic.
+ * - Anthropic → Chat client: encrypted index signed for the caller
+ *   (PS_CITATIONS_SECRET) on the annotation; URL document citations as
+ *   that URL.
+ * - History: annotations whose signed index verifies back to Anthropic.
  * - Gemini grounding queries as web search blocks for a Messages client.
  */
 jest.mock('jose', () => ({}));
@@ -36,20 +38,31 @@ import {
   groundingSearchBlocks,
   historyCitedBlocks,
   perplexityAnnotations,
+  citableUrl,
   requestDocumentSources,
+  signedIndex,
+  stripCitationsConfig,
   validEncryptedIndex,
+  verifiedIndex,
 } from '../../adapters/citationsExtended';
+import { isWebUrl } from '../../adapters/responses/webSearchOutput';
 import { AnthropicChatCompleteConfig } from '../../providers/anthropic/chatComplete';
 
 const ENV = process.env.PS_CITATIONS_EXTENDED;
+const SECRET_ENV = process.env.PS_CITATIONS_SECRET;
+const SECRET = 'test-citations-secret-0123456789abcdef';
+// Most tests turn the mode on per call: the operator allows the header.
 beforeEach(() => {
   resetHarness();
-  delete process.env.PS_CITATIONS_EXTENDED;
+  process.env.PS_CITATIONS_EXTENDED = 'allow_header';
+  process.env.PS_CITATIONS_SECRET = SECRET;
 });
 afterEach(() => {
   setCentralPolicy(undefined);
   if (ENV === undefined) delete process.env.PS_CITATIONS_EXTENDED;
   else process.env.PS_CITATIONS_EXTENDED = ENV;
+  if (SECRET_ENV === undefined) delete process.env.PS_CITATIONS_SECRET;
+  else process.env.PS_CITATIONS_SECRET = SECRET_ENV;
 });
 
 const ON = { 'x-ps-citations': 'extended' };
@@ -78,6 +91,27 @@ const GEMINI = {
 const GEMINI_URL =
   /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:(stream)?[gG]enerateContent/;
 
+const OPENAI = {
+  provider: 'openai',
+  api_key: 'sk-cc',
+  override_params: { model: 'gpt-4o' },
+};
+const OPENAI_URL = /api\.openai\.com\/v1\/chat\/completions$/;
+const openaiAnswer = (text: string) =>
+  json({
+    id: 'chatcmpl-cite',
+    object: 'chat.completion',
+    created: 1,
+    model: 'gpt-4o',
+    choices: [
+      {
+        index: 0,
+        message: { role: 'assistant', content: text },
+        finish_reason: 'stop',
+      },
+    ],
+    usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+  });
 const USAGE = { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 };
 const URL_A = 'https://ai.google.dev/gemini-api/docs/function-calling';
 const URL_B = 'https://cloud.google.com/vertex-ai/docs';
@@ -105,11 +139,16 @@ describe('mode', () => {
     [undefined, undefined, false],
     ['true', undefined, true],
     ['true', 'default', false],
-    [undefined, 'extended', true],
-    [undefined, 'EXTENDED ', true],
     ['true', 'bogus', true],
-    [undefined, 'bogus', false],
-    ['false', 'on', true],
+    // the header alone never turns it on
+    [undefined, 'extended', false],
+    ['false', 'on', false],
+    ['bogus', 'extended', false],
+    // only where the operator allows it
+    ['allow_header', undefined, false],
+    ['allow_header', 'extended', true],
+    ['ALLOW_HEADER', 'EXTENDED ', true],
+    ['allow_header', 'bogus', false],
   ])('env %s, header %s -> %s', (envValue, header, want) => {
     expect(extendedCitationsWanted(envValue, header)).toBe(want);
   });
@@ -262,6 +301,36 @@ describe('Perplexity search results', () => {
     expect(off.choices[0].message.annotations).toBeUndefined();
   });
 
+  test.each([undefined, 'false', 'bogus'])(
+    'setting %s: the header is ignored',
+    async (setting) => {
+      if (setting === undefined) delete process.env.PS_CITATIONS_EXTENDED;
+      else process.env.PS_CITATIONS_EXTENDED = setting;
+      upstream(PERPLEXITY_URL, () => perplexityJSON());
+      const body: any = await (
+        await post(app, '/v1/chat/completions', chatRequest(ASK), {
+          ...cfg(PERPLEXITY),
+          ...ON,
+        })
+      ).json();
+      expect(body.choices[0].message.annotations).toBeUndefined();
+    }
+  );
+
+  test('a config psCitations is removed where the config is parsed', () => {
+    const config: any = {
+      psCitations: 'extended',
+      strategy: { mode: 'fallback' },
+      targets: [
+        { provider: 'anthropic', ps_citations: 'extended' },
+        { targets: [{ provider: 'openai', psCitations: 'extended' }] },
+      ],
+    };
+    stripCitationsConfig(config);
+    expect(JSON.stringify(config)).not.toMatch(/ps_?[cC]itations/);
+    expect(config.targets[1].targets[0].provider).toBe('openai');
+  });
+
   test('extended stream: annotations on the finishing chunk', async () => {
     upstream(PERPLEXITY_URL, () => perplexitySSE());
     const res = await post(
@@ -392,6 +461,10 @@ describe('Perplexity search results', () => {
 const SPAN = 'Gemini 3 takes images in function responses.';
 const REST = ' Older models do not.';
 const ENC = 'Eo8BCioIAhgBIiQ';
+// the gateway's signed form: ps1.<HMAC-SHA256, base64url>.<Anthropic index>
+const SIGNED = expect.stringMatching(
+  new RegExp(`^ps1\\.[A-Za-z0-9_-]{43}\\.${ENC}$`)
+);
 
 function anthropicAnswer(content: any[]) {
   return json({
@@ -463,6 +536,51 @@ const CITED_ANSWER = [
   },
 ];
 
+function anthropicStream(blocks: any[]): string {
+  const events = [
+    {
+      type: 'message_start',
+      message: {
+        id: 'msg_cite',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-sonnet-4-5',
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 40, output_tokens: 1 },
+      },
+    },
+    ...blocks.flatMap((block: any, index: number) => [
+      {
+        type: 'content_block_start',
+        index,
+        content_block: { type: 'text', text: '', citations: [] },
+      },
+      ...block.citations.map((citation: any) => ({
+        type: 'content_block_delta',
+        index,
+        delta: { type: 'citations_delta', citation },
+      })),
+      {
+        type: 'content_block_delta',
+        index,
+        delta: { type: 'text_delta', text: block.text },
+      },
+      { type: 'content_block_stop', index },
+    ]),
+    {
+      type: 'message_delta',
+      delta: { stop_reason: 'end_turn', stop_sequence: null },
+      usage: { output_tokens: 12 },
+    },
+    { type: 'message_stop' },
+  ];
+  return events
+    .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+    .join('');
+}
+
 describe('Anthropic answers for a Chat Completions client', () => {
   test('default: no encrypted index, no document citations, no citations config upstream', async () => {
     upstream(ANTHROPIC_URL, () => anthropicAnswer(CITED_ANSWER));
@@ -502,7 +620,7 @@ describe('Anthropic answers for a Chat Completions client', () => {
           end_index: spanEnd,
           url: URL_A,
           title: TITLE_A,
-          encrypted_index: ENC,
+          encrypted_index: SIGNED,
         },
       },
       {
@@ -526,52 +644,7 @@ describe('Anthropic answers for a Chat Completions client', () => {
   });
 
   test('extended stream: the same annotations on the delta chunks', async () => {
-    const events = [
-      {
-        type: 'message_start',
-        message: {
-          id: 'msg_cite',
-          type: 'message',
-          role: 'assistant',
-          model: 'claude-sonnet-4-5',
-          content: [],
-          stop_reason: null,
-          stop_sequence: null,
-          usage: { input_tokens: 40, output_tokens: 1 },
-        },
-      },
-      ...CITED_ANSWER.flatMap((block, index) => [
-        {
-          type: 'content_block_start',
-          index,
-          content_block: { type: 'text', text: '', citations: [] },
-        },
-        ...block.citations.map((citation) => ({
-          type: 'content_block_delta',
-          index,
-          delta: { type: 'citations_delta', citation },
-        })),
-        {
-          type: 'content_block_delta',
-          index,
-          delta: { type: 'text_delta', text: block.text },
-        },
-        { type: 'content_block_stop', index },
-      ]),
-      {
-        type: 'message_delta',
-        delta: { stop_reason: 'end_turn', stop_sequence: null },
-        usage: { output_tokens: 12 },
-      },
-      { type: 'message_stop' },
-    ];
-    upstream(ANTHROPIC_URL, () =>
-      sse(
-        events
-          .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
-          .join('')
-      )
-    );
+    upstream(ANTHROPIC_URL, () => sse(anthropicStream(CITED_ANSWER)));
     const res = await post(
       app,
       '/v1/chat/completions',
@@ -591,7 +664,64 @@ describe('Anthropic answers for a Chat Completions client', () => {
       URL_A,
       URL_B,
     ]);
-    expect(annotations[0].url_citation.encrypted_index).toBe(ENC);
+    expect(annotations[0].url_citation.encrypted_index).toEqual(SIGNED);
+  });
+
+  test('extended stream with a pseudonymised prompt: no annotations (offsets would be off)', async () => {
+    setCentralPolicy(
+      parsePolicyBundle(
+        {
+          schema: 'ps-policy-bundle.v1',
+          tenant: {
+            version: 'default@1',
+            sections: {
+              pseudonymisation: {
+                version: 1,
+                enabled: true,
+                categories: ['email'],
+              },
+            },
+          },
+        },
+        '"cc"'
+      )
+    );
+    upstream(ANTHROPIC_URL, () => sse(anthropicStream(CITED_ANSWER)));
+    const ask = [
+      { ...DOC_ASK[0] },
+      { role: 'user', content: 'Mail kari.nordmann@example.no the answer.' },
+    ];
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(ask, true),
+      {
+        ...cfg(ANTHROPIC),
+        ...ON,
+      }
+    );
+    const raw = await res.text();
+    expect(raw).toContain(SPAN);
+    expect(raw).not.toContain('url_citation');
+  });
+
+  test('without PS_CITATIONS_SECRET (or a short one) no encrypted index leaves', async () => {
+    for (const secret of [undefined, 'short']) {
+      if (secret === undefined) delete process.env.PS_CITATIONS_SECRET;
+      else process.env.PS_CITATIONS_SECRET = secret;
+      resetHarness();
+      upstream(ANTHROPIC_URL, () => anthropicAnswer(CITED_ANSWER));
+      const res = await post(
+        app,
+        '/v1/chat/completions',
+        chatRequest(DOC_ASK),
+        { ...cfg(ANTHROPIC), ...ON }
+      );
+      const message: any = ((await res.json()) as any).choices[0].message;
+      expect(message.annotations[0].url_citation.url).toBe(URL_A);
+      expect(JSON.stringify(message)).not.toContain('encrypted_index');
+      expect(JSON.stringify(message)).not.toContain(ENC);
+    }
   });
 
   test('requestDocumentSources numbers documents as the Anthropic transform does', () => {
@@ -652,37 +782,76 @@ describe('Anthropic answers for a Chat Completions client', () => {
 // ── History: Chat Completions client → Anthropic ────────────────────────────
 
 const ANSWER = SPAN + REST;
-const historyAsk = (annotations: any[]) => [
+const historyAsk = (annotations: any[], content = ANSWER) => [
   ...ASK,
-  { role: 'assistant', content: ANSWER, annotations },
+  { role: 'assistant', content, annotations },
   { role: 'user', content: 'Thanks.' },
 ];
-const withIndex = (encrypted_index?: string) => ({
+const withIndex = (encrypted_index?: string, url = URL_A) => ({
   type: 'url_citation',
   url_citation: {
     start_index: 0,
     end_index: cp(SPAN).length,
-    url: URL_A,
+    url,
     title: TITLE_A,
     ...(encrypted_index !== undefined && { encrypted_index }),
   },
 });
+const OK_ANSWER = () => anthropicAnswer([{ type: 'text', text: 'Ok.' }]);
+const UNCITED = {
+  role: 'assistant',
+  content: [{ type: 'text', text: ANSWER }],
+};
+
+/** The signed index an extended Anthropic answer gives this caller. */
+async function signedFor(
+  config: Record<string, unknown> = ANTHROPIC,
+  url = URL_A
+): Promise<string> {
+  const answer = CITED_ANSWER.map((b) => ({
+    ...b,
+    citations: b.citations.map((c: any) =>
+      c.type === 'web_search_result_location' ? { ...c, url } : c
+    ),
+  }));
+  upstream(ANTHROPIC_URL, () => anthropicAnswer(answer));
+  const res = await post(app, '/v1/chat/completions', chatRequest(DOC_ASK), {
+    ...cfg(config),
+    ...ON,
+  });
+  const message: any = ((await res.json()) as any).choices[0].message;
+  const tag = message.annotations[0].url_citation.encrypted_index;
+  expect(tag).toEqual(SIGNED);
+  resetHarness();
+  return tag;
+}
+
+async function sendHistory(
+  annotations: any[],
+  headers: Record<string, string> = ON,
+  config: Record<string, unknown> = ANTHROPIC,
+  content = ANSWER
+) {
+  upstream(ANTHROPIC_URL, OK_ANSWER);
+  await post(
+    app,
+    '/v1/chat/completions',
+    chatRequest(historyAsk(annotations, content)),
+    { ...cfg(config), ...headers }
+  );
+  return upstreamCalls[0].body.messages[1];
+}
+
+const KEY_CALL = {
+  key: Buffer.alloc(32, 7),
+  binding: 'vk:test',
+  pseudonymised: false,
+};
 
 describe('history: annotations back to Anthropic', () => {
-  test('extended: an annotation with an encrypted index is a text block citation', async () => {
-    upstream(ANTHROPIC_URL, () =>
-      anthropicAnswer([{ type: 'text', text: 'Ok.' }])
-    );
-    await post(
-      app,
-      '/v1/chat/completions',
-      chatRequest(historyAsk([withIndex(ENC)])),
-      {
-        ...cfg(ANTHROPIC),
-        ...ON,
-      }
-    );
-    expect(upstreamCalls[0].body.messages[1]).toEqual({
+  test('extended: an annotation with a verified signed index is a text block citation', async () => {
+    const tag = await signedFor();
+    expect(await sendHistory([withIndex(tag)])).toEqual({
       role: 'assistant',
       content: [
         {
@@ -694,6 +863,7 @@ describe('history: annotations back to Anthropic', () => {
               url: URL_A,
               title: null,
               cited_text: SPAN,
+              // Anthropic's own index, the signature stripped
               encrypted_index: ENC,
             },
           ],
@@ -703,47 +873,66 @@ describe('history: annotations back to Anthropic', () => {
     });
   });
 
+  test('the query and fragment of a cited URL never go upstream', async () => {
+    const withQuery = `${URL_A}?hl=nb&ref=chat#calling`;
+    const tag = await signedFor(ANTHROPIC, withQuery);
+    const sent = await sendHistory([withIndex(tag, withQuery)]);
+    expect(sent.content[0].citations[0].url).toBe(URL_A);
+    expect(JSON.stringify(sent)).not.toContain('hl=nb');
+    expect(JSON.stringify(sent)).not.toContain('#calling');
+  });
+
   test.each([
-    ['default mode', [withIndex(ENC)], {}],
-    ['no encrypted index', [withIndex()], ON],
+    ['unsigned (Anthropic index as is)', async () => [withIndex(ENC)]],
+    ['no encrypted index', async () => [withIndex()]],
     [
       'an encrypted index that is free text',
-      [withIndex('mail kari@example.no')],
-      ON,
+      async () => [withIndex('mail kari@example.no')],
+    ],
+    [
+      'a forged signature',
+      async () => [withIndex(`ps1.${'A'.repeat(43)}.${ENC}`)],
+    ],
+    [
+      'a signed index with its Anthropic index swapped',
+      async () => [withIndex((await signedFor()).replace(ENC, 'Zm9vYmFy'))],
+    ],
+    [
+      "another caller's signed index",
+      async () => [
+        withIndex(await signedFor({ ...ANTHROPIC, api_key: 'sk-ant-other' })),
+      ],
+    ],
+    [
+      'a signed index moved to another URL',
+      async () => [withIndex(await signedFor(), URL_B)],
     ],
     [
       'a non-http URL',
-      [
-        {
-          ...withIndex(ENC),
-          url_citation: {
-            ...withIndex(ENC).url_citation,
-            url: 'file:///etc/passwd',
-          },
-        },
-      ],
-      ON,
+      async () => [withIndex(await signedFor(), 'file:///etc/passwd')],
     ],
-  ])('%s: the text goes as before', async (_name, annotations, headers) => {
-    upstream(ANTHROPIC_URL, () =>
-      anthropicAnswer([{ type: 'text', text: 'Ok.' }])
-    );
-    await post(
-      app,
-      '/v1/chat/completions',
-      chatRequest(historyAsk(annotations)),
-      {
-        ...cfg(ANTHROPIC),
-        ...headers,
-      }
-    );
-    expect(upstreamCalls[0].body.messages[1]).toEqual({
-      role: 'assistant',
-      content: [{ type: 'text', text: ANSWER }],
-    });
+  ])('%s: the text goes as before', async (_name, annotations) => {
+    expect(await sendHistory(await annotations())).toEqual(UNCITED);
   });
 
-  test('pseudonymisation: the cited text sent upstream is pseudonymised', async () => {
+  test('not sent when the call is not extended', async () => {
+    const tag = await signedFor();
+    expect(await sendHistory([withIndex(tag)], {})).toEqual(UNCITED);
+    process.env.PS_CITATIONS_EXTENDED = 'false';
+    resetHarness();
+    expect(await sendHistory([withIndex(tag)])).toEqual(UNCITED);
+  });
+
+  test('fails closed without the secret, or after it changes', async () => {
+    const tag = await signedFor();
+    delete process.env.PS_CITATIONS_SECRET;
+    expect(await sendHistory([withIndex(tag)])).toEqual(UNCITED);
+    process.env.PS_CITATIONS_SECRET = SECRET + '-rotated';
+    resetHarness();
+    expect(await sendHistory([withIndex(tag)])).toEqual(UNCITED);
+  });
+
+  test('pseudonymisation: a message with placeholders sends no citations, and no annotation strings leak', async () => {
     const EMAIL = 'kari.nordmann@example.no';
     setCentralPolicy(
       parsePolicyBundle(
@@ -763,65 +952,213 @@ describe('history: annotations back to Anthropic', () => {
         '"cc"'
       )
     );
-    upstream(ANTHROPIC_URL, () =>
-      anthropicAnswer([{ type: 'text', text: 'Ok.' }])
-    );
+    const tag = await signedFor();
     const content = `Read the docs. Write to ${EMAIL} for help.`;
+    const sent = await sendHistory(
+      [
+        {
+          type: 'url_citation',
+          url_citation: {
+            start_index: 0,
+            end_index: 14,
+            url: URL_A,
+            title: `Contact ${EMAIL}`,
+            encrypted_index: tag,
+          },
+        },
+      ],
+      ON,
+      ANTHROPIC,
+      content
+    );
+    const raw = JSON.stringify(upstreamCalls[0].body);
+    expect(raw).not.toContain(EMAIL);
+    expect(raw).toContain(OPEN);
+    // offsets would no longer match the pseudonymised text: no citation
+    expect(raw).not.toContain('web_search_result_location');
+    expect(sent.content).toHaveLength(1);
+  });
+
+  test('pseudonymisation reaches annotation strings sent to any provider', async () => {
+    const EMAIL = 'kari.nordmann@example.no';
+    setCentralPolicy(
+      parsePolicyBundle(
+        {
+          schema: 'ps-policy-bundle.v1',
+          tenant: {
+            version: 'default@1',
+            sections: {
+              pseudonymisation: {
+                version: 1,
+                enabled: true,
+                categories: ['email'],
+              },
+            },
+          },
+        },
+        '"cc"'
+      )
+    );
+    upstream(OPENAI_URL, () => openaiAnswer('Ok.'));
     await post(
       app,
       '/v1/chat/completions',
-      chatRequest([
-        ...ASK,
-        {
-          role: 'assistant',
-          content,
-          annotations: [
+      chatRequest(
+        historyAsk([
+          {
+            type: 'url_citation',
+            url_citation: {
+              start_index: 0,
+              end_index: 3,
+              url: `${URL_A}?to=${EMAIL}`,
+              title: `Contact ${EMAIL}`,
+            },
+          },
+        ])
+      ),
+      cfg(OPENAI)
+    );
+    const raw = JSON.stringify(upstreamCalls[0].body);
+    expect(raw).not.toContain(EMAIL);
+  });
+
+  test.each(['deny', 'redact'])(
+    'input guardrails see annotation titles and URLs (%s)',
+    async (action) => {
+      const EMAIL = 'kari.nordmann@example.no';
+      setCentralPolicy(
+        parsePolicyBundle(
+          {
+            schema: 'ps-policy-bundle.v1',
+            tenant: {
+              version: 'default@1',
+              sections: {
+                guardrails: {
+                  version: 1,
+                  rules: [
+                    {
+                      id: 'email-in',
+                      check: 'pii',
+                      categories: ['email'],
+                      stages: ['input'],
+                      action,
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          '"cc"'
+        )
+      );
+      upstream(OPENAI_URL, () => openaiAnswer('Ok.'));
+      const res = await post(
+        app,
+        '/v1/chat/completions',
+        chatRequest(
+          historyAsk([
             {
               type: 'url_citation',
               url_citation: {
                 start_index: 0,
-                end_index: 14,
-                url: URL_A,
+                end_index: 3,
+                url: `${URL_A}?to=${EMAIL}`,
                 title: `Contact ${EMAIL}`,
-                encrypted_index: ENC,
               },
             },
-          ],
-        },
-        { role: 'user', content: 'Thanks.' },
-      ]),
-      { ...cfg(ANTHROPIC), ...ON }
+          ])
+        ),
+        cfg(OPENAI)
+      );
+      if (action === 'deny') {
+        expect(res.status).toBeGreaterThanOrEqual(400);
+        expect(upstreamCalls).toHaveLength(0);
+      } else {
+        expect(upstreamCalls).toHaveLength(1);
+        expect(JSON.stringify(upstreamCalls[0].body)).not.toContain(EMAIL);
+      }
+    }
+  );
+
+  test('helper: bounded, and nothing for a message with placeholders', () => {
+    const signed = signedIndex(KEY_CALL, URL_A, ENC)!;
+    expect(verifiedIndex(KEY_CALL, URL_A, signed)).toBe(ENC);
+    const many = Array.from({ length: 1000 }, () => withIndex(signed));
+    const blocks = historyCitedBlocks(ANSWER, many, KEY_CALL)!;
+    const total = blocks.reduce((n, b) => n + (b.citations?.length ?? 0), 0);
+    expect(total).toBeGreaterThan(0);
+    expect(total).toBeLessThanOrEqual(256);
+    expect(
+      historyCitedBlocks(`Ask ⟦EMAIL_1⟧ now.`, [withIndex(signed)], KEY_CALL)
+    ).toBeNull();
+    // no key: nothing verifies
+    expect(historyCitedBlocks(ANSWER, [withIndex(signed)], undefined)).toBe(
+      null
     );
-    const sent = upstreamCalls[0].body;
-    expect(JSON.stringify(sent)).not.toContain(EMAIL);
-    const blocks = sent.messages[1].content;
-    const citation = blocks.find((b: any) => b.citations)?.citations[0];
-    expect(citation.cited_text).toBe('Read the docs.');
-    // the rest of the text is pseudonymised; titles are never sent
-    expect(JSON.stringify(blocks)).toContain(OPEN);
-    expect(citation.title).toBeNull();
-    expect(citation.encrypted_index).toBe(ENC);
+    expect(
+      historyCitedBlocks(ANSWER, [withIndex(signed)], {
+        ...KEY_CALL,
+        key: undefined,
+      })
+    ).toBeNull();
+    expect(validEncryptedIndex('a'.repeat(4097))).toBeUndefined();
+    expect(verifiedIndex(KEY_CALL, URL_A, signed + 'x'.repeat(5000))).toBe(
+      undefined
+    );
+    expect(verifiedIndex(KEY_CALL, URL_A, signed.slice(1))).toBeUndefined();
+    expect(
+      verifiedIndex({ ...KEY_CALL, binding: 'vk:other' }, URL_A, signed)
+    ).toBeUndefined();
+  });
+});
+
+// ── URLs ────────────────────────────────────────────────────────────────────
+
+describe('cited URLs', () => {
+  test.each([
+    [URL_A, URL_A],
+    ['HTTPS://Example.com/a b', undefined],
+    ['https://example.com/a\tb', undefined],
+    ['https://example.com/\u0000', undefined],
+    ['https://example.com/\u007f', undefined],
+    [' https://example.com/', undefined],
+    ['javascript:alert(1)', undefined],
+    ['data:text/html,hi', undefined],
+    ['https://', undefined],
+    ['https://user:pw@example.com/', undefined],
+    [`https://example.com/${'a'.repeat(2100)}`, undefined],
+    ['https://example.com/?q=docs', 'https://example.com/?q=docs'],
+    ['https://example.com/?to=kari%40example.no', undefined],
+    ['https://example.com/#kari@example.no', undefined],
+    ['https://EXAMPLE.com/p', 'https://example.com/p'],
+  ])('%j -> %j', (url, want) => {
+    expect(citableUrl(url)).toBe(want);
   });
 
-  test('helper: bounded and never cut inside a placeholder', () => {
-    const many = Array.from({ length: 1000 }, () => withIndex(ENC));
-    const blocks = historyCitedBlocks(ANSWER, many)!;
-    const total = blocks.reduce((n, b) => n + (b.citations?.length ?? 0), 0);
-    expect(total).toBeLessThanOrEqual(256);
-    const text = `Ask ⟦EMAIL_1⟧ now.`;
-    const cut = historyCitedBlocks(text, [
-      {
-        type: 'url_citation',
-        url_citation: {
-          start_index: 0,
-          end_index: 7,
-          url: URL_A,
-          encrypted_index: ENC,
-        },
-      },
-    ])!;
-    expect(cut[0].text).toBe('Ask ⟦EMAIL_1⟧');
-    expect(validEncryptedIndex('a'.repeat(4097))).toBeUndefined();
+  test('isWebUrl parses and bounds', () => {
+    expect(isWebUrl(URL_A)).toBe(true);
+    expect(isWebUrl(`https://example.com/${'a'.repeat(2048)}`)).toBe(false);
+    expect(isWebUrl('https://exa mple.com/')).toBe(false);
+    expect(isWebUrl('https://[::1')).toBe(false);
+    expect(isWebUrl('ftp://example.com/')).toBe(false);
+  });
+
+  test('a citation whose URL query carries personal data is dropped', async () => {
+    upstream(PERPLEXITY_URL, () =>
+      perplexityJSON(PPLX_TEXT, {
+        search_results: [
+          { title: TITLE_A, url: `${URL_A}?mail=kari.nordmann@example.no` },
+          { title: TITLE_B, url: URL_B },
+        ],
+      })
+    );
+    const res = await post(app, '/v1/chat/completions', chatRequest(ASK), {
+      ...cfg(PERPLEXITY),
+      ...ON,
+    });
+    const raw = await res.text();
+    expect(raw).not.toContain('kari.nordmann');
+    expect(raw).toContain(URL_B);
   });
 });
 

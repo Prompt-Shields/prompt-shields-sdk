@@ -207,10 +207,16 @@ pseudonymisation replaces them in the history sent upstream. Not mapped:
 
 Annotation offsets count Unicode code points on both routes.
 
-**Opt-in citation mappings** (`src/adapters/citationsExtended.ts`). With
-`PS_CITATIONS_EXTENDED=true`, or `x-ps-citations: extended` on a call
-(`x-ps-citations: default` turns it off for one call; the mode is never
-read from a config), the gateway also maps:
+**Opt-in citation mappings** (`src/adapters/citationsExtended.ts`). The
+operator decides: `PS_CITATIONS_EXTENDED=true` turns them on for every call
+(`x-ps-citations: default` turns them off for one call),
+`PS_CITATIONS_EXTENDED=allow_header` lets a call turn them on with
+`x-ps-citations: extended`, and anything else (the default) keeps them off
+and ignores the header. The mode is never read from a config (a
+`psCitations` field is removed where the config is parsed). Encrypted
+indices need `PS_CITATIONS_SECRET` (at least 32 characters); without it no
+index leaves the gateway and no history citation goes upstream. With the
+mode on, the gateway also maps:
 
 - Perplexity `search_results` (else `citations`): each `[n]` marker cites
   source n over the clause that ends at the marker (from the last sentence
@@ -219,20 +225,37 @@ read from a config), the gateway also maps:
   client gets them as `web_search_result_location` citations, as any other
   annotation. Markers are found by pattern, so a `[2]` that is not a
   citation (an array index in code) can be cited too.
-- Anthropic web search citations keep their `encrypted_index` on the Chat
-  Completions annotation (`url_citation.encrypted_index`, a base64 token of
-  at most 4,096 characters; anything else is dropped), whatever the strict
-  setting.
+- Anthropic web search citations carry their `encrypted_index` on the Chat
+  Completions annotation, signed by the gateway
+  (`url_citation.encrypted_index` = `ps1.<mac>.<index>`, HMAC-SHA256 under
+  a key derived from `PS_CITATIONS_SECRET` over the caller, the cited URL
+  and Anthropic's index; the caller is the virtual key, else the OIDC
+  subject, else a digest of the provider credential and host). An index
+  that is not a base64 token of at most 4,096 characters is dropped.
 - History to Anthropic: an assistant message's `url_citation` annotations
-  that carry an `encrypted_index` go back as `web_search_result_location`
-  text block citations, the text split at the cited spans. The cited text
-  is the annotated span of the message (Anthropic's own cited text, a page
-  excerpt, is not in a Chat Completions message) and the title is `null`
-  (never sent upstream, so it needs no pseudonymisation). Annotations
-  without an encrypted index stay plain text: Anthropic takes a web search
-  citation only with the index it issued. With pseudonymisation on, the
-  offsets refer to the text before it was pseudonymised, so a span may be
-  shifted (never cut inside a placeholder).
+  whose signed index verifies (same secret, same caller, same URL) go back
+  as `web_search_result_location` text block citations with Anthropic's
+  index, the text split at the cited spans. Unsigned, forged, another
+  caller's or another URL's indices are dropped and the text goes as
+  before, so a client cannot make the gateway send arbitrary data upstream
+  in a citation. The cited text is the annotated span of the message
+  (Anthropic's own cited text, a page excerpt, is not in a Chat Completions
+  message), the title is `null`, and the URL goes without its query and
+  fragment. A message whose text holds pseudonymisation placeholders sends
+  no citations (its offsets refer to the text before it was pseudonymised).
+- Annotation strings in any request (`title`, `url`, `encrypted_index`,
+  flat or under `url_citation`) are scanned by input guardrails and
+  pseudonymised like message text (`src/utils/annotationText.ts`), for
+  every provider and whatever the mode; a changed URL or index no longer
+  verifies, so that citation is dropped.
+- Cited URLs (all of the above) are parsed and re-serialised: http(s), at
+  most 2,048 characters, no whitespace or control characters, no user
+  info; a URL whose decoded query or fragment holds personal data is not
+  cited.
+- With a pseudonymised prompt, an extended stream (Anthropic, Perplexity)
+  carries no annotations: their offsets refer to the provider's
+  pseudonymised text. In JSON they follow the restored text, as in the
+  default mapping.
 - Document citations: a `file` part with `citations: { enabled: true }` asks
   Anthropic for them. `char_location`, `page_location` and
   `content_block_location` citations of a document given by `file_url`
@@ -241,7 +264,10 @@ read from a config), the gateway also maps:
   or block range is not kept: an annotation has no field for it. Citations
   of base64, text or file-id documents are dropped: a Chat Completions
   annotation cites a URL, and making one up (a `data:` URL, a file id)
-  would not be faithful and would copy the document into the answer.
+  would not be faithful and would copy the document into the answer. The
+  `file_url` is echoed as given (it may be a presigned URL with a token in
+  its query): it ends up in the answer, so in cached answers and response
+  logs, as it already is in request logs.
 - Gemini grounding for a Messages client: each `webSearchQueries` entry (at
   most 16) as a `server_tool_use` (`web_search`, `input.query`) and a
   `web_search_tool_result` block. Gemini does not say which query found

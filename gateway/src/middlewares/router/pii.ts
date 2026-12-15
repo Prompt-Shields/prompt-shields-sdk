@@ -7,6 +7,7 @@
  * only: matched text is never returned or stored. Best effort, so it can
  * only raise a call's sensitivity level, never lower it.
  */
+import { mapAnnotationStrings } from '../../utils/annotationText';
 
 // Python's \w and \b are Unicode-aware; [\p{L}\p{N}_] and the boundary B
 // below keep the matches identical to the SDK's (\d stays ASCII here).
@@ -689,6 +690,11 @@ export function requestText(body: unknown): string {
       for (const item of node) walk(item, key, all, depth + 1);
     } else if (typeof node === 'object') {
       for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+        // PS fork (#73): citation titles, URLs and indices are request text
+        if (k === 'annotations' && Array.isArray(v)) {
+          mapAnnotationStrings(v, (t) => (out.push(t), t));
+          continue;
+        }
         if (SKIP_KEYS.has(k)) continue;
         const args =
           ARG_KEYS.has(k) && typeof v === 'object' && !Array.isArray(v);
@@ -733,6 +739,11 @@ export function mapRequestText(
           (v as any).data = next;
           changed++;
         }
+        continue;
+      }
+      // PS fork (#73): citation titles, URLs and indices are request text
+      if (!isArray && childKey === 'annotations' && Array.isArray(v)) {
+        changed += mapAnnotationStrings(v, fn);
         continue;
       }
       if (!isArray && SKIP_KEYS.has(childKey)) continue;
