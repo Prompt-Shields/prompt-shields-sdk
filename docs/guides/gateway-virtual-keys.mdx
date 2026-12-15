@@ -85,6 +85,13 @@ its spend is counted under. Upgrade every gateway replica before pinning tags
 on a key.
 </Warning>
 
+Telemetry from a call made with a virtual key carries the key's id
+(`virtual_key_id`, never the key), so a tenant can have the collector apply the
+key's current pinned tags again at ingest. The collector trusts that id only
+from an ingest key holding `ingest:gateway-attested` (or `virtual-keys:resolve`).
+That is opt-in; see
+[Re-stamping pinned tags at ingest](/guides/cost-attribution#re-stamping-pinned-tags-at-ingest-opt-in).
+
 `PATCH /virtual-keys/{id}` changes the name, pool, models, strategy,
 `object_scope`, expiry, limits, budget, tags and storage buckets (gateways pick up the change within their
 30-second cache; spend already counted this period is kept, and the audit
@@ -111,7 +118,7 @@ curl -X POST "$COLLECTOR/api/v1/admin/api-keys" \
 | Variable | Default | Meaning |
 |---|---|---|
 | `PS_VIRTUAL_KEYS_ENABLED` | `false` | Resolve `ps-vk-...` keys |
-| `PS_VIRTUAL_KEYS_API_KEY` | `PS_API_KEY` | The ingest key holding `virtual-keys:resolve` |
+| `PS_VIRTUAL_KEYS_API_KEY` | `PS_API_KEY` | The ingest key holding `virtual-keys:resolve`. Keep it separate from `PS_API_KEY`, which sends telemetry: give that one `ingest:write` and `ingest:gateway-attested` instead (see [re-stamping pinned tags](/guides/cost-attribution#re-stamping-pinned-tags-at-ingest-opt-in)) |
 | `PS_COLLECTOR_URL` | | The collector. https, or plain http to loopback or an in-cluster name only |
 | `PS_VIRTUAL_KEYS_ALLOW_HTTP` | `false` | Allow plain http to other hosts (development) |
 | `PS_VIRTUAL_KEYS_CACHE_SECONDS` | `30` | How long a replica caches an answer, active or not (0-30) |

@@ -304,6 +304,9 @@ async def require_full_admin(
 # takes both vault and virtual key administration, and never an ingest key.
 SENSITIVE_KEY_SCOPES: dict[str, frozenset[str]] = {
     "virtual-keys:resolve": frozenset({"admin:inference-credentials", "admin:virtual-keys"}),
+    # Lets the key attribute usage events to the tenant's virtual keys (their
+    # pinned cost tags, #347): virtual key administration decides that.
+    "ingest:gateway-attested": frozenset({"admin:virtual-keys"}),
 }
 
 

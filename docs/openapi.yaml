@@ -4288,10 +4288,14 @@ components:
         (`/api/v1/policy/effective`, the gateway's policy pull);
         `virtual-keys:resolve` resolves gateway virtual keys to their
         binding and decrypted credential pool
-        (`/api/v1/virtual-keys/resolve`, the gateway's credential only).
-        Keys issued before scopes existed hold the first three;
-        `policy:read` and `virtual-keys:resolve` are only ever issued
-        explicitly. A new key holds `ingest:write` unless more
+        (`/api/v1/virtual-keys/resolve`, the gateway's credential only);
+        `ingest:gateway-attested` opens no route and marks the gateway's
+        telemetry key, so the collector trusts the `virtual_key_id` its
+        usage events carry (re-stamping virtual keys' pinned cost tags;
+        issuing it takes `admin:virtual-keys`). Keys issued before scopes
+        existed hold the first three; `policy:read`,
+        `virtual-keys:resolve` and `ingest:gateway-attested` are only ever
+        issued explicitly. A new key holds `ingest:write` unless more
         are asked for. Only a key holding the first three can call
         `/api/v1/admin`.
       enum:
@@ -4300,6 +4304,7 @@ components:
         - registry:attest
         - policy:read
         - virtual-keys:resolve
+        - ingest:gateway-attested
 
     TenantApiKey:
       type: object
@@ -4325,7 +4330,17 @@ components:
         scopes:
           type: array
           items:
-            $ref: '#/components/schemas/TenantApiKeyScope'
+            type: string
+            description: >-
+              A `TenantApiKeyScope` value. Open-ended in responses: accept
+              scopes added later (requests only take the listed ones).
+            x-extensible-enum:
+              - ingest:write
+              - registry:read
+              - registry:attest
+              - policy:read
+              - virtual-keys:resolve
+              - ingest:gateway-attested
         status:
           $ref: '#/components/schemas/CredentialStatus'
         rotation_grace_ends_at:
@@ -5410,7 +5425,9 @@ components:
             object; `ingest_rate_limits` must be an `IngestRateLimitSettings`
             object; `budget_spend_basis` must be `attributed` (the default)
             or `allocated` (budget alerts and digests on spend after the
-            shared-cost allocation rules); `api_key` is refused.
+            shared-cost allocation rules); `virtual_key_tag_restamp` must be
+            a boolean (re-stamp virtual keys' pinned cost tags at ingest, off
+            by default); `api_key` is refused.
         issue_api_key:
           type: boolean
           default: true

@@ -254,6 +254,11 @@ class Settings(BaseSettings):
     # or rewrap is picked up at once; status (disabled, expired) is checked
     # on every resolve. 0 disables the cache.
     virtual_key_credential_cache_seconds: int = 300
+    # Re-stamping a virtual key's pinned cost tags at ingest (#347,
+    # collector/virtual_key_tag_restamp.py, opt-in per tenant): how long this
+    # process caches the tenant setting and each key's tags. The gateways
+    # cache a resolution for 30 s too. 0 disables the cache.
+    virtual_key_tag_restamp_cache_seconds: int = 30
     # Virtual key object ownership records (#343): days the retention purge
     # keeps them for tenants without settings["virtual_key_object_retention_days"].
     # 0 (default) keeps them forever. Once a record is purged its owner loses
