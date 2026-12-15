@@ -143,6 +143,13 @@ afterAll(() => {
   delete process.env.PS_VIRTUAL_KEYS_ALLOW_HTTP;
 });
 
+/** A batch of A's made with a pinned folder: the batch and its markers. */
+const own = (id: string, key = A, uuid = UUID) => {
+  objectOwners.set(id, key);
+  objectOwners.set(`ps-vertex-batch-pinned:${id}`, key);
+  objectOwners.set(`ps-vertex-batch-output:${id}:${uuid}`, key);
+};
+
 describe('Vertex AI batch output for key-scoped keys (#343)', () => {
   test('create: the output prefix is pinned to a folder of the batch’s own', async () => {
     let prefix = '';
@@ -157,9 +164,96 @@ describe('Vertex AI batch output for key-scoped keys (#343)', () => {
     const body: any = await res.json();
     expect(body.id).toBe('42');
     expect(body.output_file_id).toBe(enc(prefix));
-    // The batch is A's; the folder is never an object id.
+    // The batch is A's, with markers tying the folder to it; the folder
+    // is never an object id.
     expect(objectOwners.get('42')).toBe(A);
     expect(objectOwners.has(enc(prefix))).toBe(false);
+    const uuid = prefix.slice('gs://shared/'.length, -1);
+    expect(objectOwners.get('ps-vertex-batch-pinned:42')).toBe(A);
+    expect(objectOwners.get(`ps-vertex-batch-output:42:${uuid}`)).toBe(A);
+
+    // Its output, once done, is recorded and readable; another uuid, or the
+    // pre-pin shape, is not (for this batch).
+    const dir = `gs://shared/${uuid}/prediction-model-2026-12-15T11:00:00.000Z`;
+    const other = dir.replace(uuid, UUID);
+    const legacy = 'gs://shared/prediction-model-2026-12-15T11:00:00.000Z';
+    gcs();
+    for (const [d, ok] of <[string, boolean][]>[
+      [other, false],
+      [legacy, false],
+      [dir, true],
+    ]) {
+      upstream(/batchPredictionJobs\/42$/, () => json(job(prefix, d)));
+      expect((await get('/v1/batches/42', KEY_A)).status).toBe(200);
+      expect(objectOwners.get(enc(`${d}/predictions.jsonl`))).toBe(
+        ok ? A : undefined
+      );
+      expect((await get('/v1/batches/42/output', KEY_A)).status).toBe(
+        ok ? 200 : 404
+      );
+    }
+  });
+
+  test('create: an input_file_id that is not one string is refused (Vertex AI and Bedrock)', async () => {
+    virtualKeyCollector((body) => {
+      const r: any = resolutionFor(body.key);
+      r.credentials.push({
+        id: '01900000-0000-7000-8000-0000000000c2',
+        provider: 'bedrock',
+        label: 'bedrock',
+        key_fingerprint: sha16('aws'),
+        api_key: 'AKIAEXAMPLE:secret',
+      });
+      return json(r);
+    });
+    objectOwners.set(enc('s3://shared/in-1.jsonl'), A);
+    upstream(/./, () => json({}));
+    for (const input of <unknown[]>[
+      [enc(INPUT)],
+      [INPUT],
+      { id: enc(INPUT) },
+      42,
+      null,
+      '',
+    ]) {
+      const res = await createBatch(KEY_A, { input_file_id: input });
+      expect([input, res.status, await errorCode(res)]).toEqual([
+        input,
+        400,
+        'virtual_key_object_refs_unverified',
+      ]);
+    }
+    const noInput = await post(
+      app,
+      '/v1/batches',
+      { model: 'gemini-2.5-flash', endpoint: '/v1/chat/completions' },
+      headers(KEY_A)
+    );
+    expect(noInput.status).toBe(400);
+    for (const input of <unknown[]>[[enc('s3://shared/in-1.jsonl')], 42]) {
+      const res = await post(
+        app,
+        '/v1/batches',
+        {
+          model: 'anthropic.claude-3-haiku',
+          input_file_id: input,
+          role_arn: 'arn:aws:iam::1:role/x',
+          endpoint: '/v1/chat/completions',
+          completion_window: '24h',
+        },
+        {
+          authorization: `Bearer ${KEY_A}`,
+          'x-portkey-provider': 'bedrock',
+          'x-portkey-aws-region': 'us-east-1',
+        }
+      );
+      expect([input, res.status, await errorCode(res)]).toEqual([
+        input,
+        400,
+        'virtual_key_object_refs_unverified',
+      ]);
+    }
+    expect(upstreamCalls).toHaveLength(0);
   });
 
   test('create: a caller-chosen destination is refused before anything is sent', async () => {
@@ -259,7 +353,7 @@ describe('Vertex AI batch output for key-scoped keys (#343)', () => {
   });
 
   test('retrieve records the prediction file for the owner, who reads it by id and through /output', async () => {
-    objectOwners.set('42', A);
+    own('42');
     upstream(/batchPredictionJobs\/42$/, () =>
       json(job(`gs://shared/${UUID}/`, DIR))
     );
@@ -294,8 +388,24 @@ describe('Vertex AI batch output for key-scoped keys (#343)', () => {
     expect(upstreamCalls).toHaveLength(0);
   });
 
+  test('/output fails closed when ownership cannot be read', async () => {
+    own('42');
+    gcs();
+    upstream(/batchPredictionJobs\/42$/, () =>
+      json(job(`gs://shared/${UUID}/`, DIR))
+    );
+    // Warm the batch's own owner, then lose the collector.
+    defaultObjectStore.clear();
+    const { objectsCollector } = await import('./harness');
+    objectsCollector.failWith = 500;
+    upstreamCalls.length = 0;
+    const res = await get('/v1/batches/42/output', KEY_A);
+    expect(res.status).toBe(503);
+    expect(upstreamCalls).toHaveLength(0);
+  });
+
   test('/output reads only the directory Vertex AI made under the batch’s folder', async () => {
-    objectOwners.set('42', A);
+    own('42');
     gcs();
     for (const dir of [
       'gs://other-bucket/prediction-x',
@@ -303,6 +413,9 @@ describe('Vertex AI batch output for key-scoped keys (#343)', () => {
       'gs://shared/../other/prediction-x',
       'gs://shared/gs://victim',
       `gs://shared/${UUID}/prediction-x?alt=json`,
+      // The right shape, but not the folder recorded for this batch.
+      'gs://shared/11111111-2222-4333-8444-555555555555/prediction-x',
+      'gs://shared/prediction-x',
     ]) {
       upstream(/batchPredictionJobs\/42$/, () =>
         json(job(`gs://shared/${UUID}/`, dir))
@@ -391,7 +504,7 @@ describe('Vertex AI batch output for key-scoped keys (#343)', () => {
     expect(files.status).toBe(500);
     expect(JSON.stringify(await files.json())).not.toContain('gs://');
 
-    objectOwners.set('42', A);
+    own('42');
     const other = OUT.replace(UUID, '11111111-2222-4333-8444-555555555555');
     upstream(/batchPredictionJobs\?/, () =>
       json({

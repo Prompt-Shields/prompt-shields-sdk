@@ -92,9 +92,14 @@ import {
   vertexProjectsPath,
 } from './objectShapes';
 import {
+  createdPrefixUuid,
   gcsBatch,
-  pinnedVertexBatchOutputs,
+  MARKER_TYPES,
+  markersAllow,
   pinVertexBatch,
+  vertexBatchMarkers,
+  vertexBatchOutputCandidate,
+  vertexOutputDir,
 } from './vertexBatchOutput';
 
 export const OBJECT_SCOPE_POOL = 'pool';
@@ -359,22 +364,66 @@ const GEMINI_FILE_URI = /^https:\/\/generativelanguage\.googleapis\.com\//i;
  */
 const STORAGE_REF =
   /^(?:(?:s3|gs):\/\/|(?:s3|gs)%3a%2f%2f|https:\/\/generativelanguage\.googleapis\.com\/[^?#]*\/files\/)/i;
-/** As sent, or once decoded up to three times (`%67s://`, `gs:%2F%2F`,
- * `gs%253A...`): a handler that decodes the value would read a URI. */
+/** Decodings isStorageRef tries before giving up (RefsUnverifiable). */
+const MAX_DECODES = 8;
+
+/**
+ * As sent, or after URL decoding until the value stops changing
+ * (`%67s://`, `gs:%2F%2F`, `gs%253A...`): a handler that decodes the value
+ * would read a URI. A value that does not decode as sent is not one. One
+ * that stops decoding after a first decoding and would read as a storage
+ * URI decoded leniently, or one that still changes after MAX_DECODES,
+ * cannot be checked (RefsUnverifiable).
+ */
+/** Up to `n` decodings of `s` that leave a lone `%` as it is. */
+function leniently(s: string, n: number): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const d = s
+      .replace(/%(?![0-9a-f]{2})/gi, '%25')
+      .replace(/(?:%[0-9a-f]{2})+/gi, (m) => {
+        try {
+          return decodeURIComponent(m);
+        } catch {
+          return m.replace(/%([0-9a-f]{2})/gi, (_, h) =>
+            parseInt(h, 16) < 0x80 ? String.fromCharCode(parseInt(h, 16)) : _
+          );
+        }
+      })
+      .trim();
+    if (d === s) break;
+    out.push((s = d));
+  }
+  return out;
+}
+
 export function isStorageRef(v: string): boolean {
   let s = v.trim();
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < MAX_DECODES; i++) {
     if (STORAGE_REF.test(s)) return true;
     let d: string;
     try {
       d = decodeURIComponent(s).trim();
     } catch {
+      // Not decodable as sent: plain text. Later, unverifiable when a
+      // lenient decoding of what is left would read as a storage URI;
+      // otherwise plain text with a `%` (`100%25`), not a reference.
+      if (
+        i > 0 &&
+        leniently(s, MAX_DECODES - i).some((x) => STORAGE_REF.test(x))
+      )
+        throw new RefsUnverifiable(
+          'A request value cannot be decoded to check whether it names a storage object'
+        );
       return false;
     }
     if (d === s) return false;
     s = d;
   }
-  return false;
+  if (STORAGE_REF.test(s)) return true;
+  throw new RefsUnverifiable(
+    'A request value is encoded too many times to check whether it names a storage object'
+  );
 }
 
 /**
@@ -641,17 +690,16 @@ export function batchRefsToCheck(
 // ── Answers ──────────────────────────────────────────────────────────
 
 /** Ids a provider made for an object, named in an answer about it. */
-function derived(type: string, o: any): ObjectRecord[] {
+function derived(type: string, o: any, pool = false): ObjectRecord[] {
   if (!o || typeof o !== 'object') return [];
   const out: ObjectRecord[] = [];
   const add = (id: unknown, t: string) => {
     if (typeof id === 'string' && id && !isPrefixId(id))
       out.push({ object_id: id, object_type: t });
   };
-  if (type === 'batch' && gcsBatch(o)) {
-    // A Vertex AI batch: only a prediction file in the directory Vertex AI
-    // made under the batch's own folder (./vertexBatchOutput.ts).
-    pinnedVertexBatchOutputs(o).forEach((id) => add(id, 'file'));
+  if (type === 'batch' && !pool && gcsBatch(o)) {
+    // A Vertex AI batch of a key-scoped key: recorded by vertexBatchFiles,
+    // against the batch's markers. A pool key keeps its own outputs below.
   } else if (type === 'batch') {
     add(o.output_file_id, 'file');
     // A Bedrock batch's pinned per-job folder: its exact output files.
@@ -791,6 +839,98 @@ async function recordOwned(
   );
 }
 
+/** The uuids pinBatchOutput chose for this request's Vertex AI batch. */
+const VERTEX_PINS = 'psVirtualKeyVertexBatchPins';
+
+/**
+ * Markers recorded with a Vertex AI batch the gateway pinned for a
+ * key-scoped key (./vertexBatchOutput.ts vertexBatchMarkers): always the
+ * pinned marker, and the folder's uuid when the answer names a folder the
+ * gateway chose for this request.
+ */
+function createdBatchMarkers(
+  c: Context,
+  iso: Isolation,
+  type: string,
+  body: any
+): ObjectRecord[] {
+  if (iso.pool || type !== 'batch') return [];
+  const pins = c.get(VERTEX_PINS as never) as string[] | undefined;
+  if (!Array.isArray(pins) || !pins.length) return [];
+  const m = vertexBatchMarkers(body?.id, createdPrefixUuid(body, pins));
+  if (!m) return [];
+  return [
+    { object_id: m.pinned, object_type: MARKER_TYPES.pinned },
+    ...(m.prefix
+      ? [{ object_id: m.prefix, object_type: MARKER_TYPES.prefix }]
+      : []),
+  ];
+}
+
+/**
+ * For a key-scoped key, the output files of its Vertex AI batches (answers
+ * about batches it owns) whose directory is the one recorded for the batch
+ * (markersAllow). Throws when the markers cannot be read.
+ */
+async function vertexBatchFiles(
+  iso: Isolation,
+  store: ObjectOwnerStore,
+  type: string,
+  batches: any[]
+): Promise<ObjectRecord[]> {
+  if (iso.pool || type !== 'batch') return [];
+  const found = batches
+    .filter((b) => gcsBatch(b))
+    .map((b) => ({ b, cand: vertexBatchOutputCandidate(b) }))
+    .filter((x) => !!x.cand && !!vertexBatchMarkers(x.b.id));
+  if (!found.length) return [];
+  const ids = found.flatMap(({ b, cand }) => {
+    const m = vertexBatchMarkers(b.id, cand!.uuid ?? undefined)!;
+    return m.prefix ? [m.pinned, m.prefix] : [m.pinned];
+  });
+  const owners = await store.owners(iso.settings, ids);
+  const me = iso.ctx.virtualKey.id;
+  return found
+    .filter(({ b, cand }) =>
+      markersAllow(owners, me, b.id, { uuid: cand!.uuid })
+    )
+    .map(({ cand }) => ({ object_id: cand!.fileId, object_type: 'file' }));
+}
+
+/**
+ * For a key-scoped key, a 404 (503 when ownership cannot be read) unless
+ * `outputDir` is the directory recorded for Vertex AI batch `batchId`
+ * (google-vertex-ai/getBatchOutput.ts, before any storage request).
+ */
+export async function vertexBatchOutputDenied(
+  c: Context,
+  batchId: unknown,
+  inputUri: unknown,
+  outputDir: unknown,
+  store: ObjectOwnerStore = defaultObjectStore
+): Promise<Response | undefined> {
+  if (typeof (c as any)?.get !== 'function') return undefined;
+  const iso = isolationOf(c);
+  if (!iso || iso.pool) return undefined;
+  const missing = () =>
+    notFound(c, 'This batch output cannot be read with this virtual key');
+  const shape = vertexOutputDir(inputUri, outputDir);
+  const m = shape && vertexBatchMarkers(batchId, shape.uuid ?? undefined);
+  if (!shape || !m) return missing();
+  let owners: Map<string, string>;
+  try {
+    owners = await store.owners(
+      iso.settings,
+      m.prefix ? [m.pinned, m.prefix] : [m.pinned]
+    );
+  } catch (e) {
+    return unavailable(c, e);
+  }
+  return markersAllow(owners, iso.ctx.virtualKey.id, batchId, shape)
+    ? undefined
+    : missing();
+}
+
 async function afterCreate(
   c: Context,
   iso: Isolation,
@@ -838,7 +978,8 @@ async function afterCreate(
   }
   const objects = [
     { object_id: body.id, object_type: type },
-    ...derived(type, body),
+    ...derived(type, body, iso.pool),
+    ...createdBatchMarkers(c, iso, type, body),
   ].filter((o) => !isPrefixId(o.object_id));
   try {
     if (!(await recordOwned(iso, store, objects)) && !iso.pool) {
@@ -867,14 +1008,16 @@ async function afterAccess(
   if (!['batch', 'fine_tuning.job', 'upload'].includes(type)) return;
   const { ok, body } = await readJson(res.clone());
   if (!ok || body?.id !== id) return;
-  const more = derived(type, body);
-  if (!more.length) return;
+  const more = derived(type, body, iso.pool);
+  const vertex = !iso.pool && type === 'batch' && gcsBatch(body);
+  if (!more.length && !vertex) return;
   try {
     if (iso.pool) {
       const owner = (await store.owners(iso.settings, [id])).get(id);
       if (owner !== iso.ctx.virtualKey.id) return;
     }
-    await recordOwned(iso, store, more);
+    more.push(...(await vertexBatchFiles(iso, store, type, [body])));
+    if (more.length) await recordOwned(iso, store, more);
   } catch (e) {
     console.warn(
       `[PS virtual keys] could not record files of ${type} ${id}: ${String((e as any)?.message ?? e).slice(0, 200)}`
@@ -928,13 +1071,15 @@ async function afterList(
   const mine = items.filter(
     (x) => x && typeof x.id === 'string' && owners.get(x.id) === me
   );
-  const more = mine.flatMap((x) => derived(type, x));
-  if (more.length)
-    await recordOwned(iso, store, more).catch((e) =>
-      console.warn(
-        `[PS virtual keys] could not record files listed with ${type}s: ${String((e as any)?.message ?? e).slice(0, 200)}`
-      )
+  const more = mine.flatMap((x) => derived(type, x, iso.pool));
+  try {
+    more.push(...(await vertexBatchFiles(iso, store, type, mine)));
+    if (more.length) await recordOwned(iso, store, more);
+  } catch (e) {
+    console.warn(
+      `[PS virtual keys] could not record files listed with ${type}s: ${String((e as any)?.message ?? e).slice(0, 200)}`
     );
+  }
   if (iso.pool) return;
   const out = { ...body, data: mine };
   if ('first_id' in body) out.first_id = mine[0]?.id ?? null;
@@ -1168,7 +1313,12 @@ export function pinBatchOutput(
   const body = (requestBody ?? {}) as Record<string, any>;
   if (provider === 'vertex-ai') {
     const pin = pinVertexBatch(body, providerOption.overrideParams);
-    return pin.ok ? pin.body : refusedRequest(c, pin.message, pin.code);
+    if (!pin.ok) return refusedRequest(c, pin.message, pin.code);
+    if (pin.uuid && typeof (c as any).set === 'function') {
+      const pins = (c.get(VERTEX_PINS as never) as string[] | undefined) ?? [];
+      c.set(VERTEX_PINS as never, [...pins, pin.uuid] as never);
+    }
+    return pin.body;
   }
   if (
     body.output_data_config !== undefined ||
@@ -1181,13 +1331,23 @@ export function pinBatchOutput(
     );
   const input =
     providerOption.overrideParams?.input_file_id ?? body.input_file_id;
-  if (typeof input !== 'string') return requestBody;
-  let uri: string;
+  // Missing, not a string (an array is stringified by the transform),
+  // empty or undecodable: refused, never sent unpinned.
+  let uri: string | undefined;
   try {
-    uri = decodeURIComponent(input);
+    uri =
+      typeof input === 'string' && input
+        ? decodeURIComponent(input)
+        : undefined;
   } catch {
-    return requestBody;
+    uri = undefined;
   }
+  if (!uri)
+    return refusedRequest(
+      c,
+      'input_file_id must be one file id (a string) with this virtual key',
+      'virtual_key_object_refs_unverified'
+    );
   const folder = uri.split('/').slice(0, -1).join('/') + '/';
   const kms = providerOption.awsServerSideEncryptionKMSKeyId;
   return {

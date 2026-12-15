@@ -7,13 +7,18 @@ import { Hono } from 'hono';
 import {
   canonicalGcsUri,
   gcsBatch,
-  pinnedVertexBatchOutputs,
+  createdPrefixUuid,
+  markersAllow,
+  vertexBatchMarkers,
+  vertexBatchOutputCandidate,
   pinVertexBatch,
-  vertexOutputDirAllowed,
+  vertexOutputDir,
 } from './vertexBatchOutput';
 import {
   classifyObjectRoute,
+  collectRefs,
   isStorageRef,
+  RefsUnverifiable,
   keyScopedIsolation,
   pinBatchOutput,
   psVirtualKeyObjects,
@@ -142,13 +147,26 @@ describe('pinVertexBatch', () => {
     expect((r as any).code).toBe('virtual_key_object_refs_unverified');
   });
 
-  test('no input: left to the provider', () => {
-    const r = pinVertexBatch({ model: 'm' }, undefined);
-    expect(r).toEqual({ ok: true, body: { model: 'm' } });
+  test.each([undefined, null, '', 42, [enc(INPUT)], { id: enc(INPUT) }, '%zz'])(
+    'an input_file_id that is not one string (%j) is refused, never sent unpinned',
+    (input) => {
+      for (const r of [
+        pinVertexBatch({ model: 'm', input_file_id: input }, undefined),
+        pinVertexBatch({ model: 'm' }, { input_file_id: input }),
+      ]) {
+        expect(r.ok).toBe(false);
+        expect((r as any).code).toBe('virtual_key_object_refs_unverified');
+      }
+    }
+  );
+
+  test('the pin returns the uuid it chose', () => {
+    const r: any = pinVertexBatch(body, undefined);
+    expect(r.body.output_data_config).toBe(`gs://shared/${r.uuid}/`);
   });
 });
 
-describe('pinnedVertexBatchOutputs', () => {
+describe('vertexBatchOutputCandidate and the batch markers', () => {
   const batch = (output: string, input = INPUT) => ({
     id: '42',
     object: 'batch',
@@ -157,13 +175,19 @@ describe('pinnedVertexBatchOutputs', () => {
     error_file_id: enc(`gs://shared/${UUID}/`),
   });
 
-  test('the prediction file of the pinned folder, and of the input folder (older batches)', () => {
-    expect(pinnedVertexBatchOutputs(batch(OUT))).toEqual([enc(OUT)]);
+  test('the prediction file of a pinned folder, and of the input folder (older batches)', () => {
+    expect(vertexBatchOutputCandidate(batch(OUT))).toEqual({
+      fileId: enc(OUT),
+      uuid: UUID,
+    });
     const emb = `${DIR}/000000000000.jsonl`;
-    expect(pinnedVertexBatchOutputs(batch(emb))).toEqual([enc(emb)]);
+    expect(vertexBatchOutputCandidate(batch(emb))?.fileId).toBe(enc(emb));
     const legacy =
       'gs://shared/prediction-model-2026-12-15T10:00:00.000Z/predictions.jsonl';
-    expect(pinnedVertexBatchOutputs(batch(legacy))).toEqual([enc(legacy)]);
+    expect(vertexBatchOutputCandidate(batch(legacy))).toEqual({
+      fileId: enc(legacy),
+      uuid: null,
+    });
   });
 
   test.each([
@@ -180,28 +204,63 @@ describe('pinnedVertexBatchOutputs', () => {
     `gs://shared/${UUID}/prediction-x/../predictions.jsonl`,
     `gs://shared/${UUID}/prediction-x/predictions.jsonl?y`,
     `GS://shared/${UUID}/prediction-x/predictions.jsonl`,
-  ])('records nothing for %s', (output) => {
-    expect(pinnedVertexBatchOutputs(batch(output))).toEqual([]);
+  ])('no candidate for %s', (output) => {
+    expect(vertexBatchOutputCandidate(batch(output))).toBeUndefined();
   });
 
   test('nothing without a canonical input', () => {
     expect(
-      pinnedVertexBatchOutputs(batch(OUT, 'gs://shared/gs://in-1.jsonl'))
-    ).toEqual([]);
-    expect(pinnedVertexBatchOutputs({ output_file_id: enc(OUT) })).toEqual([]);
-    expect(pinnedVertexBatchOutputs(null)).toEqual([]);
+      vertexBatchOutputCandidate(batch(OUT, 'gs://shared/gs://in-1.jsonl'))
+    ).toBeUndefined();
+    expect(
+      vertexBatchOutputCandidate({ output_file_id: enc(OUT) })
+    ).toBeUndefined();
+    expect(vertexBatchOutputCandidate(null)).toBeUndefined();
   });
 
-  test('gcsBatch and vertexOutputDirAllowed', () => {
+  test('gcsBatch and vertexOutputDir', () => {
     expect(gcsBatch(batch(OUT))).toBe(true);
     expect(gcsBatch({ output_file_id: 'GS%3A%2F%2Fb%2Fx' })).toBe(true);
     expect(gcsBatch({ output_file_id: 'file-1' })).toBe(false);
-    expect(vertexOutputDirAllowed(INPUT, DIR)).toBe(true);
-    expect(vertexOutputDirAllowed(INPUT, `${DIR}/`)).toBe(false);
-    expect(vertexOutputDirAllowed(INPUT, 'gs://shared/../x/prediction-y')).toBe(
-      false
-    );
-    expect(vertexOutputDirAllowed(undefined, DIR)).toBe(false);
+    expect(vertexOutputDir(INPUT, DIR)).toEqual({ uuid: UUID });
+    expect(vertexOutputDir(INPUT, `${DIR}/`)).toBeUndefined();
+    expect(
+      vertexOutputDir(INPUT, 'gs://shared/../x/prediction-y')
+    ).toBeUndefined();
+    expect(vertexOutputDir(undefined, DIR)).toBeUndefined();
+  });
+
+  test('markers tie the folder to its batch', () => {
+    const m = vertexBatchMarkers('42', UUID)!;
+    expect(m).toEqual({
+      pinned: 'ps-vertex-batch-pinned:42',
+      prefix: `ps-vertex-batch-output:42:${UUID}`,
+    });
+    expect(vertexBatchMarkers('4/2')).toBeUndefined();
+    expect(vertexBatchMarkers(42)).toBeUndefined();
+    const owners = new Map([
+      [m.pinned, 'vk-a'],
+      [m.prefix!, 'vk-a'],
+    ]);
+    expect(markersAllow(owners, 'vk-a', '42', { uuid: UUID })).toBe(true);
+    // Another uuid, another batch, another owner, the pre-pin shape.
+    const other = '11111111-2222-4333-8444-555555555555';
+    expect(markersAllow(owners, 'vk-a', '42', { uuid: other })).toBe(false);
+    expect(markersAllow(owners, 'vk-a', '43', { uuid: UUID })).toBe(false);
+    expect(markersAllow(owners, 'vk-b', '42', { uuid: UUID })).toBe(false);
+    expect(markersAllow(owners, 'vk-a', '42', { uuid: null })).toBe(false);
+    // A batch with no pinned marker (made before the pin): its old shape.
+    expect(markersAllow(new Map(), 'vk-a', '42', { uuid: null })).toBe(true);
+    expect(markersAllow(new Map(), 'vk-a', '42', { uuid: UUID })).toBe(false);
+  });
+
+  test('createdPrefixUuid: only a folder the gateway chose for the request', () => {
+    const created = batch(`gs://shared/${UUID}/`);
+    expect(createdPrefixUuid(created, [UUID])).toBe(UUID);
+    expect(createdPrefixUuid(created, [])).toBeUndefined();
+    expect(
+      createdPrefixUuid(batch(`gs://other/${UUID}/`), [UUID])
+    ).toBeUndefined();
   });
 });
 
@@ -221,6 +280,24 @@ describe('storage URIs in other encodings', () => {
     '%j is not',
     (v) => expect(isStorageRef(v)).toBe(false)
   );
+
+  test('decoding runs until the value is stable; what cannot be decoded is unverifiable', () => {
+    let deep = 'gs://b/x';
+    for (let i = 0; i < 7; i++) deep = enc(deep);
+    expect(isStorageRef(deep)).toBe(true);
+    for (let i = 0; i < 3; i++) deep = enc(deep);
+    expect(() => isStorageRef(deep)).toThrow(RefsUnverifiable);
+    expect(() => isStorageRef(enc('%zzgs://b/x'))).not.toThrow();
+    expect(() => isStorageRef(enc('%67s%3A%2F%2Fb%2Fx%E0%A4%A'))).toThrow(
+      RefsUnverifiable
+    );
+    expect(() =>
+      collectRefs({ messages: [{ content: enc('%67s://b/x%E0%A4') }] })
+    ).toThrow(RefsUnverifiable);
+    // Plain text with an encoded percent stays plain text.
+    for (const text of ['100%25 sure', enc('50%25 off'), 'a %zz b'])
+      expect(isStorageRef(text)).toBe(false);
+  });
 
   test('file ids naming more than one object, however read, are not storage ids', () => {
     for (const uri of [
@@ -314,9 +391,15 @@ describe('the middleware on Vertex AI batches', () => {
     process.env = saved;
   });
 
+  const own = (store: FakeStore, id: string, key = 'vk-a', uuid = UUID) => {
+    store.owned.set(id, key);
+    store.owned.set(`ps-vertex-batch-pinned:${id}`, key);
+    store.owned.set(`ps-vertex-batch-output:${id}:${uuid}`, key);
+  };
+
   test('a retrieve by the owner records the pinned prediction file only', async () => {
     const store = new FakeStore();
-    store.owned.set('42', 'vk-a');
+    own(store, '42');
     const app = appFor(store, 'vk-a', 'key', {
       'GET /v1/batches/42': vertexJob('42', OUT),
     });
@@ -371,9 +454,10 @@ describe('the middleware on Vertex AI batches', () => {
 
   test('a list records the output of the key’s own batches only', async () => {
     const store = new FakeStore();
-    store.owned.set('42', 'vk-a');
-    store.owned.set('7', 'vk-b');
-    const other = OUT.replace(UUID, '11111111-2222-4333-8444-555555555555');
+    own(store, '42');
+    const U7 = '11111111-2222-4333-8444-555555555555';
+    own(store, '7', 'vk-b', U7);
+    const other = OUT.replace(UUID, U7);
     const app = appFor(store, 'vk-a', 'key', {
       'GET /v1/batches': {
         object: 'list',
@@ -384,6 +468,39 @@ describe('the middleware on Vertex AI batches', () => {
     expect(list.data.map((b: any) => b.id)).toEqual(['42']);
     expect(store.owned.get(enc(OUT))).toBe('vk-a');
     expect(store.owned.has(enc(other))).toBe(false);
+  });
+
+  test('a folder not recorded for the batch records nothing', async () => {
+    const other = '11111111-2222-4333-8444-555555555555';
+    const legacy = 'gs://shared/prediction-x/predictions.jsonl';
+    for (const output of [OUT.replace(UUID, other), legacy]) {
+      const store = new FakeStore();
+      own(store, '42');
+      const app = appFor(store, 'vk-a', 'key', {
+        'GET /v1/batches/42': vertexJob('42', output),
+      });
+      expect((await app.request('/v1/batches/42')).status).toBe(200);
+      expect(store.owned.has(enc(output))).toBe(false);
+    }
+    // A batch made before the pin (no markers): its old shape is recorded.
+    const store = new FakeStore();
+    store.owned.set('42', 'vk-a');
+    const app = appFor(store, 'vk-a', 'key', {
+      'GET /v1/batches/42': vertexJob('42', legacy),
+    });
+    expect((await app.request('/v1/batches/42')).status).toBe(200);
+    expect(store.owned.get(enc(legacy))).toBe('vk-a');
+  });
+
+  test('a pool key’s own batch keeps recording its output', async () => {
+    const store = new FakeStore();
+    store.owned.set('42', 'vk-admin');
+    const custom = 'gs://admin-bucket/out/prediction-x/predictions.jsonl';
+    const app = appFor(store, 'vk-admin', 'pool', {
+      'GET /v1/batches/42': vertexJob('42', custom),
+    });
+    expect((await app.request('/v1/batches/42')).status).toBe(200);
+    expect(store.owned.get(enc(custom))).toBe('vk-admin');
   });
 
   test('output files by id: owner only, exact id; other forms 404 or 400', async () => {

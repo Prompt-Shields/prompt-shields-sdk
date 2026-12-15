@@ -19,9 +19,7 @@ import { externalServiceFetch } from '../../utils/fetch';
 import { generateErrorResponse } from '../utils';
 import { logger } from '../../apm';
 import { requestPath } from '../../utils/requestPath';
-import { errorBody } from '../../middlewares/psOidc/identity';
-import { keyScopedIsolation } from '../../middlewares/psVirtualKeys/objects';
-import { vertexOutputDirAllowed } from '../../middlewares/psVirtualKeys/vertexBatchOutput';
+import { vertexBatchOutputDenied } from '../../middlewares/psVirtualKeys/objects';
 
 const responseTransforms = {
   google: {
@@ -214,20 +212,10 @@ export const BatchOutputRequestHandler: RequestHandler = async ({
     return errorResponse('Unexpected batch output location', 500);
   }
   // PS fork (#343): for a key-scoped virtual key, only the directory
-  // Vertex AI made under the batch's own folder, as a canonical URI
-  // (middlewares/psVirtualKeys/vertexBatchOutput.ts).
-  if (keyScopedIsolation(c) && !vertexOutputDirAllowed(inputURI, outputURL)) {
-    return new Response(
-      JSON.stringify(
-        errorBody(
-          'This batch output cannot be read with this virtual key',
-          'invalid_request_error',
-          'virtual_key_object_not_found'
-        )
-      ),
-      { status: 404, headers: { 'Content-Type': 'application/json' } }
-    );
-  }
+  // Vertex AI made under the folder recorded for this batch, as a
+  // canonical URI (middlewares/psVirtualKeys/vertexBatchOutput.ts).
+  const denied = await vertexBatchOutputDenied(c, batchId, inputURI, outputURL);
+  if (denied) return denied;
   outputURL = `https://storage.googleapis.com/${outputURL.slice('gs://'.length)}`;
 
   // Ported from Portkey 2.0.0: chat jobs write `predictions.jsonl` and

@@ -17,12 +17,15 @@
  * - the prefix is pinned to `<input file's folder><uuid>/` (as for Bedrock);
  *   `output_data_config`, and `provider_options` other than
  *   {@link PROVIDER_OPTIONS_ALLOWED}, are refused (400);
- * - only these output files are recorded: `<folder>[<uuid>/]prediction-.../
+ * - the create records, with the batch, marker objects naming the uuid
+ *   (vertexBatchMarkers);
+ * - only these output files are recorded: `<folder><uuid>/prediction-.../
  *   (predictions|000000000000).jsonl`, with `<folder>` the input file's
- *   folder, all of it a canonical `gs://` URI (canonicalGcsUri). The prefix
- *   itself (the batch's `error_file_id`) is a folder: never recorded.
- *   The `<folder>` form without a uuid is what batches made before the pin
- *   wrote (the default prefix);
+ *   folder and `<uuid>` the one recorded for this batch, all of it a
+ *   canonical `gs://` URI (canonicalGcsUri). The form without a uuid
+ *   (`<folder>prediction-...`, what batches made before the pin wrote) only
+ *   for a batch with no pinned marker. The prefix itself (the batch's
+ *   `error_file_id`) is a folder: never recorded;
  * - `GET /v1/batches/{id}/output` reads only a directory of that shape.
  */
 
@@ -101,44 +104,119 @@ export function gcsBatch(batch: any): boolean {
 }
 
 /**
- * Whether `outputDir` (a `gs://` directory, no trailing `/`) is the
- * directory Vertex AI made for a batch whose input file is `inputUri`:
- * `<input folder>[<uuid>/]prediction-...`, canonical.
+ * The shape of `outputDir` (a `gs://` directory, no trailing `/`) when it
+ * is the directory Vertex AI made for a batch whose input file is
+ * `inputUri`: `<input folder><uuid>/prediction-...` (`uuid` set) or, for
+ * batches made before the pin, `<input folder>prediction-...` (`uuid`
+ * null); canonical. Undefined for anything else.
  */
-export function vertexOutputDirAllowed(
+export function vertexOutputDir(
   inputUri: unknown,
   outputDir: unknown
-): boolean {
+): { uuid: string | null } | undefined {
   if (typeof inputUri !== 'string' || typeof outputDir !== 'string')
-    return false;
+    return undefined;
   const folder = gcsFolderOf(inputUri);
-  if (!folder || !canonicalGcsUri(outputDir)) return false;
-  if (!outputDir.startsWith(folder)) return false;
+  if (!folder || !canonicalGcsUri(outputDir)) return undefined;
+  if (!outputDir.startsWith(folder)) return undefined;
   const rest = outputDir.slice(folder.length).split('/');
-  if (rest.length === 2 && !UUID.test(rest.shift() as string)) return false;
-  return rest.length === 1 && PREDICTION_DIR.test(rest[0]);
+  let uuid: string | null = null;
+  if (rest.length === 2) {
+    uuid = rest.shift() as string;
+    if (!UUID.test(uuid)) return undefined;
+  }
+  return rest.length === 1 && PREDICTION_DIR.test(rest[0])
+    ? { uuid }
+    : undefined;
+}
+
+/** A batch id that can sit in a marker id. */
+const BATCH_ID = /^[A-Za-z0-9._-]{1,128}$/;
+
+/**
+ * Marker objects recorded with a Vertex AI batch the gateway pinned, as the
+ * batch owner's (object ids only; the collector stores nothing else):
+ * `pinned` says the batch was made with a pinned folder (so the pre-pin
+ * shape is never accepted for it), `prefix` names the folder's uuid (so only
+ * that folder is). Undefined for a batch id that cannot be one.
+ */
+export function vertexBatchMarkers(
+  batchId: unknown,
+  uuid?: string
+): { pinned: string; prefix?: string } | undefined {
+  if (typeof batchId !== 'string' || !BATCH_ID.test(batchId)) return undefined;
+  return {
+    pinned: `ps-vertex-batch-pinned:${batchId}`,
+    ...(uuid && UUID.test(uuid)
+      ? { prefix: `ps-vertex-batch-output:${batchId}:${uuid}` }
+      : {}),
+  };
+}
+export const MARKER_TYPES = {
+  pinned: 'batch.output_pinned',
+  prefix: 'batch.output_prefix',
+};
+
+/**
+ * Whether a directory shape is the one recorded for the batch: its uuid's
+ * marker owned by `me`, or (no uuid) no pinned marker recorded at all.
+ */
+export function markersAllow(
+  owners: Map<string, string>,
+  me: string,
+  batchId: unknown,
+  shape: { uuid: string | null }
+): boolean {
+  const m = vertexBatchMarkers(batchId, shape.uuid ?? undefined);
+  if (!m) return false;
+  if (shape.uuid) return !!m.prefix && owners.get(m.prefix) === me;
+  return !owners.has(m.pinned);
 }
 
 /**
- * The output files of a Vertex AI batch to record as its owner's, from an
- * answer about it (input_file_id and output_file_id: encoded `gs://`
- * URIs): output_file_id when it is a prediction file in a directory
- * vertexOutputDirAllowed accepts, else nothing.
+ * The output file of a Vertex AI batch that may be recorded as its owner's,
+ * from an answer about it (input_file_id and output_file_id: encoded
+ * `gs://` URIs): output_file_id when it is a prediction file in a directory
+ * of vertexOutputDir's shape. Whether that directory is the batch's own is
+ * checked against its markers (markersAllow) before it is recorded.
  */
-export function pinnedVertexBatchOutputs(batch: any): string[] {
-  if (!batch || typeof batch !== 'object') return [];
+export function vertexBatchOutputCandidate(
+  batch: any
+): { fileId: string; uuid: string | null } | undefined {
+  if (!batch || typeof batch !== 'object') return undefined;
   const input = decoded(batch.input_file_id);
   const output = decoded(batch.output_file_id);
-  if (!input || !output || !canonicalGcsUri(output)) return [];
+  if (!input || !output || !canonicalGcsUri(output)) return undefined;
   const cut = output.lastIndexOf('/');
-  if (!VERTEX_PREDICTION_FILES.has(output.slice(cut + 1))) return [];
-  if (!vertexOutputDirAllowed(input, output.slice(0, cut))) return [];
-  return [encodeURIComponent(output)];
+  if (!VERTEX_PREDICTION_FILES.has(output.slice(cut + 1))) return undefined;
+  const shape = vertexOutputDir(input, output.slice(0, cut));
+  if (!shape) return undefined;
+  return { fileId: encodeURIComponent(output), uuid: shape.uuid };
+}
+
+/**
+ * The uuid of the folder a create answer names as its output
+ * (output_file_id = the encoded prefix `<input folder><uuid>/`), when it is
+ * one of `pinned` (the uuids pinBatchOutput chose for this request).
+ */
+export function createdPrefixUuid(
+  batch: any,
+  pinned: readonly string[]
+): string | undefined {
+  if (!batch || typeof batch !== 'object') return undefined;
+  const folder = gcsFolderOf(decoded(batch.input_file_id) ?? '');
+  const output = decoded(batch.output_file_id);
+  if (!folder || !output) return undefined;
+  return pinned.find((u) => output === `${folder}${u}/`);
 }
 
 export type VertexPin =
-  | { ok: true; body: Record<string, any> }
+  | { ok: true; body: Record<string, any>; uuid?: string }
   | { ok: false; message: string; code: string };
+
+/** 400 reason for a batch input that is missing or not one string. */
+export const INPUT_NOT_STRING =
+  'input_file_id must be one file id (a string) with this virtual key';
 
 /**
  * A Vertex AI batch body for a key-scoped key, its output pinned to
@@ -177,9 +255,15 @@ export function pinVertexBatch(
         code: 'virtual_key_object_name_not_allowed',
       };
   }
+  // Missing, not a string (an array is stringified by the provider
+  // transform), empty or undecodable: refused, never sent unpinned.
   const input = decoded(overrideParams?.input_file_id ?? body.input_file_id);
-  // No input: the provider refuses the batch itself.
-  if (input === undefined) return { ok: true, body };
+  if (input === undefined)
+    return {
+      ok: false,
+      message: INPUT_NOT_STRING,
+      code: 'virtual_key_object_refs_unverified',
+    };
   const folder = gcsFolderOf(input);
   if (!folder)
     return {
@@ -188,8 +272,10 @@ export function pinVertexBatch(
         'The batch input file is not a plain gs:// object URI, so its output cannot be pinned for this virtual key',
       code: 'virtual_key_object_refs_unverified',
     };
+  const uuid = crypto.randomUUID();
   return {
     ok: true,
-    body: { ...body, output_data_config: `${folder}${crypto.randomUUID()}/` },
+    body: { ...body, output_data_config: `${folder}${uuid}/` },
+    uuid,
   };
 }
