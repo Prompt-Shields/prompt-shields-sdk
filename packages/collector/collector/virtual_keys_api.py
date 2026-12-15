@@ -10,13 +10,15 @@ Through RBAC (#338) the owner and admin roles hold it.
                                       project_id?, principal_id?,
                                       allowed_models?, strategy?, expires_at?,
                                       rate_limits?, budget?, object_scope?,
-                                      tags?, allow_caller_tags?};
+                                      tags?, allow_caller_tags?,
+                                      storage_buckets?};
                                       the key is in this response only
   GET    /virtual-keys/{id}           read
   PATCH  /virtual-keys/{id}           {name?, credential_ids?, allowed_models?,
                                       strategy?, expires_at?, rate_limits?,
                                       budget?, object_scope?, tags?,
-                                      allow_caller_tags?} (the binding is
+                                      allow_caller_tags?, storage_buckets?}
+                                      (the binding is
                                       fixed: issue a new key to change it)
   POST   /virtual-keys/{id}/revoke    revoke (gateways stop accepting it
                                       within their 30 s cache)
@@ -125,6 +127,8 @@ class CreateVirtualKeyBody(BaseModel):
     # Cost tags pinned on the key (#347); validated by vk.validate_tags.
     tags: dict[str, str] | None = Field(default=None, max_length=vk.ca.MAX_TAGS * 5)
     allow_caller_tags: bool = Field(default=True, strict=True)
+    # {"bedrock": bucket, "vertex-ai": bucket}; vk.validate_storage_buckets.
+    storage_buckets: dict[str, str] | None = Field(default=None, max_length=5)
 
 
 class UpdateVirtualKeyBody(BaseModel):
@@ -140,6 +144,7 @@ class UpdateVirtualKeyBody(BaseModel):
     object_scope: str | None = None
     tags: dict[str, str] | None = Field(default=None, max_length=vk.ca.MAX_TAGS * 5)
     allow_caller_tags: bool | None = Field(default=None, strict=True)
+    storage_buckets: dict[str, str] | None = Field(default=None, max_length=5)
 
 
 class ResolveVirtualKeyBody(BaseModel):
@@ -289,6 +294,7 @@ async def create_virtual_key(
             budget = vk.validate_budget(_limits(body.budget))
             object_scope = vk.validate_object_scope(body.object_scope)
             tags = vk.validate_tags(body.tags)
+            storage_buckets = vk.validate_storage_buckets(body.storage_buckets)
             binding = await vk.check_binding(
                 db, tenant_id, body.team_id, body.project_id, body.principal_id
             )
@@ -316,6 +322,7 @@ async def create_virtual_key(
             object_scope=object_scope,
             tags=tags,
             allow_caller_tags=body.allow_caller_tags,
+            storage_buckets=storage_buckets,
         )
         await db.flush()
         out = await _view(db, tenant_id, row)
@@ -336,6 +343,7 @@ async def create_virtual_key(
         "object_scope": body.object_scope,
         "tags": body.tags,
         "allow_caller_tags": body.allow_caller_tags,
+        "storage_buckets": body.storage_buckets,
     }
     status, out = await _audited(request, principal, "virtual_key.create", None, details, work)
     response.status_code = status
@@ -358,7 +366,10 @@ async def get_virtual_key(key_id: UUID, request: Request, principal: AdminPrinci
 
 @router.patch(
     _ONE,
-    summary="Change a virtual key's name, pool, models, strategy, expiry, limits, budget or tags",
+    summary=(
+        "Change a virtual key's name, pool, models, strategy, expiry, limits, budget, "
+        "tags or storage buckets"
+    ),
 )
 async def update_virtual_key(
     key_id: UUID,
@@ -402,6 +413,8 @@ async def update_virtual_key(
                 if body.allow_caller_tags is None:
                     raise ValueError("allow_caller_tags cannot be null")
                 row.allow_caller_tags = body.allow_caller_tags
+            if "storage_buckets" in fields:
+                row.storage_buckets = vk.validate_storage_buckets(body.storage_buckets)
             if "credential_ids" in fields:
                 if body.credential_ids is None:
                     raise ValueError("credential_ids cannot be null")
@@ -431,6 +444,9 @@ async def update_virtual_key(
         details["tags"] = body.tags
     if "allow_caller_tags" in fields:
         details["allow_caller_tags"] = body.allow_caller_tags
+    # Where a key's uploads and batches may write: record the new buckets.
+    if "storage_buckets" in fields:
+        details["storage_buckets"] = body.storage_buckets
     _, out = await _audited(request, principal, "virtual_key.update", key_id, details, work)
     return out
 

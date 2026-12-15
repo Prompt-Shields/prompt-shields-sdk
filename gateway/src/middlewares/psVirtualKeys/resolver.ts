@@ -67,6 +67,12 @@ export interface VirtualKeyInfo {
   tags: Record<string, string> | null;
   /** Whether the caller's own X-PS-Tags are merged in (default true). */
   allow_caller_tags: boolean;
+  /**
+   * The storage bucket per provider (`bedrock`, `vertex-ai`) a `key`-scoped
+   * key's uploads and batches must use (#343, ./buckets.ts). Null or
+   * absent: none pinned.
+   */
+  storage_buckets?: Record<string, string> | null;
 }
 
 export const RATE_LIMIT_KINDS = ['rpm', 'tpm', 'tpd', 'concurrency'] as const;
@@ -204,6 +210,26 @@ export function parseVirtualKeyRateLimits(
   return out;
 }
 
+/**
+ * A key's `storage_buckets`: null, or an object of non-empty strings
+ * (provider -> bucket). Anything else throws ResolutionError: a pin the
+ * gateway cannot read fails the call closed rather than dropping it.
+ */
+export function parseStorageBuckets(
+  raw: unknown
+): Record<string, string> | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw))
+    throw new ResolutionError('malformed resolution');
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== 'string' || !v)
+      throw new ResolutionError('malformed resolution');
+    out[k.toLowerCase()] = v;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** The collector's answer, checked; throws ResolutionError when malformed. */
 export function parseResolution(body: any): {
   resolution: Resolution;
@@ -263,6 +289,7 @@ export function parseResolution(body: any): {
       throw new ResolutionError('malformed resolution');
     }
   }
+  const storageBuckets = parseStorageBuckets(vk.storage_buckets);
   const tags = parseVirtualKeyTags(vk.tags);
   if (tags === undefined) throw new ResolutionError('malformed resolution');
   if (
@@ -288,6 +315,7 @@ export function parseResolution(body: any): {
         object_scope: vk.object_scope === 'pool' ? 'pool' : 'key',
         tags,
         allow_caller_tags: vk.allow_caller_tags !== false,
+        storage_buckets: storageBuckets,
       },
       credentials,
     },

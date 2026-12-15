@@ -1008,6 +1008,9 @@ class VirtualKey(Base):
     every call made with it, over the caller's X-PS-Tags (which are merged
     in for other keys, or dropped when ``allow_caller_tags`` is false;
     migration 080).
+
+    ``storage_buckets`` pins the bucket a ``key``-scoped key's Bedrock and
+    Vertex AI uploads and batches write to, per provider (migration 082).
     """
 
     __tablename__ = "virtual_keys"
@@ -1035,6 +1038,10 @@ class VirtualKey(Base):
     # (migration 080, #347).
     tags = Column(JSONB)
     allow_caller_tags = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    # The storage bucket per provider ({"bedrock": ..., "vertex-ai": ...})
+    # a key-scoped key's uploads and batches must use; NULL = not pinned
+    # (migration 082, collector/virtual_keys.py).
+    storage_buckets = Column(JSONB)
     created_by = Column(Text)
     expires_at = Column(TIMESTAMP(timezone=True))
     revoked_at = Column(TIMESTAMP(timezone=True))

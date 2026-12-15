@@ -183,11 +183,32 @@ export interface AuthFailureEvent extends SecurityEventBase {
 }
 
 /**
+ * Why a virtual key's object isolation refused a call (#343,
+ * psVirtualKeys/objects.ts and ./buckets.ts): `object_not_found` another
+ * key's (or an unknown) object, 404; `prefix_not_allowed` a folder or
+ * wildcard reference, 400; `route_not_allowed` an endpoint that cannot be
+ * isolated, 403; `path_invalid` an ambiguous path, 400; `name_not_allowed`
+ * a caller-chosen upload name or batch output location, 400;
+ * `content_type_not_allowed` an encoded or audio body, 400;
+ * `bucket_not_allowed` a storage bucket other than the one pinned on the
+ * key, 400.
+ */
+export type VirtualKeyIsolationReason =
+  | 'object_not_found'
+  | 'prefix_not_allowed'
+  | 'route_not_allowed'
+  | 'path_invalid'
+  | 'name_not_allowed'
+  | 'content_type_not_allowed'
+  | 'bucket_not_allowed';
+
+/**
  * A policy refused the call: the OIDC group policy refused an authenticated
  * caller (a 403, or for an MCP tool the group may not call, the MCP proxy's
  * JSON-RPC error, HTTP 200, like the server's own tool policy), or
  * (`no_compliant_candidate`, 403) the routing data policy allowed no model
- * at the call's sensitivity level.
+ * at the call's sensitivity level, or (`virtual_key_isolation`, 400 / 403 /
+ * 404) a virtual key's object isolation refused it (#343).
  */
 export interface PolicyDeniedEvent extends SecurityEventBase {
   'event.name': 'policy.denied';
@@ -197,7 +218,18 @@ export interface PolicyDeniedEvent extends SecurityEventBase {
     | 'model_not_allowed'
     | 'mcp_server_not_allowed'
     | 'mcp_tool_not_allowed'
-    | 'no_compliant_candidate';
+    | 'no_compliant_candidate'
+    | 'virtual_key_isolation';
+  /** `virtual_key_isolation`: what was refused. */
+  'ps.virtual_key.isolation_reason'?: VirtualKeyIsolationReason;
+  /** `virtual_key_isolation`: the id of the virtual key that made the call. */
+  'ps.virtual_key.id'?: string;
+  /**
+   * `virtual_key_isolation`, when one object was refused: the first 32 hex
+   * characters of the SHA-256 of its id as sent (never the id or a storage
+   * URI itself), so repeated probes of one object can be correlated.
+   */
+  'ps.virtual_key.object_hash'?: string;
   /** MCP denials: the server id from the path (`other` when not an id). */
   'ps.mcp.server'?: string;
   /** `mcp_tool_not_allowed`: the tool name (`other` when not a valid name). */
@@ -212,7 +244,8 @@ export interface PolicyDeniedEvent extends SecurityEventBase {
    * PS_OIDC_SUBJECT_SALT). Absent with PS_OIDC_TELEMETRY_SUBJECT=off.
    */
   'user.hash'?: string;
-  'http.response.status_code': 403 | 200;
+  /** 403; 200 for an MCP tool; 400 or 404 for `virtual_key_isolation`. */
+  'http.response.status_code': 403 | 200 | 400 | 404;
 }
 
 export interface RateLimitHitEvent extends SecurityEventBase {

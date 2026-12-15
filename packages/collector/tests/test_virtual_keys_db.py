@@ -459,6 +459,7 @@ async def test_resolve_returns_binding_and_decrypted_pool(env):
         "object_scope": "key",
         "tags": None,
         "allow_caller_tags": True,
+        "storage_buckets": None,
     }
     assert [(x["provider"], x["api_key"]) for x in res["credentials"]] == [
         ("openai", OPENAI_1),

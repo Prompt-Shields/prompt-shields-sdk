@@ -32,7 +32,9 @@ import {
   SecurityEvent,
   SecurityEventBase,
   SecurityEventName,
+  VirtualKeyIsolationReason,
 } from './schema';
+import { sha256Hex } from '../cache/hash';
 import {
   _setSecurityLogsExporterForTests,
   securityLogRecord,
@@ -697,6 +699,58 @@ export function reportPolicyDenied(
         : {}),
       'http.response.status_code': fields.status ?? 403,
     });
+  } catch {
+    /* best-effort */
+  }
+}
+
+/** Isolation refusals that suggest probing another key's objects. */
+const ISOLATION_MEDIUM = new Set<VirtualKeyIsolationReason>([
+  'object_not_found',
+  'prefix_not_allowed',
+  'route_not_allowed',
+  'bucket_not_allowed',
+]);
+
+/**
+ * A virtual key's object isolation refused a call (#343,
+ * psVirtualKeys/objects.ts, psVirtualKeys/buckets.ts): a `policy.denied`
+ * event with reason `virtual_key_isolation`. Carries the key id and, when
+ * one object was refused, the SHA-256 of its id (truncated), never the id,
+ * a storage URI, a bucket name or any body. The event is built at once and
+ * queued when the hash is ready. Never throws or rejects.
+ */
+export async function reportVirtualKeyIsolation(
+  c: Context,
+  reason: VirtualKeyIsolationReason,
+  status: 400 | 403 | 404,
+  fields: { virtualKeyId?: string; objectId?: string } = {}
+): Promise<void> {
+  try {
+    const target = sinksOf(c);
+    if (!target) return;
+    const event: PolicyDeniedEvent = {
+      ...base(c, 'policy.denied', {
+        'event.kind': 'alert',
+        'event.category': ['iam'],
+        'event.outcome': 'failure',
+        severity: ISOLATION_MEDIUM.has(reason) ? 'medium' : 'low',
+        action: 'blocked',
+        signature: `virtual_key_isolation.${reason}`,
+      }),
+      'event.name': 'policy.denied',
+      'ps.policy.reason': 'virtual_key_isolation',
+      'ps.virtual_key.isolation_reason': reason,
+      ...(fields.virtualKeyId
+        ? { 'ps.virtual_key.id': safeId(fields.virtualKeyId) }
+        : {}),
+      'http.response.status_code': status,
+    };
+    if (fields.objectId)
+      event['ps.virtual_key.object_hash'] = (
+        await sha256Hex(fields.objectId)
+      ).slice(0, 32);
+    enqueue(target, event);
   } catch {
     /* best-effort */
   }
