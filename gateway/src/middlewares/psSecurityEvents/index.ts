@@ -282,6 +282,18 @@ const piiLabel = (category: string): string =>
   capped(piiLabels, MAX_PII_CATEGORY_LABELS, category);
 
 /** Test helper: forget the label caps and the queue. */
+/**
+ * Events still waiting on an async step (an object id being hashed,
+ * reportVirtualKeyIsolation). Bounded: past MAX_QUEUE pending, an event is
+ * queued without its hash rather than held.
+ */
+const pendingEvents = new Set<Promise<void>>();
+
+/** Resolves once every event waiting on an async step is queued. */
+export async function settleSecurityEvents(): Promise<void> {
+  while (pendingEvents.size) await Promise.all([...pendingEvents]);
+}
+
 export function _resetSecurityEventsForTests() {
   hookLabels.clear();
   piiLabels.clear();
@@ -746,11 +758,21 @@ export async function reportVirtualKeyIsolation(
         : {}),
       'http.response.status_code': status,
     };
-    if (fields.objectId)
-      event['ps.virtual_key.object_hash'] = (
-        await sha256Hex(fields.objectId)
-      ).slice(0, 32);
-    enqueue(target, event);
+    const objectId = fields.objectId;
+    if (!objectId || pendingEvents.size >= MAX_QUEUE) {
+      enqueue(target, event);
+      return;
+    }
+    const p = sha256Hex(objectId)
+      .then((h) => {
+        event['ps.virtual_key.object_hash'] = h.slice(0, 32);
+      })
+      .catch(() => undefined)
+      .then(() => enqueue(target, event))
+      .catch(() => undefined)
+      .finally(() => pendingEvents.delete(p));
+    pendingEvents.add(p);
+    await p;
   } catch {
     /* best-effort */
   }

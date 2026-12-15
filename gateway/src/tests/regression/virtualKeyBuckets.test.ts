@@ -31,6 +31,7 @@ import { VIRTUAL_KEY_CONTEXT } from '../../middlewares/psVirtualKeys';
 import {
   _resetSecurityEventsForTests,
   flushSecurityEvents,
+  settleSecurityEvents,
 } from '../../middlewares/psSecurityEvents';
 
 const KEY_A = 'ps-vk-team-a-0123456789abcdefghijklmnopqrstuvwxyz';
@@ -177,7 +178,7 @@ let writeSpy: jest.SpyInstance;
 
 async function securityEvents(): Promise<any[]> {
   // The object hash is computed asynchronously before the event is queued.
-  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  await settleSecurityEvents();
   flushSecurityEvents(true);
   return written
     .join('')
@@ -224,7 +225,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   // Events still hashing an object id land before the spy goes.
-  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  await settleSecurityEvents();
   flushSecurityEvents(true);
   writeSpy.mockRestore();
 });
