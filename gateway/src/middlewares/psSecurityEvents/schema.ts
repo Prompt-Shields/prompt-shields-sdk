@@ -133,6 +133,8 @@ export type PseudonymisationRefusal =
   | 'provider_state'
   | 'token_input'
   | 'provider_side_tools'
+  | 'unseen_content'
+  | 'config_unresolved'
   | 'pseudonymisation_failed'
   | 'invalid_header';
 

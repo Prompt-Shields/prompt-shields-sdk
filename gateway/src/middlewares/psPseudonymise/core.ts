@@ -879,3 +879,201 @@ export function hasTokenInput(surface: Surface, body: Json): boolean {
     (depth < 2 && Array.isArray(v) && v.some((x) => tokens(x, depth + 1)));
   return fields.some((name) => tokens(body[name], 0));
 }
+
+// --- content the pseudonymiser cannot see (#36) -------------------------------
+
+// Part types whose content the provider reads from a file id, a URL or
+// base64 data: the gateway never sees their text, so it can neither
+// replace it nor reserve placeholder-shaped text in it.
+const UNSEEN_PART_TYPES = new Set([
+  'file', // Chat Completions: file_id or base64 file_data (PDFs ...)
+  'input_file', // Responses: file_id, file_url or base64 file_data
+  'input_audio', // Chat Completions / Responses: spoken text, base64
+  'container_upload', // Anthropic: a file id for code execution
+  'item_reference', // Responses: an input item stored at the provider
+]);
+// Anthropic document sources the walk reads (others are base64, url, file).
+const SEEN_DOCUMENT_SOURCES = new Set(['text', 'content']);
+// Document source types named in a refusal (any other is "unsupported":
+// the caller's string is never echoed).
+const NAMED_DOCUMENT_SOURCES = new Set(['base64', 'url', 'file']);
+// Image parts: providers send one whose media type is not an image (a PDF
+// as a data: URL, a gs:// URL, mime_type application/pdf ...) as a
+// document, so only a part shown to be an image is sent.
+const IMAGE_PART_TYPES = new Set(['image_url', 'input_image', 'image']);
+// Case-insensitive by explicit ASCII classes (no /i), so the SDK's Python
+// regexes match exactly the same strings.
+const IMAGE_EXTENSION =
+  /\.(?:[pP][nN][gG]|[jJ][pP][eE]?[gG]|[gG][iI][fF]|[wW][eE][bB][pP]|[bB][mM][pP]|[tT][iI][fF][fF]?|[hH][eE][iI][cC]|[hH][eE][iI][fF]|[aA][vV][iI][fF])$/;
+const DATA_URL = /^[dD][aA][tT][aA]:/;
+const HTTP_URL = /^[hH][tT][tT][pP][sS]?:\/\/[^/?#]*/;
+
+// Raster image types every provider sends as an image. Any other image/*
+// (image/pdf, image/txt ...) Bedrock sends as a document of that format.
+const RASTER_TYPES = new Set(
+  [
+    'png',
+    'jpeg',
+    'jpg',
+    'gif',
+    'webp',
+    'bmp',
+    'tiff',
+    'heic',
+    'heif',
+    'avif',
+  ].map((t) => `image/${t}`)
+);
+// A-Z only, so the SDK's Python lowers exactly the same strings.
+const asciiLower = (s: string) =>
+  s.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+
+const isImageType = (mime: unknown): boolean =>
+  typeof mime === 'string' && RASTER_TYPES.has(asciiLower(mime));
+
+/**
+ * True when `url` (with an optional declared media type) is shown to be an
+ * image: a data: URL with a raster image type, or an http(s) URL whose
+ * path ends in an image extension and that has no query or fragment
+ * unless a raster type is declared (a provider could read the extension
+ * from the query: `a.png?x=.pdf`). A declared type, when given, must be a
+ * raster image type too. gs:// and other URLs, and URLs without an image
+ * extension, are not. Kept identical to the SDK's `_url_is_image`.
+ */
+function urlIsImage(url: unknown, declared?: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  if (declared != null && !isImageType(declared)) return false;
+  if (DATA_URL.test(url)) return isImageType(url.slice(5).split(/[;,]/)[0]);
+  const host = HTTP_URL.exec(url);
+  if (!host) return false;
+  const rest = url.slice(host[0].length);
+  if (declared == null && /[?#]/.test(rest)) return false;
+  return IMAGE_EXTENSION.test(rest.split(/[?#]/)[0]);
+}
+
+/** True when an image part is shown to be an image (see urlIsImage). */
+function isImagePart(part: Record<string, any>): boolean {
+  if (part.type === 'image_url') {
+    const v = part.image_url;
+    return isObj(v) ? urlIsImage(v.url, v.mime_type) : urlIsImage(v);
+  }
+  if (part.type === 'input_image')
+    return part.file_id == null && urlIsImage(part.image_url);
+  const source = part.source; // Anthropic image
+  if (!isObj(source)) return false;
+  if (source.type === 'base64') return isImageType(source.media_type);
+  if (source.type === 'url') return urlIsImage(source.url, source.media_type);
+  return false;
+}
+
+/**
+ * The first part in `content` (a part list) whose text the gateway cannot
+ * see, described for a refusal message, or undefined. Image parts count
+ * only when they are not shown to be images (isImagePart); real images are
+ * sent (a default the owner may change: docs/guides/pseudonymisation).
+ * Nested tool_result / search_result content and `content` document
+ * sources are checked too; nesting deeper than MAX_DEPTH counts as unseen.
+ * Kept identical to the SDK's `_unseen_part` (refuse.v1.json).
+ */
+function unseenPart(content: Json, depth: number): string | undefined {
+  if (!Array.isArray(content)) return undefined;
+  if (depth >= MAX_DEPTH) return 'content nested more than 64 deep';
+  for (const part of content) {
+    if (!isObj(part)) continue;
+    const type = part.type;
+    if (typeof type === 'string' && UNSEEN_PART_TYPES.has(type))
+      return `a part of type ${type}`;
+    if (
+      typeof type === 'string' &&
+      IMAGE_PART_TYPES.has(type) &&
+      !isImagePart(part)
+    )
+      return `a part of type ${type} not shown to be an image`;
+    if (type === 'document') {
+      const source = part.source;
+      const kind = isObj(source) ? source.type : undefined;
+      if (typeof kind !== 'string' || !SEEN_DOCUMENT_SOURCES.has(kind))
+        return kind === undefined || kind === null
+          ? 'a document with a missing source'
+          : typeof kind === 'string' && NAMED_DOCUMENT_SOURCES.has(kind)
+            ? `a document with a ${kind} source`
+            : 'a document with an unsupported source';
+      if (kind === 'content') {
+        const found = unseenPart(source.content, depth + 1);
+        if (found) return found;
+      }
+    }
+    if (
+      (type === 'tool_result' || type === 'search_result') &&
+      'content' in part
+    ) {
+      const found = unseenPart(part.content, depth + 1);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * A provider-specific request field with prompt text the walk does not
+ * read: Cohere RAG `documents` and Vertex AI `cached_content` /
+ * `cachedContent` (content held by the provider). Checked on the body and
+ * on each config override. Kept identical to the SDK's `_unwalked_field`.
+ */
+export function unwalkedField(o: Json): string | undefined {
+  if (!isObj(o)) return undefined;
+  if (o.documents != null) return 'a documents field';
+  for (const name of ['cached_content', 'cachedContent'])
+    if (o[name] != null) return `a ${name} field`;
+  return undefined;
+}
+
+/**
+ * The first piece of content in a request `body` that the gateway cannot
+ * see (a file id, URL or base64 document, file or audio part, or an
+ * assistant `audio` reference held by the provider), described for a
+ * refusal message, or undefined. Chat and Messages: `messages[].content`,
+ * `system` and `prediction.content`; Responses: `input` items, their
+ * `content` and tool outputs, and `prompt.variables`. Completions and
+ * embeddings carry text, token ids, images or videos only.
+ */
+export function unseenContent(
+  surface: Surface,
+  body: Json
+): string | undefined {
+  if (!isObj(body)) return undefined;
+  const field = unwalkedField(body);
+  if (field) return field;
+  if (surface === 'chat' || surface === 'messages') {
+    for (const field of [body.system, body.prediction?.content]) {
+      const found = unseenPart(field, 0);
+      if (found) return found;
+    }
+    if (!Array.isArray(body.messages)) return undefined;
+    for (const m of body.messages) {
+      if (!isObj(m)) continue;
+      if (isObj(m.audio) && m.audio.id != null)
+        return 'an assistant audio reference';
+      const found = unseenPart(m.content, 0);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (surface === 'responses') {
+    if (Array.isArray(body.input)) {
+      // An item may itself be a part (input_file ...), or carry parts.
+      const found = unseenPart(body.input, 0);
+      if (found) return found;
+      for (const item of body.input) {
+        if (!isObj(item)) continue;
+        for (const field of [item.content, item.output]) {
+          const nested = unseenPart(field, 1);
+          if (nested) return nested;
+        }
+      }
+    }
+    const vars = isObj(body.prompt) ? body.prompt.variables : undefined;
+    if (isObj(vars)) return unseenPart(Object.values(vars), 0);
+  }
+  return undefined;
+}
