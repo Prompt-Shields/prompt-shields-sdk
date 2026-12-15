@@ -98,7 +98,7 @@ provider's (fixture: `count-tokens/anthropic.json`). The same flag counts
 Claude on Vertex AI (`count-tokens:rawPredict`) and Bedrock (`CountTokens`)
 on the call's own host and region (fixture, built from documented shapes and
 marked `recorded: false`: `count-tokens/claude-platforms.json`; its
-`_meta.shape_check` says what each shape was checked against). Gemini's tokenizer is checked through Gemma 3, on Google's
+`_meta.shape_check` says what each shape was checked against; the SDK's boto3 `bedrock-runtime` and `AnthropicBedrockMantle` stream counts: `count-tokens/bedrock-sdk-streams.json`, also `recorded: false`). Gemini's tokenizer is checked through Gemma 3, on Google's
 statement that they share it; Gemini 1.x is not separately checked.
 Estimates are only used when the provider sent no usage, and are marked
 `usage_source: "estimated"`.
