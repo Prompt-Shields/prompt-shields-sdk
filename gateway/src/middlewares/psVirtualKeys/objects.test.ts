@@ -243,10 +243,16 @@ describe('classifyObjectRoute: Vertex AI calls and storage file ids', () => {
       '/v1/proxy/v1/projects/p/locations/l/x/y/endpoints/openapi/chat/completions',
       { kind: 'refuse' },
     ],
-    // Another Vertex API version: only Gemini-style model calls, as before.
+    // Another Vertex API version: Gemini-style model calls and the
+    // OpenAI-compatible endpoint (v1beta1, Meta models); nothing else.
     [
       'POST',
       '/v1/proxy/v1beta1/projects/p/locations/l/endpoints/openapi/chat/completions',
+      { kind: 'none' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1beta1/projects/p/locations/l/publishers/google/models/x:rawPredict',
       { kind: 'refuse' },
     ],
     // Encoded separators and dot segments under projects/.

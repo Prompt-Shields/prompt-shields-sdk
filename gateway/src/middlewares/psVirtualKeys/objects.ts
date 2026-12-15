@@ -252,13 +252,20 @@ export function classifyObjectRoute(
   // fileSearchStores, corpora, tunedModels, ...) keep objects the gateway
   // does not record: only model calls pass, the rest is refused rather
   // than shared.
-  if (stripped.other)
+  if (stripped.other) {
+    // Vertex AI's OpenAI-compatible endpoint is also served under
+    // `v1beta1` (Meta models); its body must name a publisher model.
+    if (lower[0] === 'projects' && lower[4] === 'endpoints') {
+      if (/%2f|%5c|\\/i.test(rest)) return INVALID;
+      return vertexModelCall(m, lower) ? NONE : REFUSE;
+    }
     return m === 'POST' &&
       lower.length === 2 &&
       lower[0] === 'models' &&
       VERSIONED_MODEL_CALL.test(lower[1])
       ? NONE
       : REFUSE;
+  }
   // Vertex AI native resources (`projects/{p}/locations/{l}/...`: caches,
   // batch prediction and tuning jobs, RAG corpora, tuned endpoints, ...)
   // are not recorded either: only model calls pass (objectShapes.ts), on a
@@ -1022,8 +1029,9 @@ export async function targetRefsDenied(
   overrideParams: Record<string, any> | undefined,
   models: string[],
   store: ObjectOwnerStore = defaultObjectStore,
-  /** The target's provider: Bedrock models are checked more strictly. */
-  provider?: string
+  /** The target: on Bedrock, models are checked more strictly, and a
+   * config's `foundation_model` must agree with the model. */
+  target: { provider?: string; foundationModel?: unknown } = {}
 ): Promise<Response | undefined> {
   const iso = isolationOf(c);
   if (!iso || iso.pool) return undefined;
@@ -1059,8 +1067,8 @@ export async function targetRefsDenied(
   const route = classifyObjectRoute(c.req.method, pathname);
   // Bedrock: a bare provisioned / imported / custom model id is a
   // reference too, and foundationModel must agree with the model.
-  if ((provider ?? '').toLowerCase() === 'bedrock') {
-    if (bedrockFoundationMismatch(sent))
+  if ((target.provider ?? '').toLowerCase() === 'bedrock') {
+    if (bedrockFoundationMismatch(sent, target.foundationModel))
       return refsUnverifiable(
         c,
         new RefsUnverifiable(
@@ -1069,7 +1077,9 @@ export async function targetRefsDenied(
       );
     bedrockModelRefs(
       sent,
-      models,
+      typeof target.foundationModel === 'string'
+        ? [...models, target.foundationModel]
+        : models,
       // A path names a model only off object routes (a batch id is an ARN).
       route.kind === 'none' ? pathname : ''
     ).forEach((r) => refs.add(r));

@@ -198,6 +198,32 @@ describe('Bedrock models a key must own (M1, L1)', () => {
     expect(upstreamCalls).toHaveLength(0);
   });
 
+  test("a config's foundation_model must agree with the model", async () => {
+    const viaConfig = (model: string, foundation_model: string) =>
+      post(
+        app,
+        '/v1/chat/completions',
+        { model, messages: [{ role: 'user', content: 'hello' }] },
+        {
+          authorization: `Bearer ${KEY}`,
+          'x-portkey-aws-auth-type': 'apiKey',
+          'x-portkey-config': JSON.stringify({
+            provider: 'bedrock',
+            aws_region: 'us-east-1',
+            foundation_model,
+          }),
+        }
+      );
+    const TITAN = 'amazon.titan-text-express-v1';
+    const res = await viaConfig(TITAN, 'amazon.nova-pro-v1');
+    expect(res.status).toBe(400);
+    expect(await code(res)).toBe('virtual_key_object_refs_unverified');
+    expect(upstreamCalls).toHaveLength(0);
+    // The same model (with or without a region prefix) passes.
+    expect((await viaConfig(`us.${TITAN}`, TITAN)).status).toBe(200);
+    expect(upstreamCalls).toHaveLength(1);
+  });
+
   test('a foundationModel that disagrees with the model is refused', async () => {
     const res = await chat('amazon.nova-pro-v1:0', { foundationModel: BASE });
     expect(res.status).toBe(400);

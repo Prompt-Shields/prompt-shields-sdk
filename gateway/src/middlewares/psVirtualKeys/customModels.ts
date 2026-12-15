@@ -42,6 +42,10 @@
  * gateway are only reachable once assigned.
  */
 import type { ObjectRecord } from './objectStore';
+import {
+  BEDROCK_PROFILE_PREFIX,
+  getBedrockModelWithoutRegion,
+} from '../../providers/bedrock/utils';
 
 const MAX_DECODE = 3;
 
@@ -82,19 +86,14 @@ export const BEDROCK_VENDORS = [
   'twelvelabs',
   'writer',
 ];
-/** Cross-region inference profile prefixes. */
-const BEDROCK_REGIONS = [
-  'us',
-  'eu',
-  'apac',
-  'global',
-  'us-gov',
-  'jp',
-  'au',
-  'ca',
-];
+/** Cross-region inference profile prefixes (`us.`, `in.`, ...), as the
+ * Bedrock provider strips them (BEDROCK_PROFILE_PREFIX), so the two
+ * cannot drift apart. Each alternative ends in `\.`. */
+export const BEDROCK_REGION_PREFIX = BEDROCK_PROFILE_PREFIX.source
+  .replace(/^\^/, '')
+  .replace(/^\((?!\?:)/, '(?:');
 const FOUNDATION_ID = `(?:${BEDROCK_VENDORS.join('|')})\\.[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9-]+)*`;
-const PROFILE_ID = `(?:${BEDROCK_REGIONS.join('|')})\\.${FOUNDATION_ID}`;
+const PROFILE_ID = `${BEDROCK_REGION_PREFIX}${FOUNDATION_ID}`;
 /** A Bedrock foundation model id or system inference profile id. */
 const BEDROCK_BASE_ID = new RegExp(`^(?:${PROFILE_ID}|${FOUNDATION_ID})$`);
 const ARN_HEAD = 'arn:aws(?:-[a-z]+)*:bedrock:[a-z0-9-]+';
@@ -270,18 +269,25 @@ export function bedrockModelRefs(
  * foundation model id). It only picks the request format, but must not
  * disagree with what is run.
  */
-export function bedrockFoundationMismatch(sent: Record<string, unknown>) {
-  const fm = sent.foundationModel;
+export function bedrockFoundationMismatch(
+  sent: Record<string, unknown>,
+  /** A config target's `foundation_model` (providerOptions), which the
+   * provider prefers over the body's. */
+  configFoundationModel?: unknown
+): boolean {
   const model = sent.model;
-  if (typeof fm !== 'string' || !fm.trim() || typeof model !== 'string')
-    return false;
+  if (typeof model !== 'string') return false;
   const m = fullyDecoded(model.trim());
   // ARNs and bare provisioned / imported ids need it (their format cannot
   // be read from them) and are owner-checked themselves.
   if (!BEDROCK_BASE_ID.test(m)) return false;
-  const strip = (x: string) =>
-    x.replace(new RegExp(`^(?:${BEDROCK_REGIONS.join('|')})\\.`), '');
-  return strip(m) !== strip(fullyDecoded(fm.trim()));
+  return [sent.foundationModel, configFoundationModel].some(
+    (fm) =>
+      typeof fm === 'string' &&
+      !!fm.trim() &&
+      getBedrockModelWithoutRegion(m) !==
+        getBedrockModelWithoutRegion(fullyDecoded(fm.trim()))
+  );
 }
 
 /** Fine-tuning job answers: the Vertex AI endpoint of a tuned model. */

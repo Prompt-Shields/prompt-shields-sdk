@@ -12,6 +12,7 @@ import {
   vertexEndpointRef,
 } from './customModels';
 import {
+  classifyObjectRoute,
   collectRefs,
   psVirtualKeyObjects,
   RefsUnverifiable,
@@ -21,6 +22,7 @@ import modelsJson from '../../data/models.json';
 import catalogJson from '../../handlers/modelCatalog.json';
 import pricingJson from '../psPricingTables.json';
 import { VIRTUAL_KEY_CONTEXT } from './index';
+import { BEDROCK_PROFILE_PREFIX } from '../../providers/bedrock/utils';
 import { ObjectOwnerStore, ObjectRecord } from './objectStore';
 
 const PROVISIONED =
@@ -198,6 +200,29 @@ describe('bedrockModelRef (M1)', () => {
     expect(bedrockModelRef(model)).toBe(ref);
   });
 
+  test('every cross-region prefix the provider strips is a base prefix', () => {
+    const prefixes = BEDROCK_PROFILE_PREFIX.source
+      .replace(/^\^\(|\)$/g, '')
+      .split('|')
+      .map((p) => p.replace(/\\\./g, '.'));
+    expect(prefixes).toContain('in.');
+    for (const p of prefixes) {
+      const id = `${p}anthropic.claude-3-haiku-20240307-v1:0`;
+      expect([id, bedrockModelRef(id)]).toEqual([id, undefined]);
+      expect(
+        bedrockModelRef(
+          `arn:aws:bedrock:ap-south-1:123456789012:inference-profile/${id}`
+        )
+      ).toBeUndefined();
+    }
+    expect(
+      bedrockModelRef('in.anthropic.claude-3-haiku-20240307-v1:0')
+    ).toBeUndefined();
+    expect(bedrockModelRef('xx.anthropic.claude-3-haiku-20240307-v1:0')).toBe(
+      'xx.anthropic.claude-3-haiku-20240307-v1:0'
+    );
+  });
+
   test('a body, the target models and a pass-through path', () => {
     expect(
       bedrockModelRefs(
@@ -235,6 +260,38 @@ describe('bedrockModelRef (M1)', () => {
       bedrockFoundationMismatch({ model: 'abcd1234efgh', foundationModel: fm })
     ).toBe(false);
     expect(bedrockFoundationMismatch({ model: fm })).toBe(false);
+  });
+});
+
+describe('Vertex AI OpenAI-compatible endpoint under v1beta1', () => {
+  const OPENAPI =
+    'projects/p/locations/us-central1/endpoints/openapi/chat/completions';
+  test.each([
+    ['POST', `/v1/proxy/v1beta1/${OPENAPI}`, 'none'],
+    ['POST', `/v1/proxy/v1/${OPENAPI}`, 'none'],
+    ['GET', `/v1/proxy/v1beta1/${OPENAPI}`, 'refuse'],
+    [
+      'POST',
+      '/v1/proxy/v1beta1/projects/p/locations/l/endpoints/123:predict',
+      'refuse',
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1beta1/projects/p/locations/l/endpoints/123/chat/completions',
+      'refuse',
+    ],
+    [
+      'POST',
+      `/v1/proxy/v1beta1/${OPENAPI.replace('openapi/', 'openapi%2F')}`,
+      'invalid',
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1beta1/projects/p/locations/l/cachedContents',
+      'refuse',
+    ],
+  ])('%s %s', (method, path, kind) => {
+    expect(classifyObjectRoute(method, path).kind).toBe(kind);
   });
 });
 
@@ -489,7 +546,10 @@ describe('psVirtualKeyObjects with custom models', () => {
         q.get('override') ? { model: [PROVISIONED] } : undefined,
         [],
         store as unknown as ObjectOwnerStore,
-        q.get('provider') ?? undefined
+        {
+          provider: q.get('provider') ?? undefined,
+          foundationModel: q.get('fm') ?? undefined,
+        }
       );
       return denied ?? ok({});
     });
@@ -499,8 +559,33 @@ describe('psVirtualKeyObjects with custom models', () => {
     expect(await status('provider=bedrock')).toBe(200);
     expect(await status('provider=bedrock&model=victim12345a')).toBe(404);
     expect(await status('provider=bedrock&model=mine12345678')).toBe(200);
+    // A config target's foundation_model must agree too (it wins).
+    expect(await status('provider=bedrock&fm=amazon.nova-pro-v1:0')).toBe(400);
+    expect(
+      await status(
+        'provider=bedrock&fm=us.anthropic.claude-3-haiku-20240307-v1:0'
+      )
+    ).toBe(200);
+    // ...also when it is a bare id (it disagrees with the model).
+    expect(await status('provider=bedrock&fm=victim12345a')).toBe(400);
     // Bare ids are only references on Bedrock.
     expect(await status('provider=openai&model=victim12345a')).toBe(200);
+  });
+
+  test('v1beta1 OpenAI-compatible calls run publisher models only', async () => {
+    const store = new FakeStore();
+    const a = app(store, 'key', () => ok({}));
+    const call = (model: string) =>
+      a.request(
+        '/v1/proxy/v1beta1/projects/p/locations/us-central1/endpoints/openapi/chat/completions',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model, messages: [] }),
+        }
+      );
+    expect((await call('meta/llama-3.3-70b-instruct-maas')).status).toBe(200);
+    expect((await call('endpoints.42')).status).toBe(403);
   });
 
   test('a pool key is not checked', async () => {
