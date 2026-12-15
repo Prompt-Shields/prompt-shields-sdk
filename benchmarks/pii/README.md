@@ -6,22 +6,34 @@ A labelled benchmark and recall gate for the pattern PII detector in
 
 | file | what |
 |---|---|
-| `generate.py` | Deterministic generator (seed 35). `--check` fails if either dataset is stale. |
+| `DATASHEET.md` | What the datasets contain, how they were made (synthetic only), versioning rules and limitations. |
+| `generate.py` | Deterministic generator (seed 35; seed 3501 for the checksum set). `--check` fails if any dataset is stale. |
 | `dataset.v1.jsonl` | 716 synthetic examples: 11 locales (se, no, dk, fi, de, fr, nl, es, it, pl, gb), 503 positive, 33 neutral, 209 hard negatives. |
 | `dataset.optin.v1.jsonl` | 141 hand-written examples for the opt-in categories (#351): 102 positive, 39 hard negatives, the same 11 locales. Held out when written; its name and address misses were used to tune the rules since. |
 | `dataset.optin.v2.jsonl` | 198 hand-written held-out examples for `person_name` and `postal_address` only: 143 positive, 55 hard negatives, 18 per locale. Written and frozen before the name and address rules were changed, never tuned on. |
-| `score.py` | Scorer for the SDK detector: per-category precision/recall/F1 plus recall by locale. `--gate` applies the thresholds, `--misses CAT` lists the misses and false positives. `--extended` scores the opt-in detector, `--holdout` scores it on the first held-out set, `--holdout2` on the second. |
-| `thresholds.json` | The recall gate: per category, or `category@locale`. The `opt_in` section gates the opt-in detector. |
+| `dataset.checksum.v1.jsonl` | 148 generated examples for se, no, dk and fi: valid personal identity numbers and IBANs (positive) next to the same shapes with a broken checksum or impossible date (hard negative). Scores `national_id` and `iban` only. |
+| `report.py` | Writes `report.md` and `report.json`: precision, recall and F1 per category for the default and the opt-in detector on every dataset, plus every recall gate with its margin. `--check` fails if they are stale; `--gate` exits 1 on a gate failure, `--gate --warn-only` only prints it. |
+| `report.md`, `report.json` | The committed report. Regenerate with `PYTHONPATH=packages/sdk python benchmarks/pii/report.py`. |
+| `score.py` | Scorer for the SDK detector: per-category precision/recall/F1 plus recall by locale. `--gate` applies the thresholds, `--misses CAT` lists the misses and false positives. `--extended` scores the opt-in detector, `--holdout` scores it on the first held-out set, `--holdout2` on the second, `--checksum` scores the checksum set. |
+| `thresholds.json` | The recall gate: per category, or `category@locale`. The `opt_in` section gates the opt-in detector, the `checksum` section both detectors on the checksum set. `status` says whether security has signed the values off (not yet). |
 | `gen_extended_vectors.py` | Writes `schemas/pii-extended/vectors.v1.json` from the SDK's opt-in detector: its word lists, hand-written cases, and its output on both datasets. `--check` fails if the file is stale. |
 
 The gate runs in CI through the existing test jobs:
 `packages/sdk/tests/test_pii_benchmark.py` covers the SDK,
+`packages/sdk/tests/test_pii_benchmark_report.py` covers the checksum set for
+both SDK detectors and fails if the committed report is stale,
 `packages/sdk/tests/test_pii_extended.py` covers the opt-in detector,
-`gateway/src/middlewares/router/piiBenchmark.test.ts` covers the gateway, and
+`gateway/src/middlewares/router/piiBenchmark.test.ts` covers the gateway
+(including the checksum set, for both gateway detectors), and
 `gateway/src/middlewares/router/piiExtended.test.ts` covers the gateway port of
 the opt-in detector (set `PS_PII_BENCH_REPORT=1` to print their reports). The
 shared vectors are checked by `packages/sdk/tests/test_pii_extended_vectors.py`
 and by `piiExtended.test.ts`.
+
+**Thresholds need security sign-off (#35).** Every gate value is the
+measured recall rounded down, so a drop fails CI, but the values are a
+proposal, not an agreed bar. See "Thresholds and sign-off" in `DATASHEET.md`
+for what security has to decide.
 
 ## Synthetic data only
 
@@ -271,6 +283,21 @@ The gateway adds about 0.005 ms at p95, far under the 10 ms budget. On
 synthetic 250 KB inputs (capitalised words, hyphen chains, numbers, titles)
 the SDK stays within 0.8x to 1.6x of the previous rules and scales linearly;
 on a 530 KB mixed input the gateway took 479 ms against 603 ms before.
+
+## Checksum set (valid vs. invalid Nordic IDs and IBANs)
+
+Both detectors, in the SDK and the gateway, on `dataset.checksum.v1.jsonl`:
+
+| category | support | TP | FP | FN | precision | recall | gate |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| national_id | 52 | 52 | 0 | 0 | 1.000 | 1.000 | 1.00 (and 1.00 for each of se/no/dk/fi) |
+| iban | 24 | 24 | 0 | 0 | 1.000 | 1.000 | 1.00 |
+
+Every broken checksum (48 IDs, 24 IBANs) is rejected and every valid one is
+found, including DK CPRs that fail mod-11 in the hyphenated form. The tests
+also assert no false positives on this set. This does not contradict the DK
+gap below: random `YYMMDD-NNNN` numbers with a valid date are still flagged,
+because the hyphenated CPR has no checksum to fail.
 
 ## Known gaps (not fixed here)
 
