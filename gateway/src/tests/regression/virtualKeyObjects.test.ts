@@ -1296,3 +1296,269 @@ describe('the collector down', () => {
     expect((await get('/v1/files/file-a9', KEY_A)).status).toBe(404);
   });
 });
+
+describe('Vertex AI model calls through the proxy (#343 regressions)', () => {
+  const base = '/v1/proxy/v1/projects/p/locations/us-central1';
+  const call = (path: string, body: unknown, method = 'POST') =>
+    app.request(path, {
+      method,
+      headers: as(KEY_A, {
+        'content-type': 'application/json',
+        'x-portkey-provider': 'openai',
+      }),
+      body: method === 'POST' ? JSON.stringify(body) : undefined,
+    });
+
+  test('Claude rawPredict / streamRawPredict, embeddings predict and the OpenAI-compatible endpoint pass', async () => {
+    upstream(/projects\/p\/locations\/us-central1\//, () => json({ ok: true }));
+    const paths = [
+      `${base}/publishers/anthropic/models/claude-sonnet@1:rawPredict`,
+      `${base}/publishers/anthropic/models/claude-sonnet@1:streamRawPredict`,
+      `${base}/publishers/google/models/text-embedding-005:predict`,
+      `${base}/endpoints/openapi/chat/completions`,
+    ];
+    for (const path of paths) {
+      const res = await call(path, {
+        anthropic_version: 'vertex-2023-10-16',
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      expect(res.status).toBe(200);
+    }
+    expect(upstreamCalls).toHaveLength(paths.length);
+    expect(objectOwners.size).toBe(0);
+  });
+
+  test('their bodies are still checked for references', async () => {
+    objectOwners.set('file-b1', B);
+    for (const [path, body] of <[string, unknown][]>[
+      [
+        `${base}/endpoints/openapi/chat/completions`,
+        {
+          model: 'google/gemini-2.5-flash',
+          messages: [{ role: 'user', content: 'hi' }],
+          extra_body: { google: { cached_content: 'cachedContents/b1' } },
+        },
+      ],
+      [
+        `${base}/publishers/google/models/gemini-2.5-flash:predict`,
+        { cachedContent: 'projects/p/locations/l/cachedContents/b1' },
+      ],
+      [
+        `${base}/publishers/anthropic/models/claude-sonnet@1:rawPredict`,
+        {
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'document',
+                  source: { type: 'file', file_id: 'file-b1' },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        `${base}/publishers/anthropic/models/claude-sonnet@1:streamRawPredict`,
+        {
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'image',
+                  source: { type: 'url', url: 'gs://shared/victim.png' },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    ]) {
+      const res = await call(path, body);
+      expect(res.status).toBe(404);
+    }
+    expect(upstreamCalls).toHaveLength(0);
+  });
+
+  test('everything else under projects/ is still refused', async () => {
+    for (const [method, path] of [
+      ['GET', `${base}/publishers/anthropic/models/c:rawPredict`],
+      ['GET', `${base}/endpoints/openapi/chat/completions`],
+      ['POST', `${base}/endpoints/e1:rawPredict`],
+      ['POST', `${base}/endpoints/e1:predict`],
+      ['POST', `${base}/endpoints/1234/chat/completions`],
+      ['POST', `${base}/endpoints/openapi/embeddings`],
+      ['POST', `${base}/publishers/anthropic/models/c:rawPredict/x`],
+      ['POST', `${base}/publishers/anthropic/models/c:batchPredict`],
+      ['POST', `${base}/cachedContents`],
+      ['POST', `${base}/batchPredictionJobs`],
+      ['POST', `${base}/ragCorpora/r1:retrieveContexts`],
+      [
+        'POST',
+        '/v1/proxy/v1beta1/projects/p/locations/l/endpoints/openapi/chat/completions',
+      ],
+    ]) {
+      const res = await call(path, {}, method);
+      expect(res.status).toBe(403);
+    }
+    for (const path of [
+      `${base}/publishers/anthropic/models%2Fc:rawPredict`,
+      `${base}/endpoints%2Fopenapi/chat/completions`,
+      `${base}/publishers/anthropic/models/c:rawPredict%2F..%2F..%2FcachedContents`,
+    ]) {
+      const res = await call(path, {});
+      expect(res.status).toBe(400);
+      expect(await errorCode(res)).toBe('virtual_key_object_path_invalid');
+    }
+    expect(upstreamCalls).toHaveLength(0);
+  });
+});
+
+describe('Bedrock batch output through the files route (#343 regressions)', () => {
+  const ARN =
+    'arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/ab12cd34ef56';
+  const UUID = '0b6a3c1e-5f0d-4a8e-9c47-2d1f3e4a5b6c';
+  const INPUT = 's3://shared/in-1.jsonl';
+  const OUT_FOLDER = `s3://shared/${UUID}/`;
+  const OUT_FILE = `${OUT_FOLDER}ab12cd34ef56/in-1.jsonl.out`;
+  const MANIFEST = `${OUT_FOLDER}ab12cd34ef56/manifest.json.out`;
+  const enc = encodeURIComponent;
+
+  const withBedrock = () =>
+    virtualKeyCollector((body) => {
+      const r: any = resolutionFor(body.key);
+      r.credentials = [
+        {
+          id: '01900000-0000-7000-8000-0000000000c2',
+          provider: 'bedrock',
+          label: 'bedrock',
+          key_fingerprint: sha16('aws'),
+          api_key: 'AKIAEXAMPLE:secret',
+        },
+      ];
+      return json(r);
+    });
+  const bedrock = (key: string, path: string) =>
+    app.request(path, {
+      headers: as(key, {
+        'x-portkey-provider': 'bedrock',
+        'x-portkey-aws-region': 'us-east-1',
+      }),
+    });
+  const job = (outputUri: string) => ({
+    jobArn: ARN,
+    jobName: 'j',
+    modelId: 'anthropic.claude-3-haiku',
+    status: 'Completed',
+    submitTime: '2026-12-15T10:00:00Z',
+    endTime: '2026-12-15T11:00:00Z',
+    lastModifiedTime: '2026-12-15T11:00:00Z',
+    jobExpirationTime: '2026-12-16T10:00:00Z',
+    inputDataConfig: { s3InputDataConfig: { s3Uri: INPUT } },
+    outputDataConfig: { s3OutputDataConfig: { s3Uri: outputUri } },
+  });
+
+  test('the owner reads the output of its pinned batch folder via /v1/files/{id}/content', async () => {
+    withBedrock();
+    objectOwners.set(enc(ARN), A);
+    upstream(/bedrock\.us-east-1\.amazonaws\.com\/model-invocation-job\//, () =>
+      json(job(OUT_FOLDER))
+    );
+    const res = await bedrock(KEY_A, `/v1/batches/${enc(ARN)}`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as any).output_file_id).toBe(enc(OUT_FOLDER));
+    // The exact files are A's; the folder never is.
+    expect(objectOwners.get(enc(OUT_FILE))).toBe(A);
+    expect(objectOwners.get(enc(MANIFEST))).toBe(A);
+    expect(objectOwners.has(enc(OUT_FOLDER))).toBe(false);
+
+    upstream(
+      /shared\.s3\.us-east-1\.amazonaws\.com\//,
+      () =>
+        new Response('{"recordId":"1"}\n', {
+          headers: { 'content-type': 'application/octet-stream' },
+        })
+    );
+    const before = upstreamCalls.length;
+    const content = await bedrock(KEY_A, `/v1/files/${enc(OUT_FILE)}/content`);
+    expect(content.status).toBe(200);
+    expect(upstreamCalls.length).toBe(before + 1);
+    expect(upstreamCalls[upstreamCalls.length - 1].url).toContain(
+      `/${UUID}/ab12cd34ef56/in-1.jsonl.out`
+    );
+
+    // Another key gets 404 for the file and the folder; nobody may use
+    // the folder as a reference.
+    const calls = upstreamCalls.length;
+    expect(
+      (await bedrock(KEY_B, `/v1/files/${enc(OUT_FILE)}/content`)).status
+    ).toBe(404);
+    expect(
+      (await bedrock(KEY_A, `/v1/files/${enc(OUT_FOLDER)}/content`)).status
+    ).toBe(404);
+    const asRef = await post(
+      app,
+      '/v1/batches',
+      {
+        input_file_id: enc(OUT_FOLDER),
+        endpoint: '/v1/chat/completions',
+        completion_window: '24h',
+      },
+      as(KEY_A)
+    );
+    expect(asRef.status).toBe(400);
+    expect(await errorCode(asRef)).toBe(
+      'virtual_key_object_prefix_not_allowed'
+    );
+    expect(upstreamCalls.length).toBe(calls);
+  });
+
+  test('a shared or caller-chosen output folder records nothing', async () => {
+    withBedrock();
+    objectOwners.set(enc(ARN), A);
+    for (const folder of [
+      's3://shared/',
+      's3://shared/out/',
+      `s3://other/${UUID}/`,
+      `s3://shared/x/${UUID}/`,
+    ]) {
+      upstream(
+        /bedrock\.us-east-1\.amazonaws\.com\/model-invocation-job\//,
+        () => json(job(folder))
+      );
+      expect((await bedrock(KEY_A, `/v1/batches/${enc(ARN)}`)).status).toBe(
+        200
+      );
+    }
+    expect([...objectOwners.keys()]).toEqual([enc(ARN)]);
+  });
+
+  test('another key’s batch records nothing, even read by the pool key', async () => {
+    withBedrock();
+    objectOwners.set(enc(ARN), B);
+    upstream(/bedrock\.us-east-1\.amazonaws\.com\/model-invocation-job\//, () =>
+      json(job(OUT_FOLDER))
+    );
+    expect((await bedrock(KEY_A, `/v1/batches/${enc(ARN)}`)).status).toBe(404);
+    expect((await bedrock(KEY_ADMIN, `/v1/batches/${enc(ARN)}`)).status).toBe(
+      200
+    );
+    expect(objectOwners.has(enc(OUT_FILE))).toBe(false);
+  });
+
+  test('file ids with encoded separators stay refused unless they are a whole storage URI', async () => {
+    for (const path of [
+      '/v1/files/a%2Fb',
+      `/v1/files/${enc('s3://shared/../x')}/content`,
+      `/v1/files/${enc('s3://shared/content/x.out')}/content`,
+      `/v1/files/file-1%2F${enc('s3://shared/x')}`,
+    ]) {
+      const res = await get(path, KEY_A);
+      expect(res.status).toBe(400);
+      expect(await errorCode(res)).toBe('virtual_key_object_path_invalid');
+    }
+    expect(upstreamCalls).toHaveLength(0);
+  });
+});

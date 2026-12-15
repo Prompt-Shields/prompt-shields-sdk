@@ -44,10 +44,13 @@
  *   so is an `audio/*` body outside `/v1/audio/*`.
  * - Routes that cannot be isolated are refused (403): provider admin APIs
  *   (`organization(s)`), `realtime/*` (sessions and client secrets mint
- *   provider credentials that work without the gateway), and every path
- *   under another API version (Gemini `v1beta/...`) but model calls.
- * - Ambiguous paths (encoded `.`, `\` or, outside batches, `/`, dot
- *   segments, `/v1/proxy` anywhere but the start) on these routes: 400.
+ *   provider credentials that work without the gateway), every path
+ *   under another API version (Gemini `v1beta/...`) but model calls, and
+ *   every Vertex AI `projects/...` path but model calls (objectShapes.ts).
+ * - Ambiguous paths (encoded `.`, `\` or `/` other than in a batch id or
+ *   an encoded storage URI file id, dot segments, `/v1/proxy` anywhere but
+ *   the start) on these routes, and encoded `/` or `\` under `projects/`:
+ *   400.
  * - The collector unreachable when an owner must be read: 503 (fail closed).
  *
  * A key with `object_scope: pool` (the pool's admin key) skips every check
@@ -76,6 +79,11 @@ import {
   ObjectOwnerStore,
   ObjectRecord,
 } from './objectStore';
+import {
+  encodedStorageFileId,
+  pinnedBedrockBatchOutputs,
+  vertexModelCall,
+} from './objectShapes';
 
 export const OBJECT_SCOPE_POOL = 'pool';
 export const UNRECORDED_HEADER = 'x-ps-virtual-key-object';
@@ -235,28 +243,33 @@ export function classifyObjectRoute(
       ? NONE
       : REFUSE;
   // Vertex AI native resources (`projects/{p}/locations/{l}/...`: caches,
-  // batch prediction and tuning jobs, RAG corpora, endpoints, ...) are not
-  // recorded either: only publisher model calls pass.
-  if (lower[0] === 'projects')
-    return m === 'POST' &&
-      lower.length === 8 &&
-      lower[2] === 'locations' &&
-      lower[4] === 'publishers' &&
-      lower[6] === 'models' &&
-      VERSIONED_MODEL_CALL.test(lower[7])
-      ? NONE
-      : REFUSE;
+  // batch prediction and tuning jobs, RAG corpora, tuned endpoints, ...)
+  // are not recorded either: only model calls pass (objectShapes.ts), on a
+  // path the provider cannot split differently.
+  if (lower[0] === 'projects') {
+    if (/%2f|%5c|\\/i.test(rest)) return INVALID;
+    return vertexModelCall(m, lower) ? NONE : REFUSE;
+  }
   const family = FAMILIES.find((f) => startsWith(lower, f.path));
   if (!family) return NONE;
   if (family.methods && !family.methods.includes(m)) return NONE;
   // On an object route, only the ids are compared, so nothing may make the
   // provider read the path differently from how it is split here.
+  const raw = stripVersion(rest.split('/').filter(Boolean)).segs;
+  // Bedrock / Vertex AI file ids are encoded storage URIs: only the id
+  // segment may hold an encoded `/`, and only as one (objectShapes.ts).
+  const slashed = (s: string, i: number) =>
+    /%2f/i.test(s) &&
+    !(
+      family.type === 'file' &&
+      i === family.path.length &&
+      encodedStorageFileId(s)
+    );
   if (
     /%2e|%5c|\\/i.test(rest) ||
-    (!family.encodedSlashIds && /%2f/i.test(rest))
+    (!family.encodedSlashIds && raw.some(slashed))
   )
     return INVALID;
-  const raw = stripVersion(rest.split('/').filter(Boolean)).segs;
   if (
     !startsWith(
       raw.map((s) => decodeSegment(s).toLowerCase()),
@@ -591,6 +604,9 @@ function derived(type: string, o: any): ObjectRecord[] {
   };
   if (type === 'batch') {
     add(o.output_file_id, 'file');
+    // A Bedrock batch's pinned per-job folder: its exact output files.
+    if (typeof o.output_file_id === 'string' && isPrefixId(o.output_file_id))
+      pinnedBedrockBatchOutputs(o).forEach((id) => add(id, 'file'));
     add(o.error_file_id, 'file');
   } else if (type === 'fine_tuning.job') {
     if (Array.isArray(o.result_files))

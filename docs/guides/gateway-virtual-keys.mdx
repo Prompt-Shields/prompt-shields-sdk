@@ -333,6 +333,15 @@ The gateway keeps them private to the key that created them (unless
   the caller's choice (`x-portkey-aws-s3-bucket`,
   `x-portkey-vertex-storage-bucket-name`): a key can write into any bucket
   the pool credential reaches, though not read another key's files there.
+  The batch's `output_file_id` is that folder, which stays unrecorded (a
+  folder is never an object id). When the owner retrieves or lists the
+  batch, the files Bedrock writes in it,
+  `<folder><job id>/<input file name>.out` and
+  `<folder><job id>/manifest.json.out`, are recorded as the owner's, so
+  both `GET /v1/batches/{id}/output` and
+  `GET /v1/files/{encoded S3 URI}/content` work for the owner (404 for
+  other keys). Only a folder of exactly that per-job shape counts; for any
+  other output folder nothing is recorded.
 - **Content types.** An `audio*` body outside `/v1/audio/*`, or a body
   with a `Content-Encoding`, is refused (400
   `virtual_key_object_content_type_not_allowed`).
@@ -345,11 +354,18 @@ The gateway keeps them private to the key that created them (unless
   recorded, except model calls (`models/{model}:generateContent`,
   `:streamGenerateContent`, `:countTokens`), and every Vertex AI native
   resource path (`projects/{p}/locations/{l}/...`: caches, batch
-  prediction and tuning jobs, RAG corpora, endpoints, ...) except
-  `publishers/{publisher}/models/{model}` with those same calls.
-- **Ambiguous paths** on these routes (encoded `.`, `\` or, outside
-  batches, `/`; `.` or `..` segments; `/v1/proxy` other than at the start):
-  400 `virtual_key_object_path_invalid`.
+  prediction and tuning jobs, RAG corpora, tuned endpoints, ...) except
+  these model calls, by POST and with nothing after them:
+  `publishers/{publisher}/models/{model}` with `:generateContent`,
+  `:streamGenerateContent`, `:countTokens`, `:rawPredict`,
+  `:streamRawPredict` (Claude on Vertex AI) or `:predict` (embeddings), and
+  the OpenAI-compatible `endpoints/openapi/chat/completions`. Their bodies
+  are checked for references like any other call.
+- **Ambiguous paths**: 400 `virtual_key_object_path_invalid`. On these
+  routes: an encoded `.`, `\` or `/` (except in a batch id, or in a file id
+  that is a whole encoded `s3://` / `gs://` URI without `/content` in it),
+  `.` or `..` segments, `/v1/proxy` other than at the start. Under
+  `projects/`: an encoded `/` or `\`, or `.` / `..` segments.
 
 Covered: files, batches, responses, fine-tuning jobs and checkpoints,
 stored chat completions, vector stores, assistants, threads, conversations,
