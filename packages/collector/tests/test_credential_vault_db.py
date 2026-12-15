@@ -1030,9 +1030,12 @@ async def test_migration_044_upgrade_and_downgrade(env):
     m063 = _load_migration("063_cost_reconciliation_acks.py")
     # 081 (#343) adds virtual_key_objects, which references virtual_keys.
     m081 = _load_migration("081_virtual_key_objects.py")
+    # 083 (#343) drops 081's cascading key and adds an index.
+    m083 = _load_migration("083_virtual_key_object_lifecycle.py")
 
     # The test schema comes from the models; let the migration build it.
     async with engine.begin() as conn:
+        await conn.run_sync(run, m083.downgrade)
         await conn.run_sync(run, m081.downgrade)
         await conn.run_sync(run, m070.downgrade)
         await conn.run_sync(run, m063.downgrade)
@@ -1047,6 +1050,7 @@ async def test_migration_044_upgrade_and_downgrade(env):
         await conn.run_sync(run, m063.upgrade)
         await conn.run_sync(run, m070.upgrade)
         await conn.run_sync(run, m081.upgrade)
+        await conn.run_sync(run, m083.upgrade)
         policies = (
             await conn.execute(
                 text("SELECT policyname FROM pg_policies WHERE tablename = 'inference_credentials'")

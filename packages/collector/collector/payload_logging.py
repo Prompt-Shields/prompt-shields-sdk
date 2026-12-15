@@ -621,7 +621,10 @@ async def _tenant_for_update(db: AsyncSession, tenant_id: UUID) -> Tenant:
         await db.execute(
             select(Tenant)
             .where(Tenant.id == tenant_id)
-            .with_for_update()
+            # FOR NO KEY UPDATE: serializes the settings writers without
+            # blocking inserts whose foreign key needs KEY SHARE on the row
+            # (webhook deliveries written under the audit chain lock).
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
