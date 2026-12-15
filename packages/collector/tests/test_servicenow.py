@@ -370,6 +370,28 @@ class Fakes:
         # reporting) a CI of the sent class under another class.
         self.reverse_ire = False
         self.reclassify: dict[str, str] = {}
+        # Table dictionary (class -> parent) and CI Identifiers (class ->
+        # (sys_id, independent, [(attributes, priority, active)])) for the
+        # model_class preflight, and tables the integration user cannot
+        # read (403). Illustrative, not taken from an instance.
+        self.db_objects: dict[str, str] = {
+            "cmdb_ci": "cmdb",
+            "cmdb": "",
+            "cmdb_ci_ai_model_deployment": "cmdb_ci",
+        }
+        self.identifiers: dict[str, tuple[str, bool, list]] = {
+            "cmdb_ci_ai_model_deployment": (
+                "e" * 32,
+                True,
+                [("correlation_id", "100", True)],
+            )
+        }
+        self.unreadable: set[str] = set()
+        # Records that drift after IRE answered: (asset sys_id, field) ->
+        # value, (asset sys_id, key) -> value, and keys the CI carries from
+        # earlier runs.
+        self.drift_references: dict[tuple[str, str], str] = {}
+        self.drift_key_values: dict[tuple[str, str], str | None] = {}
 
     def partner(self, r: httpx.Request) -> httpx.Response:
         self.partner_requests.append(r)
@@ -479,18 +501,74 @@ class Fakes:
         p = r.url.params
         assert p["sysparm_exclude_reference_link"] == "true"
         query = p["sysparm_query"]
+        if table in self.unreadable:
+            return httpx.Response(403, text=f"denied {CLIENT_SECRET}")
         if table == "cmdb_ci":
             assert query.startswith("sys_idIN") and "^" not in query
-            assert p["sysparm_fields"] == "sys_id,sys_class_name,correlation_id"
+            fields = p["sysparm_fields"].split(",")
+            assert fields[:3] == ["sys_id", "sys_class_name", "correlation_id"]
             wanted = set(query.removeprefix("sys_idIN").split(","))
             rows = []
             for (cls, ident), values in self.cmdb.items():
                 ref = values.get("correlation_id")
                 sys_id = hashlib.md5(f"{cls}|{ident}".encode()).hexdigest()
                 if ref and sys_id in wanted and ref not in self.hidden_cis:
-                    rows.append(
-                        {"sys_id": sys_id, "sys_class_name": cls, "correlation_id": ref}
-                    )
+                    row = {"sys_id": sys_id, "sys_class_name": cls, "correlation_id": ref}
+                    for f in fields[3:]:
+                        row[f] = self.drift_references.get(
+                            (sys_id, f), self.references.get((sys_id, f), "")
+                        )
+                    rows.append(row)
+        elif table == "cmn_department":
+            assert query.startswith("sys_idIN")
+            assert p["sysparm_fields"] == "sys_id,name"
+            wanted = set(query.removeprefix("sys_idIN").split(","))
+            rows = []
+            for (cls, ident), values in self.cmdb.items():
+                sys_id = hashlib.md5(f"{cls}|{ident}".encode()).hexdigest()
+                if cls == table and sys_id in wanted and ident not in self.hidden_cis:
+                    rows.append({"sys_id": sys_id, "name": values["name"]})
+        elif table == "cmdb_key_value":
+            assert p["sysparm_fields"] == "configuration_item,key,value"
+            cis, prefix = query.split("^")
+            assert prefix == "keySTARTSWITHpromptshields:risk:"
+            wanted = set(cis.removeprefix("configuration_itemIN").split(","))
+            kv = {**self.key_values, **self.drift_key_values}
+            rows = [
+                {"configuration_item": ci, "key": k, "value": v}
+                for (ci, k), v in sorted(kv.items())
+                if ci in wanted and v is not None
+            ]
+        elif table == "sys_db_object":
+            assert p["sysparm_fields"] == "name,super_class.name"
+            name = query.removeprefix("name=")
+            rows = (
+                [{"name": name, "super_class.name": self.db_objects[name]}]
+                if name in self.db_objects
+                else []
+            )
+        elif table == "cmdb_identifier":
+            assert p["sysparm_fields"] == "sys_id,applies_to,active,independent"
+            classes = query.removeprefix("applies_toIN").split(",")
+            rows = [
+                {
+                    "sys_id": self.identifiers[c][0],
+                    "applies_to": c,
+                    "active": "true",
+                    "independent": str(self.identifiers[c][1]).lower(),
+                }
+                for c in classes
+                if c in self.identifiers
+            ]
+        elif table == "cmdb_identifier_entry":
+            assert p["sysparm_fields"] == "attributes,priority,active"
+            ident = query.removeprefix("identifier=")
+            rows = [
+                {"attributes": a, "priority": pr, "active": str(act).lower()}
+                for sys_id, _, entries in self.identifiers.values()
+                if sys_id == ident
+                for a, pr, act in entries
+            ]
         elif table == "cmdb_rel_ci":
             assert p["sysparm_fields"] == "parent,child,type.name"
             parents, children = query.split("^")
@@ -1300,24 +1378,30 @@ async def test_verify_reads_cis_and_relations_back():
     settings = _settings(data_system_class="cmdb_ci_appl", **BU_OPTS)
     out = await sn.sync_servicenow(db, TENANT, verify=True, **fakes.kwargs(settings))
     assert out["status"] == "ok", out
-    # 2 assets, 2 vendors, 1 system; 2 vendor and 1 flow relation. The
-    # business unit record is not a CI and is not read back.
+    # 2 assets, 2 vendors, 1 system; 2 vendor and 1 flow relation; the
+    # business unit record (not a CI, read from its own table) and the two
+    # asset CIs' department references to it.
     assert out["verification"] == {
-        "checked": 8,
-        "found": 8,
+        "checked": 11,
+        "found": 11,
         "missing_count": 0,
         "missing": [],
         "reclassified_count": 0,
         "reclassified": [],
         "cis_checked": 5,
         "relations_checked": 3,
+        "business_units_checked": 1,
+        "business_unit_references_checked": 2,
     }
     tables = [r.url.path.rsplit("/", 1)[-1] for r in fakes.table_requests]
-    assert tables == ["cmdb_ci", "cmdb_rel_ci"]
+    assert tables == ["cmdb_ci", "cmdb_rel_ci", "cmn_department"]
+    assert fakes.table_requests[0].url.params["sysparm_fields"] == (
+        "sys_id,sys_class_name,correlation_id,department"
+    )
     # Reads only.
     assert {r.method for r in fakes.table_requests} == {"GET"}
     state = db.tenant.settings["connectors"]["servicenow"]
-    assert state["last_verification"]["found"] == 8 and state["cursor"]
+    assert state["last_verification"]["found"] == 11 and state["cursor"]
 
 
 async def test_verify_follows_the_tenant_setting():
@@ -1466,7 +1550,7 @@ async def test_verify_does_not_depend_on_the_order_of_ire_answers():
     out = await sn.sync_servicenow(db, TENANT, verify=True, **fakes.kwargs(settings))
     assert out["status"] == "ok", out
     v = out["verification"]
-    assert (v["found"], v["missing_count"], v["reclassified_count"]) == (8, 0, 0)
+    assert (v["found"], v["missing_count"], v["reclassified_count"]) == (11, 0, 0)
 
 
 async def test_reclassified_ci_is_reported_not_failed():
@@ -1900,6 +1984,9 @@ async def test_recorded_responses_round_trip_with_models():
         if table == "cmdb_ci":
             query = r.url.params["sysparm_query"].removeprefix("sys_idIN")
             assert len(query.split(",")) == 3
+        if table == "sys_db_object":
+            name = r.url.params["sysparm_query"].removeprefix("name=")
+            return httpx.Response(200, json=_fixture(f"table_sys_db_object_{name}.json"))
         return httpx.Response(200, json=_fixture(f"table_{table}_models.json"))
 
     kw = fakes.kwargs(_settings(model_class=MODEL_CLASS))
@@ -1908,6 +1995,13 @@ async def test_recorded_responses_round_trip_with_models():
     assert out["status"] == "ok", out
     assert out["operations"] == {"INSERT": 1, "NO_CHANGE": 2}
     assert out["verification"]["found"] == 6
+    pre = out["preflight"]["model_class"]
+    assert pre["extends"] == ["cmdb_ci", "cmdb"]
+    assert pre["identification_rule"]["entries"] == [
+        {"attributes": ["correlation_id"], "priority": 100, "active": True},
+        {"attributes": ["name", "model_id"], "priority": 200, "active": False},
+    ]
+    assert pre["identification_rule"]["on_correlation_id"] is True
     assert [i["className"] for i in sent[0]["items"]] == [
         "cmdb_ci_function_ai",
         "cmdb_ci_service",
@@ -1940,3 +2034,401 @@ async def test_status_shows_model_class(monkeypatch):
     assert out["model_class"] == MODEL_CLASS
     assert out["known_subclasses"] == {"cmdb_ci_function_ai": ["u_ai"]}
     assert CLIENT_SECRET not in json.dumps(out) and PARTNER_KEY not in json.dumps(out)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Read-back of business unit records and risk key values
+# ──────────────────────────────────────────────────────────────────────
+
+
+def _sys_id(cls: str, ident: str) -> str:
+    """The fake instance's sys_id of a record (see Fakes._ire)."""
+    return hashlib.md5(f"{cls}|{ident}".encode()).hexdigest()
+
+
+ASSET_CLASS = "cmdb_ci_function_ai"
+RISK_KEY = "promptshields:risk:EU_AI_ACT:high_risk_annex_iii"
+BU_RISK = {"push_risk_mappings": True, **BU_OPTS}
+
+
+async def test_verify_reads_back_business_units_and_risk_key_values():
+    db = FakeSession()
+    fakes = Fakes(assets=[_asset(A1), _asset(A2, business_unit="Finance")])
+    fakes.risks = {A1: [RISK]}
+    settings = _settings(**BU_RISK)
+    out = await sn.sync_servicenow(db, TENANT, verify=True, **fakes.kwargs(settings))
+    assert out["status"] == "ok", out
+    v = out["verification"]
+    # 3 CIs + 2 relations, 2 departments + 2 references, 1 risk entry.
+    assert (v["checked"], v["found"], v["missing_count"]) == (10, 10, 0)
+    assert v["business_units_checked"] == 2
+    assert v["business_unit_references_checked"] == 2
+    assert v["risk_entries_checked"] == 1
+    assert v["stale_risk_keys_count"] == 0 and v["stale_risk_keys"] == []
+    tables = [r.url.path.rsplit("/", 1)[-1] for r in fakes.table_requests]
+    assert tables == ["cmdb_ci", "cmdb_rel_ci", "cmn_department", "cmdb_key_value"]
+    # Business unit records are looked up by the sys_ids IRE returned, not
+    # by name; key values by the asset CIs found.
+    dept = fakes.table_requests[2].url.params["sysparm_query"]
+    assert set(dept.removeprefix("sys_idIN").split(",")) == {
+        _sys_id("cmn_department", "Customer Care"),
+        _sys_id("cmn_department", "Finance"),
+    }
+    kv = fakes.table_requests[3].url.params["sysparm_query"]
+    cis = kv.split("^")[0].removeprefix("configuration_itemIN").split(",")
+    assert set(cis) == {
+        _sys_id(ASSET_CLASS, f"promptshields:asset:{A1}"),
+        _sys_id(ASSET_CLASS, f"promptshields:asset:{A2}"),
+    }
+    assert {r.method for r in fakes.table_requests} == {"GET"}
+
+
+async def test_business_unit_reference_drift_fails_and_keeps_cursor():
+    db = FakeSession()
+    fakes = Fakes()
+    a1 = _sys_id(ASSET_CLASS, f"promptshields:asset:{A1}")
+    fakes.drift_references = {(a1, "department"): "f" * 32}
+    out = await sn.sync_servicenow(
+        db, TENANT, verify=True, **fakes.kwargs(_settings(**BU_OPTS))
+    )
+    assert out["status"] == "error"
+    assert out["verification"]["missing"] == [
+        f"promptshields:asset:{A1} department -> "
+        + "promptshields:business-unit:Customer Care"
+    ]
+    assert "cursor" not in db.tenant.settings["connectors"]["servicenow"]
+
+
+async def test_missing_business_unit_record_fails_with_its_references():
+    db = FakeSession()
+    fakes = Fakes(assets=[_asset(A1), _asset(A2)])
+    fakes.hidden_cis = {"Customer Care"}
+    out = await sn.sync_servicenow(
+        db, TENANT, verify=True, **fakes.kwargs(_settings(**BU_OPTS))
+    )
+    assert out["status"] == "error"
+    v = out["verification"]
+    assert v["missing"][0] == "promptshields:business-unit:Customer Care"
+    assert v["missing_count"] == 3  # the record and both references
+
+
+async def test_business_unit_names_compare_case_insensitively():
+    expected = sn.Expected()
+    conn = _connection(
+        username="u",
+        password=PASSWORD,
+        oauth_client_id=None,
+        oauth_client_secret=None,
+        **BU_OPTS,
+    )
+    payload = sn.build_payload([_asset(A1, business_unit="Customer  Care")], conn)
+    sn.add_business_units_and_risks(
+        payload, sn.assets_by_ref([_asset(A1, business_unit="Customer  Care")]), {}, conn
+    )
+    asset_id, vendor_id, dept_id = "a" * 32, "b" * 32, "c" * 32
+    expected.add(
+        payload,
+        [(ASSET_CLASS, asset_id), ("cmdb_ci_service", vendor_id), ("cmn_department", dept_id)],
+        conn,
+    )
+
+    def table(r: httpx.Request) -> httpx.Response:
+        name = r.url.path.rsplit("/", 1)[-1]
+        rows = {
+            "cmdb_ci": [
+                {
+                    "sys_id": asset_id,
+                    "sys_class_name": ASSET_CLASS,
+                    "correlation_id": f"promptshields:asset:{A1}",
+                    "department": dept_id,
+                },
+                {
+                    "sys_id": vendor_id,
+                    "sys_class_name": "cmdb_ci_service",
+                    "correlation_id": "promptshields:provider:openai",
+                    "department": "",
+                },
+            ],
+            "cmdb_rel_ci": [
+                {"parent": asset_id, "child": vendor_id, "type.name": sn.RELATION_TYPE}
+            ],
+            # The instance kept the department's own spelling.
+            "cmn_department": [{"sys_id": dept_id, "name": "customer care"}],
+        }[name]
+        return httpx.Response(200, json={"result": rows})
+
+    client = sn.ServiceNowClient(
+        conn, transport=httpx.MockTransport(table), resolver=_public, sleep=_no_sleep
+    )
+    async with client:
+        out = await client.verify(expected)
+    assert out["missing_count"] == 0 and out["business_units_checked"] == 1
+
+
+async def test_risk_key_value_drift_and_loss_fail_verification():
+    db = FakeSession()
+    fakes = Fakes(assets=[_asset(A1), _asset(A2)])
+    other = {**RISK, "framework": "NIST_AI_RMF", "risk_category": "privacy"}
+    fakes.risks = {A1: [RISK], A2: [other]}
+    a1 = _sys_id(ASSET_CLASS, f"promptshields:asset:{A1}")
+    a2 = _sys_id(ASSET_CLASS, f"promptshields:asset:{A2}")
+    nist = "promptshields:risk:NIST_AI_RMF:privacy"
+    # A1's level was changed in ServiceNow (to a value that is not a
+    # level: not echoed), A2's entry was removed.
+    fakes.drift_key_values = {(a1, RISK_KEY): f"x {CLIENT_SECRET}", (a2, nist): None}
+    settings = _settings(push_risk_mappings=True)
+    out = await sn.sync_servicenow(db, TENANT, verify=True, **fakes.kwargs(settings))
+    assert out["status"] == "error"
+    v = out["verification"]
+    assert v["missing"] == [
+        f"promptshields:asset:{A1} {RISK_KEY} (value ?, sent high)",
+        f"promptshields:asset:{A2} {nist}",
+    ]
+    assert v["risk_entries_checked"] == 2
+    assert CLIENT_SECRET not in json.dumps(out) + json.dumps(db.tenant.settings)
+    assert "cursor" not in db.tenant.settings["connectors"]["servicenow"]
+
+
+async def test_stale_risk_keys_are_reported_not_failed():
+    db = FakeSession()
+    fakes = Fakes(assets=[_asset(A1), _asset(A2)])
+    # A1 has no confirmed mapping any more; its key from an earlier run is
+    # still on the CI (the connector never deletes), and A2 carries one key
+    # whose text is not safe to echo.
+    a1 = _sys_id(ASSET_CLASS, f"promptshields:asset:{A1}")
+    a2 = _sys_id(ASSET_CLASS, f"promptshields:asset:{A2}")
+    fakes.drift_key_values = {
+        (a1, RISK_KEY): "high",
+        (a2, "promptshields:risk:<script>"): "low",
+    }
+    settings = _settings(push_risk_mappings=True)
+    out = await sn.sync_servicenow(db, TENANT, verify=True, **fakes.kwargs(settings))
+    assert out["status"] == "ok", out
+    v = out["verification"]
+    assert v["missing_count"] == 0 and v["risk_entries_checked"] == 0
+    assert v["stale_risk_keys_count"] == 2
+    assert sorted(v["stale_risk_keys"]) == sorted(
+        [f"promptshields:asset:{A1} {RISK_KEY}", f"promptshields:asset:{A2} ?"]
+    )
+
+
+async def test_incremental_read_back_covers_only_the_changed_assets():
+    db = FakeSession()
+    fakes = Fakes(assets=[_asset(A1), _asset(A2, business_unit="Finance")])
+    fakes.risks = {A1: [RISK], A2: [RISK]}
+    settings = _settings(**BU_RISK)
+    out = await sn.sync_servicenow(db, TENANT, **fakes.kwargs(settings))
+    assert out["status"] == "ok" and fakes.table_requests == []
+    fakes.changes = [
+        {"asset": _asset(A2, business_unit="Finance"), "changed_at": "2026-10-16T00:00:00Z"}
+    ]
+    out = await sn.sync_servicenow(db, TENANT, verify=True, **fakes.kwargs(settings))
+    assert out["status"] == "ok" and out["mode"] == "incremental", out
+    v = out["verification"]
+    assert (v["business_units_checked"], v["risk_entries_checked"]) == (1, 1)
+    queries = {
+        r.url.path.rsplit("/", 1)[-1]: r.url.params["sysparm_query"]
+        for r in fakes.table_requests
+    }
+    assert queries["cmn_department"] == "sys_idIN" + _sys_id("cmn_department", "Finance")
+    a2 = _sys_id(ASSET_CLASS, f"promptshields:asset:{A2}")
+    assert queries["cmdb_key_value"].startswith(f"configuration_itemIN{a2}^")
+
+
+async def test_verify_without_business_units_or_risks_reads_no_extra_tables():
+    fakes = Fakes()
+    out = await sn.sync_servicenow(FakeSession(), TENANT, verify=True, **fakes.kwargs())
+    assert out["status"] == "ok"
+    assert "business_units_checked" not in out["verification"]
+    assert "risk_entries_checked" not in out["verification"]
+    tables = [r.url.path.rsplit("/", 1)[-1] for r in fakes.table_requests]
+    assert tables == ["cmdb_ci", "cmdb_rel_ci"]
+    assert fakes.table_requests[0].url.params["sysparm_fields"] == (
+        "sys_id,sys_class_name,correlation_id"
+    )
+
+
+async def test_query_table_refuses_tables_it_does_not_need():
+    async with _basic_client(httpx.MockTransport(lambda r: httpx.Response(200))) as c:
+        with pytest.raises(sn.ConnectorError, match="unexpected table"):
+            await c.query_table("sys_user", "", ["sys_id"], "x")
+        # The business unit table is only readable when configured.
+        with pytest.raises(sn.ConnectorError, match="unexpected table"):
+            await c.query_table("cmn_department", "", ["sys_id"], "x")
+
+
+async def test_recorded_responses_round_trip_with_business_units_and_risks():
+    db = FakeSession()
+    fakes = Fakes()
+    fakes.risks = {A1: [RISK]}
+    seen: list[str] = []
+
+    def servicenow(r: httpx.Request) -> httpx.Response:
+        if r.url.path == sn.TOKEN_PATH:
+            return httpx.Response(
+                200, json={"access_token": BEARER, "expires_in": 1800}
+            )
+        if r.url.path == sn.IRE_PATH:
+            payload = json.loads(r.content)
+            assert [i["className"] for i in payload["items"]] == [
+                ASSET_CLASS,
+                "cmdb_ci_service",
+                "cmn_department",
+            ]
+            return httpx.Response(201, json=_fixture("identifyreconcile_bu_risk.json"))
+        table = r.url.path.rsplit("/", 1)[-1]
+        seen.append(table)
+        return httpx.Response(200, json=_fixture(f"table_{table}_bu_risk.json"))
+
+    kw = fakes.kwargs(_settings(**BU_RISK))
+    kw["servicenow_transport"] = httpx.MockTransport(servicenow)
+    out = await sn.sync_servicenow(db, TENANT, verify=True, **kw)
+    assert out["status"] == "ok", out
+    v = out["verification"]
+    # 2 CIs + 1 relation, 1 department + 1 reference, 1 risk entry.
+    assert (v["checked"], v["found"]) == (6, 6)
+    # The fixture's second key value was not sent this run.
+    assert v["stale_risk_keys"] == [
+        f"promptshields:asset:{A1} promptshields:risk:NIST_AI_RMF:privacy"
+    ]
+    assert seen == ["cmdb_ci", "cmdb_rel_ci", "cmn_department", "cmdb_key_value"]
+
+
+# ──────────────────────────────────────────────────────────────────────
+# model_class preflight
+# ──────────────────────────────────────────────────────────────────────
+
+
+async def test_model_class_preflight_reports_the_identification_rule():
+    db = FakeSession()
+    fakes = Fakes()
+    out = await sn.sync_servicenow(
+        db, TENANT, **fakes.kwargs(_settings(model_class=MODEL_CLASS))
+    )
+    assert out["status"] == "ok", out
+    assert out["preflight"] == {
+        "model_class": {
+            "class": MODEL_CLASS,
+            "exists": True,
+            "extends": ["cmdb_ci", "cmdb"],
+            "identification_rule": {
+                "readable": True,
+                "found": True,
+                "applies_to": MODEL_CLASS,
+                "inherited": False,
+                "active": True,
+                "independent": True,
+                "entries": [
+                    {"attributes": ["correlation_id"], "priority": 100, "active": True}
+                ],
+                "on_correlation_id": True,
+            },
+        }
+    }
+    state = db.tenant.settings["connectors"]["servicenow"]
+    assert state["last_preflight"] == out["preflight"]
+    # Reads before the first write.
+    order = [r.url.path for r in fakes.sn_requests if r.url.path != sn.TOKEN_PATH]
+    assert order.index(sn.IRE_PATH) == len(order) - 1
+    assert order[0] == "/api/now/table/sys_db_object"
+
+
+async def test_missing_model_class_fails_before_anything_is_written():
+    db = FakeSession()
+    fakes = Fakes()
+    del fakes.db_objects[MODEL_CLASS]
+    out = await sn.sync_servicenow(
+        db, TENANT, **fakes.kwargs(_settings(model_class=MODEL_CLASS))
+    )
+    assert out["status"] == "error"
+    assert out["error"].startswith(
+        f"servicenow: model_class {MODEL_CLASS} does not exist on the instance"
+    )
+    assert fakes.payloads == []
+    state = db.tenant.settings["connectors"]["servicenow"]
+    assert "cursor" not in state and state["last_error"] == out["error"]
+
+
+async def test_model_class_outside_the_cmdb_fails():
+    fakes = Fakes()
+    fakes.db_objects.update({"u_ai_model": "sys_metadata", "sys_metadata": ""})
+    out = await sn.sync_servicenow(
+        FakeSession(), TENANT, **fakes.kwargs(_settings(model_class="u_ai_model"))
+    )
+    assert out["error"] == (
+        "servicenow: model_class u_ai_model is not a CMDB class "
+        "(it does not extend cmdb_ci)"
+    )
+    assert fakes.payloads == []
+
+
+async def test_unreadable_sys_db_object_fails_clearly_without_leaking():
+    db = FakeSession()
+    fakes = Fakes()
+    fakes.unreadable = {"sys_db_object"}
+    out = await sn.sync_servicenow(
+        db, TENANT, **fakes.kwargs(_settings(model_class=MODEL_CLASS))
+    )
+    assert out["status"] == "error"
+    assert out["error"] == (
+        f"servicenow: cannot check that model_class {MODEL_CLASS} exists "
+        "(model_class lookup returned HTTP 403); give the integration user "
+        'read access to sys_db_object, or set "check_model_class": false'
+    )
+    assert fakes.payloads == []
+    for secret in SECRETS:
+        assert secret not in json.dumps(out) + json.dumps(db.tenant.settings)
+
+
+async def test_check_model_class_false_skips_the_preflight():
+    fakes = Fakes()
+    fakes.unreadable = {"sys_db_object"}
+    settings = _settings(model_class=MODEL_CLASS, check_model_class=False)
+    out = await sn.sync_servicenow(FakeSession(), TENANT, **fakes.kwargs(settings))
+    assert out["status"] == "ok", out
+    assert "preflight" not in out and fakes.table_requests == []
+
+
+async def test_unreadable_identification_rule_is_reported_not_failed():
+    fakes = Fakes()
+    fakes.unreadable = {"cmdb_identifier"}
+    out = await sn.sync_servicenow(
+        FakeSession(), TENANT, **fakes.kwargs(_settings(model_class=MODEL_CLASS))
+    )
+    assert out["status"] == "ok", out
+    rule = out["preflight"]["model_class"]["identification_rule"]
+    assert rule == {"readable": False}
+
+
+async def test_inherited_rule_without_correlation_id_is_reported(caplog):
+    caplog.set_level(logging.WARNING)
+    fakes = Fakes()
+    fakes.identifiers = {
+        "cmdb_ci": ("d" * 32, False, [("name, serial_number", "100", True)])
+    }
+    out = await sn.sync_servicenow(
+        FakeSession(), TENANT, **fakes.kwargs(_settings(model_class=MODEL_CLASS))
+    )
+    assert out["status"] == "ok", out
+    rule = out["preflight"]["model_class"]["identification_rule"]
+    assert rule["applies_to"] == "cmdb_ci" and rule["inherited"] is True
+    assert rule["independent"] is False
+    assert rule["entries"] == [
+        {"attributes": ["name", "serial_number"], "priority": 100, "active": True}
+    ]
+    assert rule["on_correlation_id"] is False
+    assert "no active identifier entry on correlation_id" in caplog.text
+
+
+async def test_model_class_without_any_rule_is_reported():
+    fakes = Fakes()
+    fakes.identifiers = {}
+    out = await sn.sync_servicenow(
+        FakeSession(), TENANT, **fakes.kwargs(_settings(model_class=MODEL_CLASS))
+    )
+    rule = out["preflight"]["model_class"]["identification_rule"]
+    assert rule == {"readable": True, "found": False, "on_correlation_id": False}
+
+
+def test_check_model_class_is_on_by_default():
+    assert _connection().check_model_class is True
