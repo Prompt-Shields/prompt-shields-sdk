@@ -1,8 +1,8 @@
+import { customModelRef } from './customModels';
 import {
   classifyObjectRoute,
   collectRefs,
   isPrefixId,
-  fineTunedModelRef,
   MAX_REFS,
   objectIsolationEnabled,
   RefsUnverifiable,
@@ -481,8 +481,8 @@ describe('collectRefs', () => {
     expect(
       [...collectRefs({ cached_content: 'c1', ragCorpus: 'r1' })].sort()
     ).toEqual(['c1', 'r1']);
-    expect(fineTunedModelRef('gpt-4o')).toBeUndefined();
-    expect(fineTunedModelRef('gpt-35-turbo-0613.ft-b044a9d3')).toBe(
+    expect(customModelRef('gpt-4o')).toBeUndefined();
+    expect(customModelRef('gpt-35-turbo-0613.ft-b044a9d3')).toBe(
       'gpt-35-turbo-0613.ft-b044a9d3'
     );
   });

@@ -317,17 +317,28 @@ The gateway keeps them private to the key that created them (unless
   shape, case-insensitively and URL-decoded:
   - OpenAI `ft:...` and its `:ckpt-step-N` checkpoints, Azure OpenAI
     `<base>.ft-<id>` (a checkpoint belongs to its fine-tuned model);
-  - any AWS ARN other than a Bedrock `foundation-model/`,
-    `inference-profile/`, `application-inference-profile/` or prompt
-    router: `custom-model/`, `provisioned-model/`, `imported-model/`,
-    `custom-model-deployment/`, a SageMaker endpoint (Bedrock
+  - any AWS ARN other than a Bedrock `foundation-model/<id>`, a system
+    `inference-profile/<region>.<id>` or a `default-prompt-router/`:
+    `custom-model/`, `provisioned-model/`, `imported-model/`,
+    `custom-model-deployment/`, `application-inference-profile/` and
+    `prompt-router/` (made in the account; the gateway does not look up
+    which models they route to), a SageMaker endpoint (Bedrock
     Marketplace), ... An ARN anywhere else in a pass-through path is
     refused the same way;
+  - on Bedrock, also any model that is not a foundation model id
+    (`[<region>.]<vendor>.<model>[:<version>]`, for the vendors Bedrock
+    lists): a bare provisioned or imported model id or a custom model name
+    (which cannot hold a `.`). A model from a vendor the gateway does not
+    list yet answers 404 until it is added (or use a `pool` key);
   - Vertex AI endpoints (`endpoints.<id>` on the unified routes,
     `projects/.../endpoints/<id>`; compared as `vertex:endpoints/<id>`,
     without project or region) and Vertex AI model names other than a
     publisher model (`projects/.../models/<id>`).
 
+  A model key (`model`, `modelId`, `foundationModel`, ...) whose value is
+  not a string (an array, an object) is refused (400
+  `virtual_key_object_refs_unverified`), and so is a Bedrock
+  `foundationModel` that names another foundation model than `model`.
   The reference is compared as sent (or URL-decoded once): another region,
   account, partition, letter case or a double encoding of an owned ARN is
   not owned and answers 404. A model is recorded as the key's when an

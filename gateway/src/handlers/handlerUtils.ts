@@ -427,7 +427,9 @@ export async function tryPost(
     c,
     requestBody,
     providerOption.overrideParams,
-    targetModels(providerOption, requestBody)
+    targetModels(providerOption, requestBody),
+    undefined,
+    providerOption.provider
   );
   if (refsBlocked) return refsBlocked;
   const nameBlocked = uploadNameDenied(c, fn, providerOption);
