@@ -2719,7 +2719,7 @@ components:
         the event id is the alert id and `data.alert` the alert;
         `data.team`, `data.project` (id and name, or null) and
         `data.owners` (the team's owners, as in `spend.team_digest`) name
-        whom a team or project alert is for. It needs
+        whom a team, project or user alert is for. It needs
         `spend-alerts:read` and is not part of the default list either.
         `credential.expiring` reports an inference credential nearing its
         `expires_at` (by default 14 and 3 days ahead, one event per notice):
@@ -4071,7 +4071,9 @@ components:
             Rows changed per table (`ai_usage_events`; `usage_rollups`, the
             hourly and daily rollup rows, when the user's hash is known;
             `call_feedback`; `mcp_tool_usage`; `gateway_security_events`;
-            `trace_spans`; `call_payloads`); zeros on a repeat
+            `trace_spans`; `call_payloads`; `spend_alerts`, the user's spend
+            anomaly alerts, and `webhook_deliveries`, their webhook outbox
+            rows, deleted); zeros on a repeat
         audit_event_id:
           type: string
           format: uuid
@@ -5423,8 +5425,8 @@ components:
         Per-tenant spend anomaly thresholds, stored as
         `settings.spend_anomaly`. Every field is optional and falls back to
         its default. The detector compares a UTC day's spend per use case
-        (or asset), and with `team_project` also per team and per project,
-        with the EWMA mean and standard deviation of the `baseline_days`
+        (or asset), with `team_project` also per team and per project, and
+        with `per_user` also per end user, with the EWMA mean and standard deviation of the `baseline_days`
         days before it.
       properties:
         enabled:
@@ -5481,37 +5483,68 @@ components:
           minimum: 0
           default: 10
           description: A team or project day with less spend than this (USD) is not judged
+        per_user:
+          type: boolean
+          default: false
+          description: >-
+            Also judge each end user's spend, keyed by the salted user hash
+            on the events (never the id as sent), each against its own
+            baseline. User alerts are never suppressed by team or project
+            alerts and do not suppress them.
+        per_user_min_spend_usd:
+          type: number
+          minimum: 0
+          default: 10
+          description: A user day with less spend than this (USD) is not judged
+        per_user_max_users:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 100
+          description: >-
+            At most this many users, the day's biggest spenders, are judged
+            per tenant and day; the rest are counted, not judged
 
     SpendAlert:
       type: object
       description: >-
-        One UTC day whose spend for a use case, asset, team or project was
-        far above its EWMA baseline. Numbers only.
+        One UTC day whose spend for a use case, asset, team, project or end
+        user was far above its EWMA baseline. Numbers only, plus the salted
+        user hash for `user` alerts.
       properties:
         id:
           type: string
           format: uuid
         group_by:
           type: string
-          enum: [use_case, asset, team, project]
+          enum: [use_case, asset, team, project, user]
           description: >-
             `team` and `project` only when the tenant's `team_project`
-            setting is on. Treat unknown values as another grouping.
+            setting is on, `user` only when `per_user` is on. Treat unknown
+            values as another grouping.
         group_key:
           type: string
           description: >-
             The use case name (`(none)` for assets without one), the asset
-            id, the team id or the project id
+            id, the team id, the project id or the user hash
         team_id:
           type: [string, 'null']
           format: uuid
           description: >-
-            The team, for `team` alerts and for `project` alerts (the team
-            the project's spend was attributed to that day); null otherwise
+            The team, for `team` alerts, for `project` alerts (the team the
+            project's spend was attributed to that day) and for `user`
+            alerts (the team most of the user's spend that day was
+            attributed to, null if none); null otherwise
         project_id:
           type: [string, 'null']
           format: uuid
           description: The project, for `project` alerts; null otherwise
+        user_id_hash:
+          type: [string, 'null']
+          pattern: '^[0-9a-f]{64}$'
+          description: >-
+            The end user (the salted hash, as on usage events), for `user`
+            alerts; null otherwise. Erasing the user deletes their alerts.
         day:
           type: string
           format: date
@@ -5545,7 +5578,7 @@ components:
         created_at:
           type: string
           format: date-time
-      required: [id, group_by, group_key, team_id, project_id, day, observed_cost, baseline_cost, baseline_sigma,
+      required: [id, group_by, group_key, team_id, project_id, user_id_hash, day, observed_cost, baseline_cost, baseline_sigma,
                  z_score, threshold_sigma, history_days, severity, status, acknowledged_at,
                  acknowledged_by, created_at]
 
@@ -7604,19 +7637,25 @@ paths:
           in: query
           schema:
             type: string
-            enum: [use_case, asset, team, project]
+            enum: [use_case, asset, team, project, user]
         - name: team_id
           in: query
           schema:
             type: string
             format: uuid
-          description: Alerts about this team or one of its projects
+          description: Alerts about this team, one of its projects or one of its users
         - name: project_id
           in: query
           schema:
             type: string
             format: uuid
           description: Alerts about this project
+        - name: user_id_hash
+          in: query
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{64}$'
+          description: Alerts about this user (the salted hash, as on usage events)
         - name: limit
           in: query
           schema:
