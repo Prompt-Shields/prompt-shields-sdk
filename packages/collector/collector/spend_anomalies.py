@@ -42,6 +42,24 @@ Teams and projects (#347)
     owners (as ``spend.team_digest`` does: principals with the ``owner``
     role on the team), so a receiver can forward each to its owners.
 
+Users (#347)
+    With ``per_user: true`` the job also judges each end user's daily
+    spend, keyed by the salted user hash stored on the events
+    (``user_id_hash``, collector.user_identity; never the id as sent, and
+    events without one are not grouped), against its own baseline with the
+    same thresholds. A user day below ``per_user_min_spend_usd`` is not
+    judged, and only the ``per_user_max_users`` users with the most spend
+    that day are (the run reports the others as ``users_not_judged``), so
+    a tenant with many users costs a bounded amount per run
+    (collector.spend_anomaly_users). Users are judged after teams. A user
+    alert carries the user hash (``group_key``, ``user_id_hash``) and the
+    team most of the user's spend that day was attributed to (``team_id``,
+    whose owners its event names). Suppression rule: a user alert is never
+    left out because a team or project alert covers the same rise (it says
+    who caused it), and user alerts do not explain away team alerts (a
+    team's users are not a partition its owners manage). Erasing the user
+    (collector.user_erasure) deletes their alerts.
+
 Thresholds
     ``tenants.settings["spend_anomaly"]`` (set with the operator tenant API)
     overrides any of `DEFAULTS`' fields; a missing or invalid value falls
@@ -65,8 +83,10 @@ Partner API
     GET  /partner/v1/spend-alerts/{alert_id}              spend-alerts:read
     POST /partner/v1/spend-alerts/{alert_id}/acknowledge  spend-alerts:acknowledge
 
-Alerts hold numbers only: no prompt content and no personal data. The
-``spend.anomaly`` events of team and project alerts also carry team and
+Alerts hold numbers only: no prompt content and no personal data, except
+that a user alert names its user by the salted hash (pseudonymous, as on
+usage events). The
+``spend.anomaly`` events of team, project and user alerts also carry team and
 project names and the team owners' email addresses and display names
 (whom to send them to), as ``spend.team_digest`` does. ``acknowledged_by`` is the credential (``partner:<id>``), never a person.
 """
@@ -91,7 +111,7 @@ from sqlalchemy import String, cast, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from collector import budget_alerts, rls, webhooks
+from collector import budget_alerts, rls, spend_anomaly_users, webhooks
 from collector.partner_auth import PartnerPrincipal, require_scope
 from collector.partner_registry import _audit, _enforce_rate_limit
 from collector.sanitize import BoundedJsonRoute
@@ -104,7 +124,9 @@ GROUP_BYS: tuple[str, ...] = ("use_case", "asset")
 # Extra groupings with `team_project` (#347). Projects are judged before
 # teams, so a team alert their projects explain can be left out.
 TEAM_PROJECT_GROUP_BYS: tuple[str, ...] = ("project", "team")
-ALL_GROUP_BYS: tuple[str, ...] = (*GROUP_BYS, *TEAM_PROJECT_GROUP_BYS)
+# With `per_user`, judged last.
+USER_GROUP_BY = spend_anomaly_users.GROUP_BY
+ALL_GROUP_BYS: tuple[str, ...] = (*GROUP_BYS, *TEAM_PROJECT_GROUP_BYS, USER_GROUP_BY)
 NO_USE_CASE = "(none)"
 STATUSES: tuple[str, ...] = ("open", "acknowledged")
 READ_SCOPE = webhooks.SPEND_ALERTS_SCOPE
@@ -133,6 +155,12 @@ class SpendAnomalyConfig:
     team_project: bool = False
     # A team or project day below this many USD is not judged.
     team_project_min_spend_usd: float = 10.0
+    # Also judge each end user's spend, by user hash (#347).
+    per_user: bool = False
+    # A user day below this many USD is not judged.
+    per_user_min_spend_usd: float = 10.0
+    # At most this many users (the day's biggest spenders) per tenant and day.
+    per_user_max_users: int = 100
 
 
 DEFAULTS = SpendAnomalyConfig()
@@ -146,8 +174,10 @@ _BOUNDS: dict[str, tuple[type, float, float]] = {
     "min_delta_usd": (float, 0.0, 1_000_000.0),
     "min_sigma_fraction": (float, 0.0, 10.0),
     "team_project_min_spend_usd": (float, 0.0, 1_000_000.0),
+    "per_user_min_spend_usd": (float, 0.0, 1_000_000.0),
+    "per_user_max_users": (int, 1, 1000),
 }
-_BOOLS = frozenset({"enabled", "team_project"})
+_BOOLS = frozenset({"enabled", "team_project", "per_user"})
 
 
 def _field_error(name: str, value: Any) -> str | None:
@@ -395,6 +425,7 @@ def serialize_alert(row: SpendAlert) -> dict:
         "group_key": row.group_key,
         "team_id": str(row.team_id) if row.team_id is not None else None,
         "project_id": str(row.project_id) if row.project_id is not None else None,
+        "user_id_hash": row.group_key if row.group_by == USER_GROUP_BY else None,
         "day": row.day.isoformat(),
         "observed_cost": float(row.observed_cost),
         "baseline_cost": row.baseline_cost,
@@ -422,6 +453,8 @@ class TenantRun:
     alerts_created: int = 0
     # Team alerts left out because the team's projects' alerts explain them.
     alerts_suppressed: int = 0
+    # With `per_user`: users over the floor past `per_user_max_users`.
+    users_not_judged: int = 0
     webhooks_queued: int = 0
     skipped: str | None = None
 
@@ -431,7 +464,15 @@ def group_bys_for(cfg: SpendAnomalyConfig) -> list[str]:
     out = [cfg.group_by]
     if cfg.team_project:
         out += [g for g in TEAM_PROJECT_GROUP_BYS if g not in out]
+    if cfg.per_user:
+        out.append(USER_GROUP_BY)
     return out
+
+
+def _floor(cfg: SpendAnomalyConfig, group_by: str) -> float:
+    if group_by == USER_GROUP_BY:
+        return cfg.per_user_min_spend_usd
+    return cfg.team_project_min_spend_usd if group_by in TEAM_PROJECT_GROUP_BYS else 0.0
 
 
 async def run_tenant(
@@ -465,8 +506,13 @@ async def run_tenant(
     # team id -> summed rise (observed - baseline) of its projects' alerts.
     project_rise: dict[str, float] = {}
     for group_by in result.group_bys:
-        floor = cfg.team_project_min_spend_usd if group_by in TEAM_PROJECT_GROUP_BYS else 0.0
-        spend = await daily_spend(db, tenant_id, group_by, start, day)
+        floor = _floor(cfg, group_by)
+        if group_by == USER_GROUP_BY:
+            spend, result.users_not_judged = await spend_anomaly_users.daily_spend(
+                db, tenant_id, start, day, floor=floor, limit=cfg.per_user_max_users
+            )
+        else:
+            spend = await daily_spend(db, tenant_id, group_by, start, day)
         found_by_key: dict[str, Detection] = {}
         for key in sorted(spend):
             by_day = spend[key]
@@ -480,11 +526,11 @@ async def run_tenant(
             found = detect(history, observed, cfg)
             if found is not None:
                 found_by_key[key] = found
-        teams = (
-            await project_teams(db, tenant_id, sorted(found_by_key), day)
-            if group_by == "project"
-            else {}
-        )
+        teams = {}
+        if group_by == "project":
+            teams = await project_teams(db, tenant_id, sorted(found_by_key), day)
+        elif group_by == USER_GROUP_BY:
+            teams = await spend_anomaly_users.user_teams(db, tenant_id, sorted(found_by_key), day)
         for key, found in found_by_key.items():
             team_id = project_id = None
             if group_by == "project":
@@ -500,6 +546,9 @@ async def run_tenant(
                     result.alerts_suppressed += 1
                     continue
                 team_id = UUID(key)
+            elif group_by == USER_GROUP_BY and key in teams:
+                # Never suppressed (see "Users" above).
+                team_id = UUID(teams[key])
             await _record_alert(
                 db, tenant_id, day, cfg, group_by, key, found, team_id, project_id, now, result
             )
@@ -624,8 +673,15 @@ _READ = Depends(require_scope(READ_SCOPE))
 _ACK = Depends(require_scope(ACK_SCOPE))
 _SINCE = Query(default=None, description="First day to include (UTC)")
 _UNTIL = Query(default=None, description="Last day to include (UTC)")
-_TEAM = Query(default=None, description="Alerts about this team or one of its projects")
+_TEAM = Query(
+    default=None, description="Alerts about this team, one of its projects or one of its users"
+)
 _PROJECT = Query(default=None, description="Alerts about this project")
+_USER = Query(
+    default=None,
+    pattern="^[0-9a-f]{64}$",
+    description="Alerts about this user (the salted hash, as on usage events)",
+)
 
 
 def _problem(status: int, title: str, detail: str) -> HTTPException:
@@ -651,9 +707,10 @@ async def list_spend_alerts(
     severity: Literal["warning", "critical"] | None = None,
     since: date | None = _SINCE,
     until: date | None = _UNTIL,
-    group_by: Literal["use_case", "asset", "team", "project"] | None = None,
+    group_by: Literal["use_case", "asset", "team", "project", "user"] | None = None,
     team_id: UUID | None = _TEAM,
     project_id: UUID | None = _PROJECT,
+    user_id_hash: str | None = _USER,
     limit: int = Query(default=100, ge=1, le=500),
     principal: PartnerPrincipal = _READ,
 ):
@@ -674,6 +731,10 @@ async def list_spend_alerts(
         stmt = stmt.where(SpendAlert.team_id == team_id)
     if project_id:
         stmt = stmt.where(SpendAlert.project_id == project_id)
+    if user_id_hash:
+        stmt = stmt.where(
+            SpendAlert.group_by == USER_GROUP_BY, SpendAlert.group_key == user_id_hash
+        )
     rows = (
         await db.execute(
             stmt.order_by(SpendAlert.day.desc(), SpendAlert.created_at.desc(), SpendAlert.id)

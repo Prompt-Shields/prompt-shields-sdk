@@ -1,0 +1,11 @@
+{
+  "_fixture": "Hand-built in the documented Table API / IRE response shape; NOT recorded from a live ServiceNow instance (no PDI was available). Class hierarchy, identification rule and sys_ids are illustrative.",
+  "result": [
+    {
+      "sys_id": "9b8a7c6d5e4f40312a1b0c9d8e7f6a5b",
+      "applies_to": "cmdb_ci_ai_model_deployment",
+      "active": "true",
+      "independent": "true"
+    }
+  ]
+}
