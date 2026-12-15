@@ -5,7 +5,12 @@
  * plus OpenAI Responses events, and the SSE byte-stream transform the
  * middleware puts on the response.
  */
-import { Pseudonymisation, StreamRestorer } from './core';
+import { MAX_PLACEHOLDERS, Pseudonymisation, StreamRestorer } from './core';
+import {
+  dropSpanAnnotations,
+  moveAnnotations,
+  OffsetMap,
+} from '../../utils/annotationOffsets';
 
 type Json = any;
 const isObj = (v: unknown): v is Record<string, any> =>
@@ -62,13 +67,41 @@ const responsesKey = (code: string, event: Json) =>
 export class ChunkRestorer {
   #restorers = new Map<string, StreamRestorer>();
   #last = new Map<string, Json>();
+  // PS fork (#73): restore edits of the texts annotations can point into
+  // (chat content `c|<choice>`, Responses output text `o|<out>|<part>`),
+  // kept after their restorer is flushed; one budget for the stream.
+  #edits = new Map<string, StreamRestorer>();
+  #budget = { left: MAX_PLACEHOLDERS };
   constructor(private readonly owner: Pseudonymisation) {}
+
+  /**
+   * PS fork (#73): `annotations` (code points of the provider's text under
+   * restorer `key`) moved to the restored text in place; an annotation
+   * inside a restored placeholder, or every annotation with offsets once
+   * the edits are incomplete, is removed.
+   */
+  #moveAnnotations(key: string, annotations: unknown): void {
+    this.owner.restoreAnnotationTitles(annotations);
+    const edits = this.#edits.get(key)?.edits;
+    if (edits === undefined) return;
+    if (edits === null) dropSpanAnnotations(annotations);
+    else moveAnnotations(annotations, edits as OffsetMap, undefined, 'drop');
+  }
 
   #feed(key: string, text: unknown, chunk: Json): unknown {
     if (typeof text !== 'string') return text;
     let restorer = this.#restorers.get(key);
     if (!restorer) {
-      restorer = this.owner.streamRestorer(JSON_CODES.has(key.split('|')[0]));
+      const code = key.split('|')[0];
+      // PS fork (#73): a text continued after a flush keeps its record
+      restorer = this.#edits.get(key);
+      if (!restorer) {
+        restorer = this.owner.streamRestorer(JSON_CODES.has(code));
+        if (code === 'c' || code === 'o') {
+          restorer.track(this.#budget);
+          this.#edits.set(key, restorer);
+        }
+      }
       this.#restorers.set(key, restorer);
     }
     this.#last.set(key, chunk);
@@ -135,6 +168,18 @@ export class ChunkRestorer {
           chunk[field] = this.owner.restore(chunk[field], JSON_CODES.has(code));
         return [...before, chunk];
       }
+      // PS fork (#73): an annotation arrives whole, after its text; one
+      // inside a restored placeholder is not sent.
+      if (
+        kind === 'response.output_text.annotation.added' &&
+        isObj(chunk.annotation)
+      ) {
+        const list = [chunk.annotation];
+        this.#moveAnnotations(responsesKey('o', chunk), list);
+        if (!list.length) return [];
+        chunk.annotation = list[0];
+        return [chunk];
+      }
       if (isObj(chunk.part)) this.owner.restoreResponsesItem(chunk.part);
       if (isObj(chunk.item)) this.owner.restoreResponsesItem(chunk.item);
       if (isObj(chunk.response))
@@ -182,6 +227,9 @@ export class ChunkRestorer {
           fc.arguments = this.#feed(key, fc.arguments, chunk);
           fed.set(key, [fc, 'arguments']);
         }
+        // PS fork (#73): annotations arrive whole, after their text.
+        if (Array.isArray(delta.annotations))
+          this.#moveAnnotations(`c|${index}`, delta.annotations);
       }
       if (choice.finish_reason === null || choice.finish_reason === undefined)
         continue;
