@@ -1,6 +1,7 @@
 import { DeleteFileResponse, ErrorResponse } from '../types';
 import { CohereErrorResponse } from './types';
 import { CohereErrorResponseTransform } from './utils';
+import { requestPath } from '../../utils/requestPath';
 
 export const CohereDeleteFileResponseTransform: (
   response: Response | CohereErrorResponse,
@@ -18,7 +19,7 @@ export const CohereDeleteFileResponseTransform: (
   if (responseStatus !== 200 && 'message' in response) {
     return CohereErrorResponseTransform(response);
   }
-  const id = gatewayRequestUrl.split('/').pop() || '';
+  const id = requestPath(gatewayRequestUrl).split('/').pop() || '';
   return {
     object: 'file',
     deleted: true,
