@@ -18,21 +18,28 @@
  *   pinned bucket;
  * - createBatch: `input_file_id` must be an `s3://` / `gs://` URI in the
  *   pinned bucket (400 otherwise), and so must an `output_data_config`
- *   (a Vertex AI URI, or a Bedrock `{s3OutputDataConfig: {s3Uri}}`). With
+ *   (a Vertex AI URI, or exactly a Bedrock `{s3OutputDataConfig: {s3Uri,
+ *   s3EncryptionKeyId?}}`; any other shape or key is refused). With
  *   object isolation on, ./objects.ts pinBatchOutput then gives a Bedrock
  *   batch a folder of its own; with it off, the output defaults to the
  *   input's folder, in the pinned bucket.
  * - createFinetune: `training_file` and `validation_file` must be in the
- *   pinned bucket; a Bedrock `output_file` too, and when it is left out
+ *   pinned bucket; a Bedrock `output_file` too (exactly `{s3Uri}`), and
+ *   when it is left out
  *   the default the provider derives (the training file's folder plus
  *   `suffix`) is checked as well. Vertex AI tuning jobs have no output
  *   location of their own.
  *
  * Bucket names are compared exactly (S3 and GCS names are lower case).
  * A provider without a pin, a key without `storage_buckets`, and `pool`
- * keys (the pool's admin key) behave as before. Pinning does not depend on
- * PS_VIRTUAL_KEYS_OBJECT_ISOLATION. Only writes are pinned: a key still
- * reads its own objects wherever they are (object isolation decides which).
+ * keys (the pool's admin key) behave as before. On these three unified
+ * routes pinning does not depend on PS_VIRTUAL_KEYS_OBJECT_ISOLATION; other
+ * writes that name a storage destination (Vertex AI Imagen
+ * `parameters.storageUri`, native Vertex AI `projects/...` jobs, Bedrock
+ * async invoke `outputDataConfig`) are only kept away from caller-chosen
+ * buckets by object isolation, so the pin is a full write boundary only with
+ * isolation on. Only writes are pinned: a key still reads its own objects
+ * wherever they are (object isolation decides which).
  */
 import type { Context } from 'hono';
 import { errorBody } from '../psOidc/identity';
@@ -89,15 +96,42 @@ export function bucketOf(
   return m[2];
 }
 
-/** The S3 URI of a Bedrock output location as sent: a string, `{s3Uri}`
- * (fine-tuning) or `{s3OutputDataConfig: {s3Uri}}` (batches). */
-function s3UriOf(value: unknown): unknown {
-  if (typeof value === 'string') return value;
-  if (!value || typeof value !== 'object' || Array.isArray(value))
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  !!v &&
+  typeof v === 'object' &&
+  !Array.isArray(v) &&
+  Object.getPrototypeOf(v) === Object.prototype;
+
+/** Only these keys (own, at least `required`), or undefined. */
+function exactly(
+  v: unknown,
+  required: string,
+  optional: string[] = []
+): Record<string, unknown> | undefined {
+  if (!isPlainObject(v)) return undefined;
+  const keys = Object.keys(v);
+  if (!keys.includes(required)) return undefined;
+  if (keys.some((k) => k !== required && !optional.includes(k)))
     return undefined;
-  const v = value as Record<string, any>;
-  if (v.s3OutputDataConfig !== undefined) return v.s3OutputDataConfig?.s3Uri;
-  return v.s3Uri;
+  return v;
+}
+
+/**
+ * The S3 URI Bedrock writes to, read from the one shape each endpoint
+ * sends as given: `outputDataConfig` = `{s3OutputDataConfig: {s3Uri,
+ * s3EncryptionKeyId?}}` for a batch, `{s3Uri}` for a fine-tuning job.
+ * Any other shape or extra key (which Bedrock might read instead of the
+ * one checked) gives undefined, so it is refused.
+ */
+function bedrockOutputUri(fn: string, value: unknown): unknown {
+  if (fn === 'createBatch') {
+    const outer = exactly(value, 's3OutputDataConfig');
+    const inner = exactly(outer?.s3OutputDataConfig, 's3Uri', [
+      's3EncryptionKeyId',
+    ]);
+    return inner?.s3Uri;
+  }
+  return exactly(value, 's3Uri')?.s3Uri;
 }
 
 function refused(c: Context, what: string): Response {
@@ -163,7 +197,7 @@ export function storageBucketDenied<T extends Record<string, any>>(
         out === DEFAULT ||
         (p === 'vertex-ai'
           ? out === '' || out === null || inPinned(out)
-          : inPinned(s3UriOf(out), false));
+          : inPinned(bedrockOutputUri(fn, out), false));
       if (!ok) return refused(c, "The batch's output location");
     }
     return providerOption;
@@ -182,7 +216,7 @@ export function storageBucketDenied<T extends Record<string, any>>(
   if (p === 'bedrock') {
     const out = sent('output_file');
     if (has('output_file') && out !== DEFAULT) {
-      if (!inPinned(s3UriOf(out), false))
+      if (!inPinned(bedrockOutputUri(fn, out), false))
         return refused(c, "The job's output location");
     } else {
       // bedrock/createFinetune.ts output_file default.

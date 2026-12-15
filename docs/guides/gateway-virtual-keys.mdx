@@ -482,19 +482,26 @@ Then, for calls made with a `key`-scoped key to that provider:
 - **Batches** (`POST /v1/batches`): `input_file_id` must be an `s3://` /
   `gs://` file in the pinned bucket (400 otherwise), even a file the key
   owns that was uploaded elsewhere before the pin. An `output_data_config`
-  (a Vertex AI `gs://` URI, a Bedrock `{"s3OutputDataConfig": {"s3Uri"}}`)
-  must be in the pinned bucket too; when it is left out, the output goes
+  (a Vertex AI `gs://` URI, or for Bedrock exactly
+  `{"s3OutputDataConfig": {"s3Uri", "s3EncryptionKeyId"?}}`; any other
+  shape or key is refused) must be in the pinned bucket too; when it is left out, the output goes
   next to the input (with object isolation on, Bedrock uses a folder of
   the batch's own, see above).
 - **Fine-tuning jobs** (`POST /v1/fine_tuning/jobs`): `training_file` and
   `validation_file` must be in the pinned bucket. On Bedrock, so must an
-  `output_file`; without one, the location Bedrock is given (the training
+  `output_file` (exactly `{"s3Uri"}`); without one, the location Bedrock is given (the training
   file's folder plus `suffix`) is checked too.
 
 Bucket names are compared exactly. A provider without a pin, a key without
 `storage_buckets`, and `pool` keys behave as before: the caller's bucket is
-used. Pinning applies whether or not `PS_VIRTUAL_KEYS_OBJECT_ISOLATION` is
-on. Only writes are pinned: a key still reads its own objects (files,
+used. On these three routes pinning applies whether or not
+`PS_VIRTUAL_KEYS_OBJECT_ISOLATION` is on. Other calls that name a storage
+destination (Vertex AI Imagen `parameters.storageUri`, native Vertex AI
+`projects/...` jobs through the proxy, Bedrock async invoke
+`outputDataConfig`) are not checked against the pin; with object isolation
+on they are refused or kept to the key's own objects, but with it off they
+can write wherever the credential reaches. **The pin is a full write
+boundary only with object isolation on.** Only writes are pinned: a key still reads its own objects (files,
 batch output) in whatever bucket they are, as object isolation allows.
 The pin does not limit what the credential itself can reach: scope the
 credential's IAM role or service account to the bucket as well. A `pool`

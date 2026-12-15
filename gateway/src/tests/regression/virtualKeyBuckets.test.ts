@@ -540,6 +540,91 @@ describe('Bedrock', () => {
       expect(check(fn, body, override)).toBe(true);
   });
 
+  test('a Bedrock output is read only in the shape each endpoint sends (N1)', () => {
+    const input = { input_file_id: encodeURIComponent('s3://team-a-s3/in') };
+    const train = {
+      training_file: encodeURIComponent('s3://team-a-s3/t.jsonl'),
+    };
+    const denied = (fn: string, body: object, overrideParams?: object) =>
+      storageBucketDenied(
+        ctxFor('key'),
+        fn,
+        { provider: 'bedrock', overrideParams },
+        body
+      ) instanceof Response;
+    const pinnedBatch = { s3OutputDataConfig: { s3Uri: 's3://team-a-s3/x/' } };
+    // Mixed shapes: one URI checked, the other read by Bedrock.
+    const mixed = [
+      { ...pinnedBatch, s3Uri: 's3://other/' },
+      {
+        s3Uri: 's3://team-a-s3/x/',
+        s3OutputDataConfig: { s3Uri: 's3://other/' },
+      },
+      {
+        s3OutputDataConfig: {
+          s3Uri: 's3://team-a-s3/x/',
+          S3Uri: 's3://other/',
+        },
+      },
+      { s3OutputDataConfig: { s3Uri: 's3://team-a-s3/x/', extra: 1 } },
+      { s3Uri: 's3://team-a-s3/x/', extra: 's3://other/' },
+      JSON.parse(
+        '{"s3Uri":"s3://team-a-s3/x/","__proto__":{"s3Uri":"s3://other/"}}'
+      ),
+    ];
+    for (const out of mixed) {
+      expect(denied('createBatch', { ...input, output_data_config: out })).toBe(
+        true
+      );
+      expect(denied('createBatch', input, { output_data_config: out })).toBe(
+        true
+      );
+      expect(denied('createFinetune', { ...train, output_file: out })).toBe(
+        true
+      );
+      expect(denied('createFinetune', train, { output_file: out })).toBe(true);
+    }
+    // Each endpoint's own shape only.
+    expect(
+      denied('createBatch', {
+        ...input,
+        output_data_config: { s3Uri: 's3://team-a-s3/x/' },
+      })
+    ).toBe(true);
+    expect(
+      denied('createBatch', {
+        ...input,
+        output_data_config: 's3://team-a-s3/x/',
+      })
+    ).toBe(true);
+    expect(
+      denied('createFinetune', { ...train, output_file: pinnedBatch })
+    ).toBe(true);
+    expect(
+      denied('createFinetune', { ...train, output_file: 's3://team-a-s3/x/' })
+    ).toBe(true);
+    expect(
+      denied('createBatch', {
+        ...input,
+        output_data_config: {
+          s3OutputDataConfig: {
+            s3Uri: 's3://team-a-s3/x/',
+            s3EncryptionKeyId: 'k',
+          },
+        },
+      })
+    ).toBe(false);
+    expect(
+      denied('createBatch', { ...input, output_data_config: pinnedBatch })
+    ).toBe(false);
+    expect(
+      denied('createFinetune', {
+        ...train,
+        output_file: { s3Uri: 's3://team-a-s3/x/' },
+      })
+    ).toBe(false);
+  });
+
   test('no pin, another provider, a pool key or another endpoint: unchanged', () => {
     const option = { provider: 'bedrock', awsS3Bucket: 'anything' };
     expect(
@@ -662,6 +747,15 @@ describe('batch output and fine-tunes (pinned with object isolation on or off)',
           [{ output_data_config: 's3://other/' }, undefined],
           [{ output_data_config: { s3OutputDataConfig: {} } }, undefined],
           [{ output_data_config: null }, undefined],
+          [
+            {
+              output_data_config: {
+                s3OutputDataConfig: { s3Uri: `s3://${S3}/x/` },
+                s3Uri: 's3://other/',
+              },
+            },
+            undefined,
+          ],
         ] as const) {
           const res = await bedrockBatch(body);
           await expectRefused(res);
@@ -696,6 +790,13 @@ describe('batch output and fine-tunes (pinned with object isolation on or off)',
           { training_file: train, output_file: 's3://other/out/' },
           { training_file: train, output_file: { s3Uri: `s3://${S3}` } },
           { training_file: train, output_file: null },
+          {
+            training_file: train,
+            output_file: {
+              s3OutputDataConfig: { s3Uri: `s3://${S3}/x/` },
+              s3Uri: 's3://other/',
+            },
+          },
         ]) {
           const res = await finetune(BEDROCK, {
             role_arn: 'arn:aws:iam::123456789012:role/ft',
