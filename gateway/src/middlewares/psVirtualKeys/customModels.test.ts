@@ -400,5 +400,23 @@ describe('psVirtualKeyObjects with custom models', () => {
     expect(
       store.owners_.get('projects/1/locations/us-central1/models/5@1')
     ).toBe('vk-a');
+    // Both recorded forms now run for the owner, on the unified route...
+    const run = (model: string) =>
+      a.request('/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model, messages: [] }),
+      });
+    expect((await run('endpoints.55')).status).toBe(200);
+    expect(
+      (await run('projects/1/locations/us-central1/models/5@1')).status
+    ).toBe(200);
+    // ...and not for another key's tuned model or endpoint.
+    store.owners_.set('projects/1/locations/us-central1/models/6@1', 'vk-b');
+    store.owners_.set(vertexEndpointRef('66'), 'vk-b');
+    expect(
+      (await run('projects/1/locations/us-central1/models/6@1')).status
+    ).toBe(404);
+    expect((await run('endpoints.66')).status).toBe(404);
   });
 });
