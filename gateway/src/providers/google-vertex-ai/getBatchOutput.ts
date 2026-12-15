@@ -19,6 +19,7 @@ import { externalServiceFetch } from '../../utils/fetch';
 import { generateErrorResponse } from '../utils';
 import { logger } from '../../apm';
 import { requestPath } from '../../utils/requestPath';
+import { vertexBatchOutputDenied } from '../../middlewares/psVirtualKeys/objects';
 
 const responseTransforms = {
   google: {
@@ -158,6 +159,7 @@ export const BatchOutputRequestHandler: RequestHandler = async ({
   const batchesURL = `${baseURL}${endpoint}`;
   let modelName = '';
   let outputURL;
+  let inputURI: string | undefined;
   // Ported from Portkey 2.0.0: provider errors come back as error responses
   // instead of exceptions.
   try {
@@ -168,6 +170,8 @@ export const BatchOutputRequestHandler: RequestHandler = async ({
     const data = (await response.json()) as GoogleBatchRecord;
     outputURL = data.outputInfo?.gcsOutputDirectory ?? '';
     modelName = data.model;
+    const uris: unknown = data.inputConfig?.gcsSource?.uris;
+    inputURI = Array.isArray(uris) ? uris[0] : (uris as string | undefined);
   } catch (error) {
     return errorResponse(
       (error as Error).message || 'Failed to retrieve batch output',
@@ -207,6 +211,11 @@ export const BatchOutputRequestHandler: RequestHandler = async ({
   if (!outputURL.startsWith('gs://')) {
     return errorResponse('Unexpected batch output location', 500);
   }
+  // PS fork (#343): for a key-scoped virtual key, only the directory
+  // Vertex AI made under the folder recorded for this batch, as a
+  // canonical URI (middlewares/psVirtualKeys/vertexBatchOutput.ts).
+  const denied = await vertexBatchOutputDenied(c, batchId, inputURI, outputURL);
+  if (denied) return denied;
   outputURL = `https://storage.googleapis.com/${outputURL.slice('gs://'.length)}`;
 
   // Ported from Portkey 2.0.0: chat jobs write `predictions.jsonl` and
