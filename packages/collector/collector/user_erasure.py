@@ -45,6 +45,12 @@ What is erased, in the caller's tenant only:
   (``user_id_hash``): ``user_id_hash`` and ``session_id`` are set to NULL
   (the span, its timings and its token counts are kept).
 
+* ``spend_alerts`` about the user (spend anomalies per user, #347, keyed
+  by the salted hash): deleted, with their ``spend.anomaly`` rows in the
+  webhook outbox (``webhook_deliveries``, pending or delivered, which
+  hold the hash too), so a pending one is never sent. Team, project and
+  use case alerts are kept.
+
 * ``call_payloads`` (logged request/response payloads, #352) of the user:
   deleted, found by the stored hash and by the call ids of the user's
   usage events (looked up before those events lose the user's hash). A
@@ -93,7 +99,9 @@ from db.models import (
     GatewaySecurityEvent,
     McpToolUsage,
     RetentionAuditLog,
+    SpendAlert,
     TraceSpan,
+    WebhookDelivery,
 )
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -419,6 +427,28 @@ async def erase_user(
         )
         if user_id_hash is not None
         else 0
+    )
+
+    # Spend anomaly alerts about the user (#347) are keyed by the hash;
+    # their outbox rows (event id = alert id) hold it too, so go first.
+    sa, wd = SpendAlert, WebhookDelivery
+    user_alerts = [sa.tenant_id == tenant_id, sa.group_by == "user", sa.group_key == user_id_hash]
+    rows[wd.__tablename__] = (
+        await _delete_in_batches(
+            db,
+            wd,
+            [
+                wd.tenant_id == tenant_id,
+                wd.event_type == "spend.anomaly",
+                wd.event_id.in_(select(sa.id).where(*user_alerts)),
+            ],
+            size,
+        )
+        if user_id_hash is not None
+        else 0
+    )
+    rows[sa.__tablename__] = (
+        await _delete_in_batches(db, sa, user_alerts, size) if user_id_hash is not None else 0
     )
 
     result = UserEraseResult(user_id_hash=user_id_hash, input=input_, rows_erased=rows)
