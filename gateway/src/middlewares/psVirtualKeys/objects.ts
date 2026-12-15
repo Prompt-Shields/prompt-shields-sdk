@@ -35,6 +35,8 @@
  *   collectRefs) and a fine-tuned model run (`ft:...` and its checkpoints,
  *   Azure `.ft-`) must be the key's too (404). Any body that looks like
  *   JSON is read as JSON whatever its Content-Type (the handlers do);
+ *   Bedrock custom / provisioned ARNs and Vertex AI tuned endpoints too
+ *   (./customModels.ts, also in a pass-through `/model/{id}/...` path);
  *   checked again in tryPost on what each target sends (targetRefsDenied),
  *   and on every line of an OpenAI / Azure OpenAI batch input file, whose
  *   own id is checked before it is read (handlers/virtualKeyBatchInput.ts).
@@ -82,6 +84,17 @@ import {
   ObjectOwnerStore,
   ObjectRecord,
 } from './objectStore';
+import {
+  bedrockFoundationMismatch,
+  bedrockModelRefs,
+  checkpointRecords,
+  customModelRef,
+  modelValueUnverifiable,
+  isCheckpointList,
+  MODEL_KEYS,
+  pathModelRefs,
+  tunedEndpointRecords,
+} from './customModels';
 import {
   ambiguousQuery,
   encodedStorageFileId,
@@ -252,13 +265,20 @@ export function classifyObjectRoute(
   // fileSearchStores, corpora, tunedModels, ...) keep objects the gateway
   // does not record: only model calls pass, the rest is refused rather
   // than shared.
-  if (stripped.other)
+  if (stripped.other) {
+    // Vertex AI's OpenAI-compatible endpoint is also served under
+    // `v1beta1` (Meta models); its body must name a publisher model.
+    if (lower[0] === 'projects' && lower[4] === 'endpoints') {
+      if (/%2f|%5c|\\/i.test(rest)) return INVALID;
+      return vertexModelCall(m, lower) ? NONE : REFUSE;
+    }
     return m === 'POST' &&
       lower.length === 2 &&
       lower[0] === 'models' &&
       VERSIONED_MODEL_CALL.test(lower[1])
       ? NONE
       : REFUSE;
+  }
   // Vertex AI native resources (`projects/{p}/locations/{l}/...`: caches,
   // batch prediction and tuning jobs, RAG corpora, tuned endpoints, ...)
   // are not recorded either: only model calls pass (objectShapes.ts), on a
@@ -426,17 +446,6 @@ export function isStorageRef(v: string): boolean {
   );
 }
 
-/**
- * The object id that owns a fine-tuned model, or undefined for a model
- * that is not one: an OpenAI fine-tune (`ft:...`, recorded as its job's
- * owner's), whose checkpoints (`ft:...:ckpt-step-N`) belong to it too, or
- * an Azure OpenAI one (`<base>.ft-<id>`).
- */
-export function fineTunedModelRef(model: string): string | undefined {
-  if (/^ft:/i.test(model)) return model.replace(/:ckpt-step-\d+$/i, '');
-  if (/\.ft-[0-9a-z]+/i.test(model)) return model;
-  return undefined;
-}
 /** Subtrees that hold caller data or schemas, not references. */
 const SKIP_KEYS = new Set([
   'metadata',
@@ -498,9 +507,19 @@ export function collectRefs(
       }
       // A fine-tuned model (in a call, a batch line, a fine-tuning job's
       // base model, a grader) belongs to the key that trained it.
-      if (k === 'model' && typeof v === 'string') {
-        add(fineTunedModelRef(v));
-        continue;
+      // So do custom models (./customModels.ts): Bedrock custom and
+      // provisioned ARNs, Vertex AI tuned endpoints, ... A model that is
+      // not a string (an array a provider coerces back to its item) cannot
+      // be checked: refused.
+      if (MODEL_KEYS.has(k)) {
+        if (typeof v === 'string') {
+          add(customModelRef(v));
+          continue;
+        }
+        if (modelValueUnverifiable(v))
+          throw new RefsUnverifiable(
+            `"${k}" must be a string to be checked for this virtual key`
+          );
       }
       if (FILE_URI_KEYS.has(k) && typeof v === 'string') {
         if (GEMINI_FILE_URI.test(v) || isStorageRef(v)) add(v.trim());
@@ -710,6 +729,7 @@ function derived(type: string, o: any, pool = false): ObjectRecord[] {
     if (Array.isArray(o.result_files))
       o.result_files.forEach((f: unknown) => add(f, 'file'));
     add(o.fine_tuned_model, 'model');
+    out.push(...tunedEndpointRecords(o));
   } else if (type === 'upload') {
     add(o.file?.id, 'file');
   } else if (type === 'thread.run') {
@@ -1005,11 +1025,19 @@ async function afterAccess(
 ): Promise<void> {
   const res = c.res;
   if (res.status < 200 || res.status >= 300) return;
-  if (!['batch', 'fine_tuning.job', 'upload'].includes(type)) return;
+  // A job's checkpoint list names checkpoints of the (owned) job.
+  const checkpoints =
+    type === 'fine_tuning.job' &&
+    isCheckpointList(c.req.method, new URL(c.req.url).pathname);
+  if (!checkpoints && !['batch', 'fine_tuning.job', 'upload'].includes(type))
+    return;
   const { ok, body } = await readJson(res.clone());
-  if (!ok || body?.id !== id) return;
-  const more = derived(type, body, iso.pool);
-  const vertex = !iso.pool && type === 'batch' && gcsBatch(body);
+  if (!ok || (!checkpoints && body?.id !== id)) return;
+  const more = checkpoints
+    ? checkpointRecords(body, id)
+    : derived(type, body, iso.pool);
+  const vertex =
+    !checkpoints && !iso.pool && type === 'batch' && gcsBatch(body);
   if (!more.length && !vertex) return;
   try {
     if (iso.pool) {
@@ -1184,10 +1212,20 @@ export async function targetRefsDenied(
   requestBody: unknown,
   overrideParams: Record<string, any> | undefined,
   models: string[],
-  store: ObjectOwnerStore = defaultObjectStore
+  store: ObjectOwnerStore = defaultObjectStore,
+  /** The target: on Bedrock, models are checked more strictly, and a
+   * config's `foundation_model` must agree with the model. */
+  target: { provider?: string; foundationModel?: unknown } = {}
 ): Promise<Response | undefined> {
   const iso = isolationOf(c);
   if (!iso || iso.pool) return undefined;
+  if (modelValueUnverifiable(overrideParams?.model))
+    return refsUnverifiable(
+      c,
+      new RefsUnverifiable(
+        'override_params.model must be a string to be checked for this virtual key'
+      )
+    );
   const plain =
     requestBody &&
     typeof requestBody === 'object' &&
@@ -1211,6 +1249,25 @@ export async function targetRefsDenied(
     return refsUnverifiable(c, e);
   }
   const route = classifyObjectRoute(c.req.method, pathname);
+  // Bedrock: a bare provisioned / imported / custom model id is a
+  // reference too, and foundationModel must agree with the model.
+  if ((target.provider ?? '').toLowerCase() === 'bedrock') {
+    if (bedrockFoundationMismatch(sent, target.foundationModel))
+      return refsUnverifiable(
+        c,
+        new RefsUnverifiable(
+          'foundationModel must name the same model as model for this virtual key'
+        )
+      );
+    bedrockModelRefs(
+      sent,
+      typeof target.foundationModel === 'string'
+        ? [...models, target.foundationModel]
+        : models,
+      // A path names a model only off object routes (a batch id is an ARN).
+      route.kind === 'none' ? pathname : ''
+    ).forEach((r) => refs.add(r));
+  }
   if (route.kind === 'access') refs.delete(route.id);
   return refsDenied(c, refs, store);
 }
@@ -1417,6 +1474,10 @@ export function psVirtualKeyObjects(
         )
           return modelNotAllowed(c);
         if (route.kind === 'access') refs.delete(route.id);
+        // A custom model in a pass-through path (Bedrock /model/{id}/...).
+        if (route.kind === 'none')
+          for (const r of pathModelRefs(new URL(c.req.url).pathname))
+            refs.add(r);
         const denied = await refsDenied(c, refs, store);
         if (denied) return denied;
       }

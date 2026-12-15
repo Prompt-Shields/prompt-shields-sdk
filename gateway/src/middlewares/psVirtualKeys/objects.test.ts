@@ -1,8 +1,8 @@
+import { customModelRef } from './customModels';
 import {
   classifyObjectRoute,
   collectRefs,
   isPrefixId,
-  fineTunedModelRef,
   MAX_REFS,
   objectIsolationEnabled,
   RefsUnverifiable,
@@ -243,10 +243,16 @@ describe('classifyObjectRoute: Vertex AI calls and storage file ids', () => {
       '/v1/proxy/v1/projects/p/locations/l/x/y/endpoints/openapi/chat/completions',
       { kind: 'refuse' },
     ],
-    // Another Vertex API version: only Gemini-style model calls, as before.
+    // Another Vertex API version: Gemini-style model calls and the
+    // OpenAI-compatible endpoint (v1beta1, Meta models); nothing else.
     [
       'POST',
       '/v1/proxy/v1beta1/projects/p/locations/l/endpoints/openapi/chat/completions',
+      { kind: 'none' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1beta1/projects/p/locations/l/publishers/google/models/x:rawPredict',
       { kind: 'refuse' },
     ],
     // Encoded separators and dot segments under projects/.
@@ -481,8 +487,8 @@ describe('collectRefs', () => {
     expect(
       [...collectRefs({ cached_content: 'c1', ragCorpus: 'r1' })].sort()
     ).toEqual(['c1', 'r1']);
-    expect(fineTunedModelRef('gpt-4o')).toBeUndefined();
-    expect(fineTunedModelRef('gpt-35-turbo-0613.ft-b044a9d3')).toBe(
+    expect(customModelRef('gpt-4o')).toBeUndefined();
+    expect(customModelRef('gpt-35-turbo-0613.ft-b044a9d3')).toBe(
       'gpt-35-turbo-0613.ft-b044a9d3'
     );
   });

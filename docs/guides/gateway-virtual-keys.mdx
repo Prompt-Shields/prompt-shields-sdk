@@ -315,16 +315,65 @@ The gateway keeps them private to the key that created them (unless
   key's before the gateway reads it; then the references on every line of
   an OpenAI or Azure OpenAI batch input file are checked too (502
   `virtual_key_batch_input_unverified` if it cannot be read).
-- **Fine-tuned models.** Only the key whose fine-tuning job produced a
-  model (OpenAI `ft:...`, its `:ckpt-step-N` checkpoints, Azure OpenAI
-  `<base>.ft-<id>`) may run it, train on it or delete it, in a call, a
-  config override, a batch line or a grader (404 otherwise). The model is
-  recorded when an answer about the job names it (retrieving or listing
-  the job after it finished); until then it answers only to `pool` keys.
-  Detection is by name: a fine-tune behind an Azure OpenAI deployment with
-  a custom name, a Bedrock custom or provisioned model ARN, or a Vertex AI
-  tuned endpoint is not recognised and is governed by `allowed_models`
-  only.
+- **Fine-tuned and custom models.** Only the key that owns a custom model
+  may run it, train on it or delete it, in a call, a config override, a
+  batch line, a grader, a Bedrock `modelId` or a pass-through
+  `/v1/proxy/model/{modelId}/invoke` path (404 otherwise). Recognised by
+  shape, case-insensitively and URL-decoded:
+  - OpenAI `ft:...` and its `:ckpt-step-N` checkpoints, Azure OpenAI
+    `<base>.ft-<id>` (a checkpoint belongs to its fine-tuned model);
+  - any AWS ARN other than a Bedrock `foundation-model/<id>`, a system
+    `inference-profile/<region>.<id>` or a `default-prompt-router/`:
+    `custom-model/`, `provisioned-model/`, `imported-model/`,
+    `custom-model-deployment/`, `application-inference-profile/` and
+    `prompt-router/` (made in the account; the gateway does not look up
+    which models they route to), a SageMaker endpoint (Bedrock
+    Marketplace), ... An ARN anywhere else in a pass-through path is
+    refused the same way;
+  - on Bedrock, also any model that is not a foundation model id
+    (`[<region>.]<vendor>.<model>[:<version>]`, for the vendors Bedrock
+    lists): a bare provisioned or imported model id or a custom model name
+    (which cannot hold a `.`). A model from a vendor the gateway does not
+    list yet answers 404 until it is added (or use a `pool` key);
+  - Vertex AI endpoints (`endpoints.<id>` on the unified routes,
+    `projects/.../endpoints/<id>`; compared as `vertex:endpoints/<id>`,
+    without project or region) and Vertex AI model names other than a
+    publisher model (`projects/.../models/<id>`).
+
+  A model key (`model`, `modelId`, `foundationModel`, ...) whose value is
+  not a string (an array, an object) is refused (400
+  `virtual_key_object_refs_unverified`), and so is a Bedrock
+  `foundationModel` (in the body, or a config's `foundation_model`) that
+  names another foundation model than `model`. Cross-region prefixes are
+  those the Bedrock provider strips (`us.`, `us-gov.`, `eu.`, `apac.`,
+  `au.`, `ca.`, `jp.`, `in.`, `global.`).
+  The reference is compared as sent (or URL-decoded once): another region,
+  account, partition, letter case or a double encoding of an owned ARN is
+  not owned and answers 404. A model is recorded as the key's when an
+  answer about a fine-tuning job it created names it (`fine_tuned_model`:
+  OpenAI `ft:...`, Azure `.ft-`, the Bedrock custom model ARN or name, the
+  Vertex AI tuned model; and on Vertex AI the new `fine_tuned_endpoint`),
+  and when the job's checkpoint list
+  (`GET /v1/fine_tuning/jobs/{id}/checkpoints`) is read: each `ftckpt_...`
+  checkpoint and its `fine_tuned_model_checkpoint`, which the
+  `/v1/fine_tuning/checkpoints/{model}/permissions` routes then answer for.
+  Bedrock provisioned throughput, custom model deployments and imported
+  models, and Vertex AI endpoints deployed outside the gateway, are never
+  created through it: assign them to the key that may use them
+  (`POST /api/v1/admin/virtual-keys/{id}/objects` with the exact ARN, or
+  `vertex:endpoints/<id>`, as `object_id`, type `model`), or use a `pool`
+  key.
+
+  **Azure OpenAI deployments.** A fine-tune deployed under a custom name
+  (`my-support-bot`) cannot be told from a base-model deployment by its
+  name, and the gateway does not guess. Restrict them with the key's
+  `allowed_models`, which is matched against the Azure deployment id: give
+  keys that must not reach a fine-tune an allowlist of the deployments
+  they may use (an allowlist, so a new deployment is not reachable until
+  listed). For strict separation, deploy fine-tunes on their own Azure
+  resource and put its credential only in the pools of the keys that own
+  them. A deployment named after the model (`<base>.ft-<id>`) is checked
+  like any fine-tune.
 - **Upload names.** The provider picks a random storage name for an
   uploaded file. A caller-chosen name (`x-portkey-aws-s3-object-key`,
   `x-portkey-provider-file-name`, or the same in a config) is refused (400
@@ -398,7 +447,8 @@ The gateway keeps them private to the key that created them (unless
   `publishers/{publisher}/models/{model}` with `:generateContent`,
   `:streamGenerateContent`, `:countTokens`, `:rawPredict`,
   `:streamRawPredict` (Claude on Vertex AI) or `:predict` (embeddings), and
-  the OpenAI-compatible `endpoints/openapi/chat/completions`. Their bodies
+  the OpenAI-compatible `endpoints/openapi/chat/completions` (also under
+  `v1beta1`, where Vertex AI serves Meta models). Their bodies
   are checked for references like any other call, and on these calls a
   storage URI under `parameters` (Imagen `parameters.storageUri`, ...) is
   a reference too. The OpenAI-compatible endpoint runs only a publisher
@@ -510,9 +560,12 @@ a gateway with isolation on and a collector without the
 created before the upgrade have no owner and answer only to `pool` keys:
 assign them, or turn isolation off until they are no longer needed. Not
 recorded, so out of key-scoped keys' reach (fail closed): stored chat
-completions (`store: true`) and fine-tuning checkpoint objects
-(`/v1/fine_tuning/checkpoints/...`). Dashboard prompts (`prompt.id`) are
-not checked.
+completions (`store: true`), and fine-tuning checkpoints until their job's
+checkpoint list has been read through the gateway. Dashboard prompts
+(`prompt.id` on `/v1/responses`) are not checked: they are made in the
+provider's dashboard, not through the gateway (its `/v1/prompts/*` route
+only forwards completions and creates nothing), so every key on the
+credential can use them.
 
 ### Realtime
 

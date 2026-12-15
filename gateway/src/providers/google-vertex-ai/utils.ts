@@ -821,6 +821,11 @@ export const GoogleToOpenAIFinetune = (response: GoogleFinetuneRecord) => {
     created_at: new Date(response.createTime).getTime(),
     error: response.error,
     fine_tuned_model: response.tunedModel?.model,
+    // PS fork (#343): the endpoint the tuned model is deployed to, so a
+    // virtual key that created the job owns it (psVirtualKeys/customModels).
+    ...(response.tunedModel?.endpoint && {
+      fine_tuned_endpoint: response.tunedModel.endpoint,
+    }),
     ...(response.endTime && {
       finished_at: new Date(response.endTime).getTime(),
     }),
