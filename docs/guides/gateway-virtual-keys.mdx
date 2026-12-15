@@ -524,9 +524,11 @@ Then, for calls made with a `key`-scoped key to that provider:
   owns that was uploaded elsewhere before the pin. An `output_data_config`
   (a Vertex AI `gs://` URI, or for Bedrock exactly
   `{"s3OutputDataConfig": {"s3Uri", "s3EncryptionKeyId"?}}`; any other
-  shape or key is refused) must be in the pinned bucket too; when it is left out, the output goes
-  next to the input (with object isolation on, Bedrock uses a folder of
-  the batch's own, see above).
+  shape or key is refused) must be in the pinned bucket too (with object
+  isolation on, a Vertex AI `output_data_config` is refused outright, see
+  above). When it is left out, the output goes next to the input, or with
+  object isolation on into a folder of the batch's own in the input's
+  bucket.
 - **Fine-tuning jobs** (`POST /v1/fine_tuning/jobs`): `training_file` and
   `validation_file` must be in the pinned bucket. On Bedrock, so must an
   `output_file` (exactly `{"s3Uri"}`); without one, the location Bedrock is given (the training
