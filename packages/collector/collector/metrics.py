@@ -60,6 +60,16 @@ assets_created_total = Counter(
     registry=registry,
 )
 
+virtual_key_tag_restamps_total = Counter(
+    "ps_collector_virtual_key_tag_restamps",
+    "Usage events whose virtual key the collector looked at to re-stamp its "
+    "pinned cost tags (#347, opt-in per tenant), by outcome: restamped (the "
+    "event's tags did not match the key's), untrusted (the ingest key lacks "
+    "virtual-keys:resolve), unknown (no such key in the tenant).",
+    ["outcome"],
+    registry=registry,
+)
+
 rate_limit_store_errors_total = Counter(
     "ps_collector_rate_limit_store_errors",
     "Rate limiter calls that could not reach the shared store (Redis) and "
@@ -91,6 +101,12 @@ def record_ingest(endpoint: str, outcome: str, count: int) -> None:
 def record_assets_created(endpoint: str, count: int) -> None:
     if count > 0:
         assets_created_total.labels(endpoint=endpoint).inc(count)
+
+
+def record_virtual_key_tag_restamps(counts: dict[str, int]) -> None:
+    for outcome, n in counts.items():
+        if n:
+            virtual_key_tag_restamps_total.labels(outcome).inc(n)
 
 
 def record_rate_limit_store_error(limiter: str) -> None:

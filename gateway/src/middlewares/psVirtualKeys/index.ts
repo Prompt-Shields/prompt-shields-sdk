@@ -567,13 +567,21 @@ function credentialsRejected(c: Context): Response {
 }
 
 /**
- * Telemetry fields for a call made with a virtual key: `user_id` (the
- * key's principal) when the call has no OIDC identity, whose subject wins.
+ * Telemetry fields for a call made with a virtual key: `virtual_key_id`
+ * (the key's id, never the key; the collector re-stamps the key's pinned
+ * cost tags from it when the tenant opts in, #347, and trusts it only from
+ * an ingest key holding `virtual-keys:resolve`), and `user_id` (the key's
+ * principal) when the call has no OIDC identity, whose subject wins.
  */
 export function virtualKeyTelemetryFields(c: {
   get: (key: string) => unknown;
-}): { user_id?: string } {
+}): { virtual_key_id?: string; user_id?: string } {
   const ctx = virtualKeyOfContext(c);
-  if (!ctx?.virtualKey.user_id || c.get(OIDC_IDENTITY_KEY)) return {};
-  return { user_id: ctx.virtualKey.user_id };
+  if (!ctx) return {};
+  const out: { virtual_key_id?: string; user_id?: string } = {
+    virtual_key_id: ctx.virtualKey.id,
+  };
+  if (ctx.virtualKey.user_id && !c.get(OIDC_IDENTITY_KEY))
+    out.user_id = ctx.virtualKey.user_id;
+  return out;
 }

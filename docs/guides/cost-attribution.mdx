@@ -52,6 +52,35 @@ For every call made with the key, the gateway rewrites `X-PS-Tags` before budget
 
 So a key's tags reach usage events, rollups (for keys listed in `cost_tag_keys`), `group_by=tag:<key>` series and showback, the FOCUS `Tags` column and `tag:<key>` budgets enforced by the gateway. Changing a key's tags applies to calls made after the gateways' 30-second cache; spend already recorded keeps its tags. Calls that do not go through the gateway with a virtual key (the SDK, or the gateway with the caller's own provider key) keep using `ps_metadata.tags` / `X-PS-Tags` as sent.
 
+### Re-stamping pinned tags at ingest (opt-in)
+
+A gateway older than the release that added pinned tags ignores them, and a gateway applies a key's old tags for up to its 30-second cache after an edit, so events can arrive with tags that do not match the key. A tenant can have the collector apply each key's **current** pinned tags again when the event is ingested. It is off by default; an operator turns it on per tenant:
+
+```bash
+curl -X PATCH "$COLLECTOR/api/v1/operator/tenants/$TENANT_ID" \
+  -H "Authorization: Bearer $OPERATOR_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"settings": {"virtual_key_tag_restamp": true}}'
+```
+
+With it on, an event that names the virtual key that served it (`virtual_key_id`, which gateways from this release on report) gets the gateway's own rule applied again from the key as it is now:
+
+- **`allow_caller_tags: false`**: the key's tags replace the event's tags (no tags when the key pins none).
+- **`allow_caller_tags: true`**: the key's tags, then the event's tags whose keys the key does not pin, at most 20. A key that pins no tags leaves the event as it is.
+
+What it trusts:
+
+- **Only the gateway's ingest key.** `virtual_key_id` is read only from a batch sent with an ingest key holding `virtual-keys:resolve`. So the key the gateway uses for telemetry (`PS_API_KEY`) needs that scope too; a gateway with a separate `PS_VIRTUAL_KEYS_API_KEY` and an `ingest:write`-only `PS_API_KEY` is not re-stamped. An SDK key cannot name a virtual key: its ids are ignored.
+- **Only the tenant's own keys.** An id that is no key of the tenant (deleted, another tenant's, made up) changes nothing. A revoked or expired key's tags still apply, because the call was made while the key was valid.
+
+What it records: the sending client's row in `GET /telemetry/loss` counts, under `ignored_fields`, `tags:restamped` (events whose tags changed), `virtual_key_id:untrusted` (ids sent with a key without `virtual-keys:resolve`) and `virtual_key_id:unknown`. The gateway reports its own client id, so a client with a growing `tags:restamped` is a gateway applying stale or no pinned tags. The collector metric `ps_collector_virtual_key_tag_restamps_total{outcome}` counts the same across tenants. An event whose tags already match is not counted, so a short rise after you edit a key's tags is expected.
+
+Limits:
+
+- **Gateways older than this release are not re-stamped.** They do not report which virtual key served a call, and the collector never guesses it from the team, project or user. Upgrade them; re-stamping covers a gateway's cache after an edit and gateways that misapply tags.
+- **Only new events.** Events already stored keep their tags, and so do the rollups built from them. Turning the setting off stops re-stamping for later events only.
+- The setting and each key's tags are cached in each collector process for `PS_VIRTUAL_KEY_TAG_RESTAMP_CACHE_SECONDS` (default 30, `0` turns the cache off), so an edit reaches the re-stamp within that time.
+- `virtual_key_id` is read for the re-stamp only; usage events do not store it.
+
 ## Bounded tag cardinality
 
 Raw events keep every valid tag until the raw retention purge. The usage rollups, kept about 25 months, keep only the tag keys the operator lists for the tenant in `settings.cost_tag_keys` (at most 10 keys; none by default):

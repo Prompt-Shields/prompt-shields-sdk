@@ -254,6 +254,11 @@ class Settings(BaseSettings):
     # or rewrap is picked up at once; status (disabled, expired) is checked
     # on every resolve. 0 disables the cache.
     virtual_key_credential_cache_seconds: int = 300
+    # Re-stamping a virtual key's pinned cost tags at ingest (#347,
+    # collector/virtual_key_tag_restamp.py, opt-in per tenant): how long this
+    # process caches the tenant setting and each key's tags. The gateways
+    # cache a resolution for 30 s too. 0 disables the cache.
+    virtual_key_tag_restamp_cache_seconds: int = 30
     # Dev/test only: allow http:// targets; private destinations (RFC 1918,
     # ULA, CGNAT; never loopback, link-local or cloud metadata); loopback
     # destinations (127.0.0.0/8, ::1) for a receiver on the same host.

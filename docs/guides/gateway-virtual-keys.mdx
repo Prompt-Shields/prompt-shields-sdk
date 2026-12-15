@@ -84,6 +84,11 @@ its spend is counted under. Upgrade every gateway replica before pinning tags
 on a key.
 </Warning>
 
+Telemetry from a call made with a virtual key carries the key's id
+(`virtual_key_id`, never the key), so a tenant can have the collector apply the
+key's current pinned tags again at ingest. That is opt-in; see
+[Re-stamping pinned tags at ingest](/guides/cost-attribution#re-stamping-pinned-tags-at-ingest-opt-in).
+
 `PATCH /virtual-keys/{id}` changes the name, pool, models, strategy,
 `object_scope`, expiry, limits, budget and tags (gateways pick up the change within their
 30-second cache; spend already counted this period is kept, and the audit

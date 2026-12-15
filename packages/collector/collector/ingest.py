@@ -3,6 +3,7 @@ import math
 import re
 from datetime import UTC, datetime
 from typing import Annotated, Any
+from uuid import UUID
 
 from db.models import AIUsageEvent
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -16,6 +17,7 @@ from collector import (
     tenant_keys,
     tenant_limits,
     user_identity,
+    virtual_key_tag_restamp,
 )
 from collector.auth import resolve_tenant
 from collector.data_flows import record_event_flows
@@ -144,6 +146,12 @@ class IngestEvent(BaseModel):
     team: str | None = None
     project: str | None = None
     tags: dict[str, str] | None = None
+    # The virtual key that served the call (#343), as the gateway reports
+    # it. Read only to re-stamp the key's pinned cost tags, and only from an
+    # ingest key holding virtual-keys:resolve (collector/
+    # virtual_key_tag_restamp.py); not stored. Lenient: anything but a UUID
+    # is dropped (counted as virtual_key_id:invalid).
+    virtual_key_id: UUID | None = None
     # Where the call ran (#388; the SDK's Claude on Vertex AI / Bedrock
     # fields): the model maker, the Vertex project and the AWS account.
     # Identifiers only (rollup and showback dimensions). Lenient like the
@@ -246,6 +254,18 @@ class IngestEvent(BaseModel):
     @classmethod
     def _tags(cls, value: Any) -> dict[str, str] | None:
         return cost_attribution.parse_tags(value)
+
+    @field_validator("virtual_key_id", mode="before")
+    @classmethod
+    def _virtual_key_id(cls, value: Any) -> UUID | None:
+        if isinstance(value, UUID):
+            return value
+        if not isinstance(value, str) or len(value) > 64:
+            return None
+        try:
+            return UUID(value.strip())
+        except ValueError:
+            return None
 
     @field_validator("model_family", mode="before")
     @classmethod
@@ -654,7 +674,7 @@ STORED_AS_SENT_IDENTITY_FIELDS = tuple(f for f in IDENTITY_TRACE_FIELDS if f != 
 
 # Cost attribution fields (#347): team and project are resolved to ids at
 # ingest, tags stored once validated.
-ATTRIBUTION_FIELDS = ("team", "project", "tags")
+ATTRIBUTION_FIELDS = ("team", "project", "tags", "virtual_key_id")
 
 # Cloud platform (#388) and pseudonymisation (#350) fields, stored as sent
 # once validated.
@@ -928,7 +948,7 @@ async def ingest_events(
         raise
 
     try:
-        assets_created = await _store_events(db, tenant_id, body.events)
+        ignored: dict[str, int] = {}
         if body.events:
             raw_events = [
                 canonical_event(e)
@@ -937,10 +957,24 @@ async def ingest_events(
             ignored = loss_accounting.ignored_fields(
                 raw_events, set(IngestEvent.model_fields)
             )
+            # Before the re-stamp, which may change an event's tags.
             for key, n in loss_accounting.invalid_fields(
                 raw_events, body.events, REPORTED_FIELDS
             ).items():
                 ignored[key] = ignored.get(key, 0) + n
+        # Pinned virtual-key tags (#347), opt-in per tenant; a key named by
+        # the event counts only from the gateway's key (module doc).
+        restamped = await virtual_key_tag_restamp.restamp(
+            db,
+            tenant_id,
+            body.events,
+            trusted=tenant_keys.VIRTUAL_KEYS_RESOLVE
+            in getattr(request.state, "tenant_key_scopes", frozenset()),
+        )
+        for key, n in restamped.loss_counts().items():
+            ignored[key] = ignored.get(key, 0) + n
+        assets_created = await _store_events(db, tenant_id, body.events)
+        if body.events:
             await loss_accounting.record_received(
                 db, tenant_id, meta, len(body.events), ignored
             )
@@ -954,6 +988,13 @@ async def ingest_events(
         raise
 
     metrics.record_ingest("events", "accepted", len(body.events))
+    metrics.record_virtual_key_tag_restamps(
+        {
+            "restamped": restamped.restamped,
+            "untrusted": restamped.untrusted,
+            "unknown": restamped.unknown,
+        }
+    )
     metrics.record_assets_created("events", assets_created)
     if body._unstorable:
         # Answered 200, so the client will not resend them.

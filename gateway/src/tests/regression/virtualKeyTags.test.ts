@@ -96,6 +96,9 @@ test('telemetry carries the key tags; the caller cannot override them', async ()
   expect(res.status).toBe(200);
   await until(() => events.length > 0, 'telemetry event');
   expect(events[0].tags).toBe('cost-center=CC 42,env=prod,feature=search');
+  // The key's id (never the key), so the collector can re-stamp its tags.
+  expect(events[0].virtual_key_id).toBe('vk-tags');
+  expect(JSON.stringify(events)).not.toContain(VK);
   expect(upstreamCalls).toHaveLength(1);
   for (const h of Object.keys(upstreamCalls[0].headers))
     expect(h.startsWith('x-ps-')).toBe(false);

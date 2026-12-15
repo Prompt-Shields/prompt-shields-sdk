@@ -5328,7 +5328,9 @@ components:
             Free-form settings. `retention_days` must be an integer between 1
             and 36500; `spend_anomaly` must be a `SpendAnomalySettings`
             object; `ingest_rate_limits` must be an `IngestRateLimitSettings`
-            object; `api_key` is refused.
+            object; `virtual_key_tag_restamp` must be a boolean (re-stamp
+            virtual keys' pinned cost tags at ingest, off by default);
+            `api_key` is refused.
         issue_api_key:
           type: boolean
           default: true
