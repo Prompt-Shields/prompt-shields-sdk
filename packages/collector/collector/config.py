@@ -254,6 +254,11 @@ class Settings(BaseSettings):
     # or rewrap is picked up at once; status (disabled, expired) is checked
     # on every resolve. 0 disables the cache.
     virtual_key_credential_cache_seconds: int = 300
+    # Virtual key object ownership records (#343): days the retention purge
+    # keeps them for tenants without settings["virtual_key_object_retention_days"].
+    # 0 (default) keeps them forever. Once a record is purged its owner loses
+    # access too: only pool-scoped keys reach an object of unknown owner.
+    virtual_key_object_retention_days_default: int = 0
     # Dev/test only: allow http:// targets; private destinations (RFC 1918,
     # ULA, CGNAT; never loopback, link-local or cloud metadata); loopback
     # destinations (127.0.0.0/8, ::1) for a receiver on the same host.
@@ -351,6 +356,17 @@ class Settings(BaseSettings):
     @classmethod
     def _valid_source_thresholds(cls, value: str) -> str:
         parse_source_thresholds(value)
+        return value
+
+    @field_validator("virtual_key_object_retention_days_default")
+    @classmethod
+    def _object_retention_days(cls, value: int) -> int:
+        # Checked at startup so a bad value cannot fail every tenant's purge.
+        if value != 0 and not 1 <= value <= 36500:
+            raise ValueError(
+                "PS_VIRTUAL_KEY_OBJECT_RETENTION_DAYS_DEFAULT must be 0 (keep forever) "
+                "or between 1 and 36500"
+            )
         return value
 
     @field_validator("webhook_timeout_seconds")
