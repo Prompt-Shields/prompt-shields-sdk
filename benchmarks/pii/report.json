@@ -1,0 +1,3494 @@
+{
+  "datasets": {
+    "checksum_v1": {
+      "categories": [
+        "iban",
+        "national_id"
+      ],
+      "examples": 148,
+      "file": "dataset.checksum.v1.jsonl",
+      "positive": 76,
+      "sha256": "391736cb25d735f274ddf9840067c76e1242b99161aaaeca4771246b01bda146"
+    },
+    "optin_v1": {
+      "categories": [
+        "financial_data",
+        "health_data",
+        "person_name",
+        "postal_address"
+      ],
+      "examples": 141,
+      "file": "dataset.optin.v1.jsonl",
+      "positive": 102,
+      "sha256": "184f43c444e33d2a09c55cdc41ac684e1672af7f08c86cb333af94d0bffeadba"
+    },
+    "optin_v2": {
+      "categories": [
+        "person_name",
+        "postal_address"
+      ],
+      "examples": 198,
+      "file": "dataset.optin.v2.jsonl",
+      "positive": 143,
+      "sha256": "e19c467ce76e0525b3d081d3359f57130d0c201c62d0e4acf87f2b6e29dfca99"
+    },
+    "v1": {
+      "categories": "all",
+      "examples": 716,
+      "file": "dataset.v1.jsonl",
+      "positive": 474,
+      "sha256": "51016e9fa0bc20f5afa6bd7643101aad8b267764252cf24edda0e93f74dbfbef"
+    }
+  },
+  "gates": [
+    {
+      "dataset": "v1",
+      "detector": "default",
+      "gate": "default",
+      "key": "credit_card",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "default",
+      "gate": "default",
+      "key": "email",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "default",
+      "gate": "default",
+      "key": "financial_data",
+      "margin": 0.0096,
+      "min_recall": 0.25,
+      "pass": true,
+      "recall": 0.2596
+    },
+    {
+      "dataset": "v1",
+      "detector": "default",
+      "gate": "default",
+      "key": "health_data",
+      "margin": 0.0009,
+      "min_recall": 0.09,
+      "pass": true,
+      "recall": 0.0909
+    },
+    {
+      "dataset": "v1",
+      "detector": "default",
+      "gate": "default",
+      "key": "iban",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "default",
+      "gate": "default",
+      "key": "ip_address",
+      "margin": 0.0036,
+      "min_recall": 0.86,
+      "pass": true,
+      "recall": 0.8636
+    },
+    {
+      "dataset": "v1",
+      "detector": "default",
+      "gate": "default",
+      "key": "national_id",
+      "margin": 0.0024,
+      "min_recall": 0.88,
+      "pass": true,
+      "recall": 0.8824
+    },
+    {
+      "dataset": "v1",
+      "detector": "default",
+      "gate": "default",
+      "key": "national_id@dk",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "default",
+      "gate": "default",
+      "key": "national_id@fi",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "default",
+      "gate": "default",
+      "key": "national_id@no",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "default",
+      "gate": "default",
+      "key": "national_id@se",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "default",
+      "gate": "default",
+      "key": "phone",
+      "margin": 0.0058,
+      "min_recall": 0.82,
+      "pass": true,
+      "recall": 0.8258
+    },
+    {
+      "dataset": "checksum_v1",
+      "detector": "default",
+      "gate": "default.checksum",
+      "key": "iban",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "checksum_v1",
+      "detector": "default",
+      "gate": "default.checksum",
+      "key": "national_id",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "checksum_v1",
+      "detector": "default",
+      "gate": "default.checksum",
+      "key": "national_id@dk",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "checksum_v1",
+      "detector": "default",
+      "gate": "default.checksum",
+      "key": "national_id@fi",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "checksum_v1",
+      "detector": "default",
+      "gate": "default.checksum",
+      "key": "national_id@no",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "checksum_v1",
+      "detector": "default",
+      "gate": "default.checksum",
+      "key": "national_id@se",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "credit_card",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "email",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "financial_data",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "health_data",
+      "margin": 0.0045,
+      "min_recall": 0.95,
+      "pass": true,
+      "recall": 0.9545
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "iban",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "ip_address",
+      "margin": 0.0036,
+      "min_recall": 0.86,
+      "pass": true,
+      "recall": 0.8636
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "national_id",
+      "margin": 0.0024,
+      "min_recall": 0.88,
+      "pass": true,
+      "recall": 0.8824
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "national_id@dk",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "national_id@fi",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "national_id@no",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "national_id@se",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "person_name",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "phone",
+      "margin": 0.0058,
+      "min_recall": 0.82,
+      "pass": true,
+      "recall": 0.8258
+    },
+    {
+      "dataset": "v1",
+      "detector": "opt_in",
+      "gate": "opt_in",
+      "key": "postal_address",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "optin_v1",
+      "detector": "opt_in",
+      "gate": "opt_in.holdout",
+      "key": "financial_data",
+      "margin": 0.0045,
+      "min_recall": 0.95,
+      "pass": true,
+      "recall": 0.9545
+    },
+    {
+      "dataset": "optin_v1",
+      "detector": "opt_in",
+      "gate": "opt_in.holdout",
+      "key": "health_data",
+      "margin": 0.0036,
+      "min_recall": 0.86,
+      "pass": true,
+      "recall": 0.8636
+    },
+    {
+      "dataset": "optin_v1",
+      "detector": "opt_in",
+      "gate": "opt_in.holdout",
+      "key": "person_name",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "optin_v1",
+      "detector": "opt_in",
+      "gate": "opt_in.holdout",
+      "key": "postal_address",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "optin_v2",
+      "detector": "opt_in",
+      "gate": "opt_in.holdout_v2",
+      "key": "person_name",
+      "margin": 0.0099,
+      "min_recall": 0.98,
+      "pass": true,
+      "recall": 0.9899
+    },
+    {
+      "dataset": "optin_v2",
+      "detector": "opt_in",
+      "gate": "opt_in.holdout_v2",
+      "key": "postal_address",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "checksum_v1",
+      "detector": "opt_in",
+      "gate": "opt_in.checksum",
+      "key": "iban",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "checksum_v1",
+      "detector": "opt_in",
+      "gate": "opt_in.checksum",
+      "key": "national_id",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "checksum_v1",
+      "detector": "opt_in",
+      "gate": "opt_in.checksum",
+      "key": "national_id@dk",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "checksum_v1",
+      "detector": "opt_in",
+      "gate": "opt_in.checksum",
+      "key": "national_id@fi",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "checksum_v1",
+      "detector": "opt_in",
+      "gate": "opt_in.checksum",
+      "key": "national_id@no",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    },
+    {
+      "dataset": "checksum_v1",
+      "detector": "opt_in",
+      "gate": "opt_in.checksum",
+      "key": "national_id@se",
+      "margin": 0.0,
+      "min_recall": 1.0,
+      "pass": true,
+      "recall": 1.0
+    }
+  ],
+  "issue": "#35",
+  "results": {
+    "default": {
+      "checksum_v1": {
+        "iban": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 24,
+          "tp": 24
+        },
+        "iban@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "iban@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "iban@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "iban@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "national_id": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 52,
+          "tp": 52
+        },
+        "national_id@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 16,
+          "tp": 16
+        },
+        "national_id@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "national_id@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "national_id@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        }
+      },
+      "v1": {
+        "credit_card": {
+          "f1": 0.967,
+          "fn": 0,
+          "fp": 3,
+          "precision": 0.9362,
+          "recall": 1.0,
+          "support": 44,
+          "tp": 44
+        },
+        "credit_card@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@dk": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@fr": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@pl": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "email": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 99,
+          "tp": 99
+        },
+        "email@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "financial_data": {
+          "f1": 0.4122,
+          "fn": 77,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.2596,
+          "support": 104,
+          "tp": 27
+        },
+        "financial_data@de": {
+          "f1": 0.3077,
+          "fn": 9,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.1818,
+          "support": 11,
+          "tp": 2
+        },
+        "financial_data@dk": {
+          "f1": 0.3636,
+          "fn": 7,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.2222,
+          "support": 9,
+          "tp": 2
+        },
+        "financial_data@es": {
+          "f1": 0.3636,
+          "fn": 7,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.2222,
+          "support": 9,
+          "tp": 2
+        },
+        "financial_data@fi": {
+          "f1": 0.4,
+          "fn": 6,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.25,
+          "support": 8,
+          "tp": 2
+        },
+        "financial_data@fr": {
+          "f1": 0.3077,
+          "fn": 9,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.1818,
+          "support": 11,
+          "tp": 2
+        },
+        "financial_data@gb": {
+          "f1": 0.6667,
+          "fn": 4,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.5,
+          "support": 8,
+          "tp": 4
+        },
+        "financial_data@it": {
+          "f1": 0.3333,
+          "fn": 8,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.2,
+          "support": 10,
+          "tp": 2
+        },
+        "financial_data@nl": {
+          "f1": 0.3333,
+          "fn": 8,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.2,
+          "support": 10,
+          "tp": 2
+        },
+        "financial_data@no": {
+          "f1": 0.3636,
+          "fn": 7,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.2222,
+          "support": 9,
+          "tp": 2
+        },
+        "financial_data@pl": {
+          "f1": 0.3333,
+          "fn": 8,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.2,
+          "support": 10,
+          "tp": 2
+        },
+        "financial_data@se": {
+          "f1": 0.7143,
+          "fn": 4,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.5556,
+          "support": 9,
+          "tp": 5
+        },
+        "health_data": {
+          "f1": 0.1667,
+          "fn": 20,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.0909,
+          "support": 22,
+          "tp": 2
+        },
+        "health_data@de": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "health_data@dk": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "health_data@es": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "health_data@fi": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "health_data@fr": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "health_data@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@it": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "health_data@nl": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "health_data@no": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "health_data@pl": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "health_data@se": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "iban": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 82,
+          "tp": 82
+        },
+        "iban@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "iban@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 7,
+          "tp": 7
+        },
+        "iban@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 7,
+          "tp": 7
+        },
+        "iban@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "iban@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "iban@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "iban@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "iban@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "iban@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 7,
+          "tp": 7
+        },
+        "iban@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "iban@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 7,
+          "tp": 7
+        },
+        "ip_address": {
+          "f1": 0.7917,
+          "fn": 6,
+          "fp": 14,
+          "precision": 0.7308,
+          "recall": 0.8636,
+          "support": 44,
+          "tp": 38
+        },
+        "ip_address@de": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "ip_address@dk": {
+          "f1": 0.75,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.75,
+          "recall": 0.75,
+          "support": 4,
+          "tp": 3
+        },
+        "ip_address@es": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "ip_address@fi": {
+          "f1": 0.75,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.75,
+          "recall": 0.75,
+          "support": 4,
+          "tp": 3
+        },
+        "ip_address@fr": {
+          "f1": 0.6667,
+          "fn": 0,
+          "fp": 4,
+          "precision": 0.5,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "ip_address@gb": {
+          "f1": 0.75,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.75,
+          "recall": 0.75,
+          "support": 4,
+          "tp": 3
+        },
+        "ip_address@it": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "ip_address@nl": {
+          "f1": 0.75,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.75,
+          "recall": 0.75,
+          "support": 4,
+          "tp": 3
+        },
+        "ip_address@no": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "ip_address@pl": {
+          "f1": 0.75,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.75,
+          "recall": 0.75,
+          "support": 4,
+          "tp": 3
+        },
+        "ip_address@se": {
+          "f1": 0.75,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.75,
+          "recall": 0.75,
+          "support": 4,
+          "tp": 3
+        },
+        "national_id": {
+          "f1": 0.8511,
+          "fn": 8,
+          "fp": 13,
+          "precision": 0.8219,
+          "recall": 0.8824,
+          "support": 68,
+          "tp": 60
+        },
+        "national_id@de": {
+          "f1": null,
+          "fn": 0,
+          "fp": 2,
+          "precision": 0.0,
+          "recall": null,
+          "support": 0,
+          "tp": 0
+        },
+        "national_id@dk": {
+          "f1": 0.9677,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.9375,
+          "recall": 1.0,
+          "support": 15,
+          "tp": 15
+        },
+        "national_id@es": {
+          "f1": null,
+          "fn": 2,
+          "fp": 1,
+          "precision": 0.0,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "national_id@fi": {
+          "f1": 0.9677,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.9375,
+          "recall": 1.0,
+          "support": 15,
+          "tp": 15
+        },
+        "national_id@fr": {
+          "f1": null,
+          "fn": 2,
+          "fp": 1,
+          "precision": 0.0,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "national_id@gb": {
+          "f1": null,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.0,
+          "recall": null,
+          "support": 0,
+          "tp": 0
+        },
+        "national_id@it": {
+          "f1": null,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.0,
+          "recall": null,
+          "support": 0,
+          "tp": 0
+        },
+        "national_id@nl": {
+          "f1": null,
+          "fn": 2,
+          "fp": 1,
+          "precision": 0.0,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "national_id@no": {
+          "f1": 0.9375,
+          "fn": 0,
+          "fp": 2,
+          "precision": 0.8824,
+          "recall": 1.0,
+          "support": 15,
+          "tp": 15
+        },
+        "national_id@pl": {
+          "f1": null,
+          "fn": 2,
+          "fp": 1,
+          "precision": 0.0,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "national_id@se": {
+          "f1": 0.9677,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.9375,
+          "recall": 1.0,
+          "support": 15,
+          "tp": 15
+        },
+        "person_name": {
+          "f1": null,
+          "fn": 104,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 104,
+          "tp": 0
+        },
+        "person_name@de": {
+          "f1": null,
+          "fn": 8,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 8,
+          "tp": 0
+        },
+        "person_name@dk": {
+          "f1": null,
+          "fn": 12,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 12,
+          "tp": 0
+        },
+        "person_name@es": {
+          "f1": null,
+          "fn": 8,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 8,
+          "tp": 0
+        },
+        "person_name@fi": {
+          "f1": null,
+          "fn": 12,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 12,
+          "tp": 0
+        },
+        "person_name@fr": {
+          "f1": null,
+          "fn": 8,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 8,
+          "tp": 0
+        },
+        "person_name@gb": {
+          "f1": null,
+          "fn": 8,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 8,
+          "tp": 0
+        },
+        "person_name@it": {
+          "f1": null,
+          "fn": 8,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 8,
+          "tp": 0
+        },
+        "person_name@nl": {
+          "f1": null,
+          "fn": 8,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 8,
+          "tp": 0
+        },
+        "person_name@no": {
+          "f1": null,
+          "fn": 12,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 12,
+          "tp": 0
+        },
+        "person_name@pl": {
+          "f1": null,
+          "fn": 8,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 8,
+          "tp": 0
+        },
+        "person_name@se": {
+          "f1": null,
+          "fn": 12,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 12,
+          "tp": 0
+        },
+        "phone": {
+          "f1": 0.5505,
+          "fn": 23,
+          "fp": 155,
+          "precision": 0.4129,
+          "recall": 0.8258,
+          "support": 132,
+          "tp": 109
+        },
+        "phone@de": {
+          "f1": 0.6486,
+          "fn": 0,
+          "fp": 13,
+          "precision": 0.48,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone@dk": {
+          "f1": 0.4186,
+          "fn": 3,
+          "fp": 22,
+          "precision": 0.2903,
+          "recall": 0.75,
+          "support": 12,
+          "tp": 9
+        },
+        "phone@es": {
+          "f1": 0.5185,
+          "fn": 5,
+          "fp": 8,
+          "precision": 0.4667,
+          "recall": 0.5833,
+          "support": 12,
+          "tp": 7
+        },
+        "phone@fi": {
+          "f1": 0.6316,
+          "fn": 0,
+          "fp": 14,
+          "precision": 0.4615,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone@fr": {
+          "f1": 0.6667,
+          "fn": 0,
+          "fp": 12,
+          "precision": 0.5,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone@gb": {
+          "f1": 0.7059,
+          "fn": 0,
+          "fp": 10,
+          "precision": 0.5455,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone@it": {
+          "f1": 0.7059,
+          "fn": 0,
+          "fp": 10,
+          "precision": 0.5455,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone@nl": {
+          "f1": 0.7059,
+          "fn": 0,
+          "fp": 10,
+          "precision": 0.5455,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone@no": {
+          "f1": 0.35,
+          "fn": 5,
+          "fp": 21,
+          "precision": 0.25,
+          "recall": 0.5833,
+          "support": 12,
+          "tp": 7
+        },
+        "phone@pl": {
+          "f1": 0.1538,
+          "fn": 10,
+          "fp": 12,
+          "precision": 0.1429,
+          "recall": 0.1667,
+          "support": 12,
+          "tp": 2
+        },
+        "phone@se": {
+          "f1": 0.5106,
+          "fn": 0,
+          "fp": 23,
+          "precision": 0.3429,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "postal_address": {
+          "f1": null,
+          "fn": 22,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 22,
+          "tp": 0
+        },
+        "postal_address@de": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "postal_address@dk": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "postal_address@es": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "postal_address@fi": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "postal_address@fr": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "postal_address@gb": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "postal_address@it": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "postal_address@nl": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "postal_address@no": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "postal_address@pl": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "postal_address@se": {
+          "f1": null,
+          "fn": 2,
+          "fp": 0,
+          "precision": null,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        }
+      }
+    },
+    "opt_in": {
+      "checksum_v1": {
+        "iban": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 24,
+          "tp": 24
+        },
+        "iban@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "iban@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "iban@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "iban@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "national_id": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 52,
+          "tp": 52
+        },
+        "national_id@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 16,
+          "tp": 16
+        },
+        "national_id@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "national_id@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "national_id@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        }
+      },
+      "optin_v1": {
+        "financial_data": {
+          "f1": 0.9767,
+          "fn": 1,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.9545,
+          "support": 22,
+          "tp": 21
+        },
+        "financial_data@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "financial_data@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "financial_data@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "financial_data@fi": {
+          "f1": 0.6667,
+          "fn": 1,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.5,
+          "support": 2,
+          "tp": 1
+        },
+        "financial_data@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "financial_data@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "financial_data@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "financial_data@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "financial_data@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "financial_data@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "financial_data@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data": {
+          "f1": 0.9048,
+          "fn": 3,
+          "fp": 1,
+          "precision": 0.95,
+          "recall": 0.8636,
+          "support": 22,
+          "tp": 19
+        },
+        "health_data@de": {
+          "f1": 0.6667,
+          "fn": 1,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.5,
+          "support": 2,
+          "tp": 1
+        },
+        "health_data@dk": {
+          "f1": 0.8,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.6667,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@gb": {
+          "f1": 0.6667,
+          "fn": 1,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.5,
+          "support": 2,
+          "tp": 1
+        },
+        "health_data@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@pl": {
+          "f1": 0.6667,
+          "fn": 1,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.5,
+          "support": 2,
+          "tp": 1
+        },
+        "health_data@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "person_name": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 48,
+          "tp": 48
+        },
+        "person_name@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 5,
+          "tp": 5
+        },
+        "person_name@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "person_name@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "person_name@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "person_name@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "person_name@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 5,
+          "tp": 5
+        },
+        "person_name@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "person_name@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "person_name@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "person_name@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "person_name@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "postal_address": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 22,
+          "tp": 22
+        },
+        "postal_address@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        }
+      },
+      "optin_v2": {
+        "person_name": {
+          "f1": 0.9899,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.9899,
+          "recall": 0.9899,
+          "support": 99,
+          "tp": 98
+        },
+        "person_name@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "person_name@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "person_name@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "person_name@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "person_name@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "person_name@gb": {
+          "f1": 0.9412,
+          "fn": 1,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.8889,
+          "support": 9,
+          "tp": 8
+        },
+        "person_name@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "person_name@nl": {
+          "f1": 0.9474,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.9,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "person_name@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "person_name@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "person_name@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "postal_address": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 66,
+          "tp": 66
+        },
+        "postal_address@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "postal_address@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "postal_address@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "postal_address@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "postal_address@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "postal_address@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "postal_address@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "postal_address@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "postal_address@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "postal_address@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "postal_address@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        }
+      },
+      "v1": {
+        "credit_card": {
+          "f1": 0.967,
+          "fn": 0,
+          "fp": 3,
+          "precision": 0.9362,
+          "recall": 1.0,
+          "support": 44,
+          "tp": 44
+        },
+        "credit_card@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@dk": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@fr": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@pl": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "credit_card@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "email": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 99,
+          "tp": 99
+        },
+        "email@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "email@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "financial_data": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 104,
+          "tp": 104
+        },
+        "financial_data@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 11,
+          "tp": 11
+        },
+        "financial_data@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "financial_data@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "financial_data@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "financial_data@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 11,
+          "tp": 11
+        },
+        "financial_data@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "financial_data@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 10,
+          "tp": 10
+        },
+        "financial_data@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 10,
+          "tp": 10
+        },
+        "financial_data@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "financial_data@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 10,
+          "tp": 10
+        },
+        "financial_data@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "health_data": {
+          "f1": 0.9767,
+          "fn": 1,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.9545,
+          "support": 22,
+          "tp": 21
+        },
+        "health_data@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@it": {
+          "f1": 0.6667,
+          "fn": 1,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 0.5,
+          "support": 2,
+          "tp": 1
+        },
+        "health_data@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "health_data@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "iban": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 82,
+          "tp": 82
+        },
+        "iban@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "iban@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 7,
+          "tp": 7
+        },
+        "iban@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 7,
+          "tp": 7
+        },
+        "iban@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "iban@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 9,
+          "tp": 9
+        },
+        "iban@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 6,
+          "tp": 6
+        },
+        "iban@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "iban@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "iban@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 7,
+          "tp": 7
+        },
+        "iban@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "iban@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 7,
+          "tp": 7
+        },
+        "ip_address": {
+          "f1": 0.7917,
+          "fn": 6,
+          "fp": 14,
+          "precision": 0.7308,
+          "recall": 0.8636,
+          "support": 44,
+          "tp": 38
+        },
+        "ip_address@de": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "ip_address@dk": {
+          "f1": 0.75,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.75,
+          "recall": 0.75,
+          "support": 4,
+          "tp": 3
+        },
+        "ip_address@es": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "ip_address@fi": {
+          "f1": 0.75,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.75,
+          "recall": 0.75,
+          "support": 4,
+          "tp": 3
+        },
+        "ip_address@fr": {
+          "f1": 0.6667,
+          "fn": 0,
+          "fp": 4,
+          "precision": 0.5,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "ip_address@gb": {
+          "f1": 0.75,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.75,
+          "recall": 0.75,
+          "support": 4,
+          "tp": 3
+        },
+        "ip_address@it": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "ip_address@nl": {
+          "f1": 0.75,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.75,
+          "recall": 0.75,
+          "support": 4,
+          "tp": 3
+        },
+        "ip_address@no": {
+          "f1": 0.8889,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.8,
+          "recall": 1.0,
+          "support": 4,
+          "tp": 4
+        },
+        "ip_address@pl": {
+          "f1": 0.75,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.75,
+          "recall": 0.75,
+          "support": 4,
+          "tp": 3
+        },
+        "ip_address@se": {
+          "f1": 0.75,
+          "fn": 1,
+          "fp": 1,
+          "precision": 0.75,
+          "recall": 0.75,
+          "support": 4,
+          "tp": 3
+        },
+        "national_id": {
+          "f1": 0.8511,
+          "fn": 8,
+          "fp": 13,
+          "precision": 0.8219,
+          "recall": 0.8824,
+          "support": 68,
+          "tp": 60
+        },
+        "national_id@de": {
+          "f1": null,
+          "fn": 0,
+          "fp": 2,
+          "precision": 0.0,
+          "recall": null,
+          "support": 0,
+          "tp": 0
+        },
+        "national_id@dk": {
+          "f1": 0.9677,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.9375,
+          "recall": 1.0,
+          "support": 15,
+          "tp": 15
+        },
+        "national_id@es": {
+          "f1": null,
+          "fn": 2,
+          "fp": 1,
+          "precision": 0.0,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "national_id@fi": {
+          "f1": 0.9677,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.9375,
+          "recall": 1.0,
+          "support": 15,
+          "tp": 15
+        },
+        "national_id@fr": {
+          "f1": null,
+          "fn": 2,
+          "fp": 1,
+          "precision": 0.0,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "national_id@gb": {
+          "f1": null,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.0,
+          "recall": null,
+          "support": 0,
+          "tp": 0
+        },
+        "national_id@it": {
+          "f1": null,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.0,
+          "recall": null,
+          "support": 0,
+          "tp": 0
+        },
+        "national_id@nl": {
+          "f1": null,
+          "fn": 2,
+          "fp": 1,
+          "precision": 0.0,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "national_id@no": {
+          "f1": 0.9375,
+          "fn": 0,
+          "fp": 2,
+          "precision": 0.8824,
+          "recall": 1.0,
+          "support": 15,
+          "tp": 15
+        },
+        "national_id@pl": {
+          "f1": null,
+          "fn": 2,
+          "fp": 1,
+          "precision": 0.0,
+          "recall": 0.0,
+          "support": 2,
+          "tp": 0
+        },
+        "national_id@se": {
+          "f1": 0.9677,
+          "fn": 0,
+          "fp": 1,
+          "precision": 0.9375,
+          "recall": 1.0,
+          "support": 15,
+          "tp": 15
+        },
+        "person_name": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 104,
+          "tp": 104
+        },
+        "person_name@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "person_name@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "person_name@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "person_name@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "person_name@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "person_name@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "person_name@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "person_name@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "person_name@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "person_name@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 8,
+          "tp": 8
+        },
+        "person_name@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone": {
+          "f1": 0.5505,
+          "fn": 23,
+          "fp": 155,
+          "precision": 0.4129,
+          "recall": 0.8258,
+          "support": 132,
+          "tp": 109
+        },
+        "phone@de": {
+          "f1": 0.6486,
+          "fn": 0,
+          "fp": 13,
+          "precision": 0.48,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone@dk": {
+          "f1": 0.4186,
+          "fn": 3,
+          "fp": 22,
+          "precision": 0.2903,
+          "recall": 0.75,
+          "support": 12,
+          "tp": 9
+        },
+        "phone@es": {
+          "f1": 0.5185,
+          "fn": 5,
+          "fp": 8,
+          "precision": 0.4667,
+          "recall": 0.5833,
+          "support": 12,
+          "tp": 7
+        },
+        "phone@fi": {
+          "f1": 0.6316,
+          "fn": 0,
+          "fp": 14,
+          "precision": 0.4615,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone@fr": {
+          "f1": 0.6667,
+          "fn": 0,
+          "fp": 12,
+          "precision": 0.5,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone@gb": {
+          "f1": 0.7059,
+          "fn": 0,
+          "fp": 10,
+          "precision": 0.5455,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone@it": {
+          "f1": 0.7059,
+          "fn": 0,
+          "fp": 10,
+          "precision": 0.5455,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone@nl": {
+          "f1": 0.7059,
+          "fn": 0,
+          "fp": 10,
+          "precision": 0.5455,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "phone@no": {
+          "f1": 0.35,
+          "fn": 5,
+          "fp": 21,
+          "precision": 0.25,
+          "recall": 0.5833,
+          "support": 12,
+          "tp": 7
+        },
+        "phone@pl": {
+          "f1": 0.1538,
+          "fn": 10,
+          "fp": 12,
+          "precision": 0.1429,
+          "recall": 0.1667,
+          "support": 12,
+          "tp": 2
+        },
+        "phone@se": {
+          "f1": 0.5106,
+          "fn": 0,
+          "fp": 23,
+          "precision": 0.3429,
+          "recall": 1.0,
+          "support": 12,
+          "tp": 12
+        },
+        "postal_address": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 22,
+          "tp": 22
+        },
+        "postal_address@de": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@dk": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@es": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@fi": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@fr": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@gb": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@it": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@nl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@no": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@pl": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        },
+        "postal_address@se": {
+          "f1": 1.0,
+          "fn": 0,
+          "fp": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "support": 2,
+          "tp": 2
+        }
+      }
+    }
+  },
+  "schema": "ps-pii-benchmark-report.v1",
+  "threshold_status": "proposed, pending security sign-off"
+}

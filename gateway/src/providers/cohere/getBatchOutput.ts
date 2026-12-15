@@ -7,6 +7,7 @@ import { CohereEmbedResponseTransformBatch } from './embed';
 import { COHERE } from '../../globals';
 import { externalServiceFetch } from '../../utils/fetch';
 import { isSafeUpstreamURL } from '../../middlewares/requestValidator';
+import { requestPath } from '../../utils/requestPath';
 
 /**
  * PS fork (security): dataset part URLs come from the Cohere response and are
@@ -52,7 +53,7 @@ export const CohereGetBatchOutputHandler = async ({
     const endpoint = CohereAPIConfig.getEndpoint({
       providerOptions,
       fn: 'retrieveBatch',
-      gatewayRequestURL: requestURL.replace('/output', ''),
+      gatewayRequestURL: requestPath(requestURL).replace('/output', ''),
       c,
       gatewayRequestBodyJSON: {},
     });

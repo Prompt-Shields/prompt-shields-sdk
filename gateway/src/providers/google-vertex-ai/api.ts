@@ -7,6 +7,7 @@ import {
   assertWorkloadUpstreamIsGoogle,
   getGcpHostAccessToken,
 } from '../../utils/gcpAmbientAuth';
+import { requestPath } from '../../utils/requestPath';
 
 /**
  * PS fork (#208): re-implemented from the Portkey enterprise changelog 2.31
@@ -165,7 +166,7 @@ export const GoogleApiConfig: ProviderAPIConfig = {
       ].includes(fn)
         ? -2
         : -1;
-      const jobId = gatewayRequestURL.split('/').at(jobIdIndex);
+      const jobId = requestPath(gatewayRequestURL).split('/').at(jobIdIndex);
 
       const url = new URL(gatewayRequestURL);
       const params = new URLSearchParams(url.search);

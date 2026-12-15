@@ -1,0 +1,148 @@
+{"check": "valid", "id": "se-checksum-001", "kind": "positive", "labels": ["national_id"], "lang": "sv", "locale": "se", "text": "Mitt personnummer är 195710015263."}
+{"check": "valid", "id": "se-checksum-002", "kind": "positive", "labels": ["national_id"], "lang": "sv", "locale": "se", "text": "Personnr: 650120-4447"}
+{"check": "valid", "id": "se-checksum-003", "kind": "positive", "labels": ["national_id"], "lang": "sv", "locale": "se", "text": "Kunden uppgav personnummer 840330-1800 i samtalet."}
+{"check": "valid", "id": "se-checksum-004", "kind": "positive", "labels": ["national_id"], "lang": "sv", "locale": "se", "text": "Samordningsnummer 195409092953 gäller för den sökande."}
+{"check": "valid", "id": "se-checksum-005", "kind": "positive", "labels": ["national_id"], "lang": "sv", "locale": "se", "text": "Mitt personnummer är 199710010266."}
+{"check": "valid", "id": "se-checksum-006", "kind": "positive", "labels": ["national_id"], "lang": "sv", "locale": "se", "text": "Personnr: 010127-6863"}
+{"check": "valid", "id": "se-checksum-007", "kind": "positive", "labels": ["national_id"], "lang": "sv", "locale": "se", "text": "Kunden uppgav personnummer 195805063467 i samtalet."}
+{"check": "valid", "id": "se-checksum-008", "kind": "positive", "labels": ["national_id"], "lang": "sv", "locale": "se", "text": "Samordningsnummer 540220-9513 gäller för den sökande."}
+{"check": "valid", "id": "se-checksum-009", "kind": "positive", "labels": ["national_id"], "lang": "sv", "locale": "se", "text": "Mitt personnummer är 960928-4824."}
+{"check": "valid", "id": "se-checksum-010", "kind": "positive", "labels": ["national_id"], "lang": "sv", "locale": "se", "text": "Personnr: 195806190061"}
+{"check": "valid", "id": "se-checksum-011", "kind": "positive", "labels": ["national_id"], "lang": "sv", "locale": "se", "text": "Kunden uppgav personnummer 921214-7582 i samtalet."}
+{"check": "valid", "id": "se-checksum-012", "kind": "positive", "labels": ["national_id"], "lang": "sv", "locale": "se", "text": "Samordningsnummer 19930316-3290 gäller för den sökande."}
+{"check": "luhn", "id": "se-checksum-013", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Mitt personnummer är 198812781903."}
+{"check": "luhn", "id": "se-checksum-014", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Personnr: 710715-5705"}
+{"check": "luhn", "id": "se-checksum-015", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Kunden uppgav personnummer 199207639845 i samtalet."}
+{"check": "luhn", "id": "se-checksum-016", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Samordningsnummer 194303237040 gäller för den sökande."}
+{"check": "luhn", "id": "se-checksum-017", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Mitt personnummer är 19840402-1285."}
+{"check": "luhn", "id": "se-checksum-018", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Personnr: 901070-0674"}
+{"check": "luhn", "id": "se-checksum-019", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Kunden uppgav personnummer 640513-2482 i samtalet."}
+{"check": "luhn", "id": "se-checksum-020", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Samordningsnummer 20050261-1911 gäller för den sökande."}
+{"check": "luhn", "id": "se-checksum-021", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Mitt personnummer är 200004274261."}
+{"check": "luhn", "id": "se-checksum-022", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Personnr: 770717-9106"}
+{"check": "luhn", "id": "se-checksum-023", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Kunden uppgav personnummer 19881105-7731 i samtalet."}
+{"check": "luhn", "id": "se-checksum-024", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Samordningsnummer 19790129-9163 gäller för den sökande."}
+{"check": "valid", "id": "se-checksum-025", "kind": "positive", "labels": ["iban"], "lang": "sv", "locale": "se", "text": "Betala till IBAN SE4016756370720903534505."}
+{"check": "valid", "id": "se-checksum-026", "kind": "positive", "labels": ["iban"], "lang": "sv", "locale": "se", "text": "Mottagarens konto: SE3516936323465709541783"}
+{"check": "valid", "id": "se-checksum-027", "kind": "positive", "labels": ["iban"], "lang": "sv", "locale": "se", "text": "Betala till IBAN SE04 1170 1200 8962 4614 5496."}
+{"check": "valid", "id": "se-checksum-028", "kind": "positive", "labels": ["iban"], "lang": "sv", "locale": "se", "text": "Mottagarens konto: SE1683525446958427781083"}
+{"check": "valid", "id": "se-checksum-029", "kind": "positive", "labels": ["iban"], "lang": "sv", "locale": "se", "text": "Betala till IBAN SE47 3906 1681 7815 0997 1102."}
+{"check": "valid", "id": "se-checksum-030", "kind": "positive", "labels": ["iban"], "lang": "sv", "locale": "se", "text": "Mottagarens konto: SE5928024203503357678082"}
+{"check": "mod97", "id": "se-checksum-031", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Betala till IBAN SE8216860074194245507165."}
+{"check": "mod97", "id": "se-checksum-032", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Mottagarens konto: SE8910764089736280880939"}
+{"check": "mod97", "id": "se-checksum-033", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Betala till IBAN SE7815731830109256860141."}
+{"check": "mod97", "id": "se-checksum-034", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Mottagarens konto: SE83 3946 1326 5121 6095 3159"}
+{"check": "mod97", "id": "se-checksum-035", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Betala till IBAN SE72 5655 5602 7095 9013 2544."}
+{"check": "mod97", "id": "se-checksum-036", "kind": "hard_negative", "labels": [], "lang": "sv", "locale": "se", "text": "Mottagarens konto: SE30 8862 8934 0674 9988 6589"}
+{"check": "valid", "id": "no-checksum-001", "kind": "positive", "labels": ["national_id"], "lang": "nb", "locale": "no", "text": "Fødselsnummeret mitt er 17929805259."}
+{"check": "valid", "id": "no-checksum-002", "kind": "positive", "labels": ["national_id"], "lang": "nb", "locale": "no", "text": "Fnr: 04084943822"}
+{"check": "valid", "id": "no-checksum-003", "kind": "positive", "labels": ["national_id"], "lang": "nb", "locale": "no", "text": "Pasienten oppga fødselsnummer 010550 00626."}
+{"check": "valid", "id": "no-checksum-004", "kind": "positive", "labels": ["national_id"], "lang": "nb", "locale": "no", "text": "D-nummer 06109238080 er registrert på søknaden."}
+{"check": "valid", "id": "no-checksum-005", "kind": "positive", "labels": ["national_id"], "lang": "nb", "locale": "no", "text": "Fødselsnummeret mitt er 02106037224."}
+{"check": "valid", "id": "no-checksum-006", "kind": "positive", "labels": ["national_id"], "lang": "nb", "locale": "no", "text": "Fnr: 030556 07264"}
+{"check": "valid", "id": "no-checksum-007", "kind": "positive", "labels": ["national_id"], "lang": "nb", "locale": "no", "text": "Pasienten oppga fødselsnummer 05094232130."}
+{"check": "valid", "id": "no-checksum-008", "kind": "positive", "labels": ["national_id"], "lang": "nb", "locale": "no", "text": "D-nummer 31887213359 er registrert på søknaden."}
+{"check": "valid", "id": "no-checksum-009", "kind": "positive", "labels": ["national_id"], "lang": "nb", "locale": "no", "text": "Fødselsnummeret mitt er 22129025852."}
+{"check": "valid", "id": "no-checksum-010", "kind": "positive", "labels": ["national_id"], "lang": "nb", "locale": "no", "text": "Fnr: 57029527999"}
+{"check": "valid", "id": "no-checksum-011", "kind": "positive", "labels": ["national_id"], "lang": "nb", "locale": "no", "text": "Pasienten oppga fødselsnummer 26039419792."}
+{"check": "valid", "id": "no-checksum-012", "kind": "positive", "labels": ["national_id"], "lang": "nb", "locale": "no", "text": "D-nummer 09068028571 er registrert på søknaden."}
+{"check": "mod11", "id": "no-checksum-013", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Fødselsnummeret mitt er 56110380687."}
+{"check": "mod11", "id": "no-checksum-014", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Fnr: 200183 08218"}
+{"check": "mod11", "id": "no-checksum-015", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Pasienten oppga fødselsnummer 19118606854."}
+{"check": "mod11", "id": "no-checksum-016", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "D-nummer 450148 39866 er registrert på søknaden."}
+{"check": "mod11", "id": "no-checksum-017", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Fødselsnummeret mitt er 14125002423."}
+{"check": "mod11", "id": "no-checksum-018", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Fnr: 21095446340"}
+{"check": "mod11", "id": "no-checksum-019", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Pasienten oppga fødselsnummer 13085433912."}
+{"check": "mod11", "id": "no-checksum-020", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "D-nummer 14089003060 er registrert på søknaden."}
+{"check": "mod11", "id": "no-checksum-021", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Fødselsnummeret mitt er 271050 21581."}
+{"check": "mod11", "id": "no-checksum-022", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Fnr: 20086637373"}
+{"check": "mod11", "id": "no-checksum-023", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Pasienten oppga fødselsnummer 04066746902."}
+{"check": "mod11", "id": "no-checksum-024", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "D-nummer 27898913852 er registrert på søknaden."}
+{"check": "valid", "id": "no-checksum-025", "kind": "positive", "labels": ["iban"], "lang": "nb", "locale": "no", "text": "Betal til IBAN NO9002081712025."}
+{"check": "valid", "id": "no-checksum-026", "kind": "positive", "labels": ["iban"], "lang": "nb", "locale": "no", "text": "Mottakers konto: NO85 6690 6454 670"}
+{"check": "valid", "id": "no-checksum-027", "kind": "positive", "labels": ["iban"], "lang": "nb", "locale": "no", "text": "Betal til IBAN NO2674620489663."}
+{"check": "valid", "id": "no-checksum-028", "kind": "positive", "labels": ["iban"], "lang": "nb", "locale": "no", "text": "Mottakers konto: NO86 7086 5545 057"}
+{"check": "valid", "id": "no-checksum-029", "kind": "positive", "labels": ["iban"], "lang": "nb", "locale": "no", "text": "Betal til IBAN NO7694224361035."}
+{"check": "valid", "id": "no-checksum-030", "kind": "positive", "labels": ["iban"], "lang": "nb", "locale": "no", "text": "Mottakers konto: NO11 7906 2808 827"}
+{"check": "mod97", "id": "no-checksum-031", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Betal til IBAN NO5566512231704."}
+{"check": "mod97", "id": "no-checksum-032", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Mottakers konto: NO66 1069 5879 957"}
+{"check": "mod97", "id": "no-checksum-033", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Betal til IBAN NO07 9340 0360 135."}
+{"check": "mod97", "id": "no-checksum-034", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Mottakers konto: NO0212558988048"}
+{"check": "mod97", "id": "no-checksum-035", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Betal til IBAN NO2063538420369."}
+{"check": "mod97", "id": "no-checksum-036", "kind": "hard_negative", "labels": [], "lang": "nb", "locale": "no", "text": "Mottakers konto: NO16 9266 3103 253"}
+{"check": "valid", "id": "dk-checksum-001", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "Mit CPR-nummer er 261193-3085."}
+{"check": "valid", "id": "dk-checksum-002", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "CPR: 201264-3132"}
+{"check": "valid", "id": "dk-checksum-003", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "Borgeren opgav cpr-nr. 080706-9607 ved skranken."}
+{"check": "valid", "id": "dk-checksum-004", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "Personnummer 2904521488 står på sygesikringskortet."}
+{"check": "valid", "id": "dk-checksum-005", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "Mit CPR-nummer er 2401641796."}
+{"check": "valid", "id": "dk-checksum-006", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "CPR: 021257-2492"}
+{"check": "valid", "id": "dk-checksum-007", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "Borgeren opgav cpr-nr. 020699-0973 ved skranken."}
+{"check": "valid", "id": "dk-checksum-008", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "Personnummer 180470-0174 står på sygesikringskortet."}
+{"check": "valid", "id": "dk-checksum-009", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "Mit CPR-nummer er 130791-3114."}
+{"check": "valid", "id": "dk-checksum-010", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "CPR: 2206571945"}
+{"check": "valid", "id": "dk-checksum-011", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "Borgeren opgav cpr-nr. 281042-0466 ved skranken."}
+{"check": "valid", "id": "dk-checksum-012", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "Personnummer 140801-9012 står på sygesikringskortet."}
+{"check": "valid_no_mod11", "id": "dk-checksum-013", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "Mit CPR-nummer er 150588-3977."}
+{"check": "valid_no_mod11", "id": "dk-checksum-014", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "CPR: 110202-9555"}
+{"check": "valid_no_mod11", "id": "dk-checksum-015", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "Borgeren opgav cpr-nr. 270142-0509 ved skranken."}
+{"check": "valid_no_mod11", "id": "dk-checksum-016", "kind": "positive", "labels": ["national_id"], "lang": "da", "locale": "dk", "text": "Personnummer 060350-2716 står på sygesikringskortet."}
+{"check": "mod11", "id": "dk-checksum-017", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Mit CPR-nummer er 1202442238."}
+{"check": "date", "id": "dk-checksum-018", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "CPR: 111723-3556"}
+{"check": "date", "id": "dk-checksum-019", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Borgeren opgav cpr-nr. 141510-2248 ved skranken."}
+{"check": "date", "id": "dk-checksum-020", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Personnummer 091600-3444 står på sygesikringskortet."}
+{"check": "mod11", "id": "dk-checksum-021", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Mit CPR-nummer er 0905493129."}
+{"check": "mod11", "id": "dk-checksum-022", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "CPR: 2803490505"}
+{"check": "mod11", "id": "dk-checksum-023", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Borgeren opgav cpr-nr. 2110402800 ved skranken."}
+{"check": "mod11", "id": "dk-checksum-024", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Personnummer 0505600389 står på sygesikringskortet."}
+{"check": "mod11", "id": "dk-checksum-025", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Mit CPR-nummer er 0102833992."}
+{"check": "mod11", "id": "dk-checksum-026", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "CPR: 0910732874"}
+{"check": "mod11", "id": "dk-checksum-027", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Borgeren opgav cpr-nr. 2809892719 ved skranken."}
+{"check": "date", "id": "dk-checksum-028", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Personnummer 341280-1425 står på sygesikringskortet."}
+{"check": "valid", "id": "dk-checksum-029", "kind": "positive", "labels": ["iban"], "lang": "da", "locale": "dk", "text": "Betal til IBAN DK4077673393687239."}
+{"check": "valid", "id": "dk-checksum-030", "kind": "positive", "labels": ["iban"], "lang": "da", "locale": "dk", "text": "Modtagerens konto: DK2721997251581823"}
+{"check": "valid", "id": "dk-checksum-031", "kind": "positive", "labels": ["iban"], "lang": "da", "locale": "dk", "text": "Betal til IBAN DK85 2343 5223 6143 17."}
+{"check": "valid", "id": "dk-checksum-032", "kind": "positive", "labels": ["iban"], "lang": "da", "locale": "dk", "text": "Modtagerens konto: DK5250747004438243"}
+{"check": "valid", "id": "dk-checksum-033", "kind": "positive", "labels": ["iban"], "lang": "da", "locale": "dk", "text": "Betal til IBAN DK4631380895191624."}
+{"check": "valid", "id": "dk-checksum-034", "kind": "positive", "labels": ["iban"], "lang": "da", "locale": "dk", "text": "Modtagerens konto: DK2726181880906420"}
+{"check": "mod97", "id": "dk-checksum-035", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Betal til IBAN DK5715977680342213."}
+{"check": "mod97", "id": "dk-checksum-036", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Modtagerens konto: DK8143364347130179"}
+{"check": "mod97", "id": "dk-checksum-037", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Betal til IBAN DK8643470050534138."}
+{"check": "mod97", "id": "dk-checksum-038", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Modtagerens konto: DK6023262727157937"}
+{"check": "mod97", "id": "dk-checksum-039", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Betal til IBAN DK74 5691 0312 3936 82."}
+{"check": "mod97", "id": "dk-checksum-040", "kind": "hard_negative", "labels": [], "lang": "da", "locale": "dk", "text": "Modtagerens konto: DK74 1256 6885 6057 31"}
+{"check": "valid", "id": "fi-checksum-001", "kind": "positive", "labels": ["national_id"], "lang": "fi", "locale": "fi", "text": "Henkilötunnukseni on 250276X408H."}
+{"check": "valid", "id": "fi-checksum-002", "kind": "positive", "labels": ["national_id"], "lang": "fi", "locale": "fi", "text": "Hetu: 170995U564X"}
+{"check": "valid", "id": "fi-checksum-003", "kind": "positive", "labels": ["national_id"], "lang": "fi", "locale": "fi", "text": "Asiakas antoi henkilötunnuksen 190163W6753."}
+{"check": "valid", "id": "fi-checksum-004", "kind": "positive", "labels": ["national_id"], "lang": "fi", "locale": "fi", "text": "Henkilötunnus 090603D6756 on hakemuksessa."}
+{"check": "valid", "id": "fi-checksum-005", "kind": "positive", "labels": ["national_id"], "lang": "fi", "locale": "fi", "text": "Henkilötunnukseni on 140503A887E."}
+{"check": "valid", "id": "fi-checksum-006", "kind": "positive", "labels": ["national_id"], "lang": "fi", "locale": "fi", "text": "Hetu: 300879-298T"}
+{"check": "valid", "id": "fi-checksum-007", "kind": "positive", "labels": ["national_id"], "lang": "fi", "locale": "fi", "text": "Asiakas antoi henkilötunnuksen 010167Y503Y."}
+{"check": "valid", "id": "fi-checksum-008", "kind": "positive", "labels": ["national_id"], "lang": "fi", "locale": "fi", "text": "Henkilötunnus 270306B601S on hakemuksessa."}
+{"check": "valid", "id": "fi-checksum-009", "kind": "positive", "labels": ["national_id"], "lang": "fi", "locale": "fi", "text": "Henkilötunnukseni on 021172V161X."}
+{"check": "valid", "id": "fi-checksum-010", "kind": "positive", "labels": ["national_id"], "lang": "fi", "locale": "fi", "text": "Hetu: 301279V477T"}
+{"check": "valid", "id": "fi-checksum-011", "kind": "positive", "labels": ["national_id"], "lang": "fi", "locale": "fi", "text": "Asiakas antoi henkilötunnuksen 300853-012V."}
+{"check": "valid", "id": "fi-checksum-012", "kind": "positive", "labels": ["national_id"], "lang": "fi", "locale": "fi", "text": "Henkilötunnus 300400D153H on hakemuksessa."}
+{"check": "mod31", "id": "fi-checksum-013", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Henkilötunnukseni on 030964W7016."}
+{"check": "mod31", "id": "fi-checksum-014", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Hetu: 070692-785Y"}
+{"check": "mod31", "id": "fi-checksum-015", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Asiakas antoi henkilötunnuksen 251183V766Y."}
+{"check": "mod31", "id": "fi-checksum-016", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Henkilötunnus 120755Y1452 on hakemuksessa."}
+{"check": "mod31", "id": "fi-checksum-017", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Henkilötunnukseni on 200570U229S."}
+{"check": "mod31", "id": "fi-checksum-018", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Hetu: 270150U2303"}
+{"check": "mod31", "id": "fi-checksum-019", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Asiakas antoi henkilötunnuksen 110955V0499."}
+{"check": "mod31", "id": "fi-checksum-020", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Henkilötunnus 200342Y6365 on hakemuksessa."}
+{"check": "mod31", "id": "fi-checksum-021", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Henkilötunnukseni on 270174V2674."}
+{"check": "mod31", "id": "fi-checksum-022", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Hetu: 160602A6742"}
+{"check": "mod31", "id": "fi-checksum-023", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Asiakas antoi henkilötunnuksen 160198X6229."}
+{"check": "mod31", "id": "fi-checksum-024", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Henkilötunnus 241270Y4611 on hakemuksessa."}
+{"check": "valid", "id": "fi-checksum-025", "kind": "positive", "labels": ["iban"], "lang": "fi", "locale": "fi", "text": "Maksa IBAN-tilille FI11 7162 8596 2852 24."}
+{"check": "valid", "id": "fi-checksum-026", "kind": "positive", "labels": ["iban"], "lang": "fi", "locale": "fi", "text": "Saajan tili: FI6613577334378392"}
+{"check": "valid", "id": "fi-checksum-027", "kind": "positive", "labels": ["iban"], "lang": "fi", "locale": "fi", "text": "Maksa IBAN-tilille FI36 9449 0803 5567 52."}
+{"check": "valid", "id": "fi-checksum-028", "kind": "positive", "labels": ["iban"], "lang": "fi", "locale": "fi", "text": "Saajan tili: FI11 1559 1120 8397 08"}
+{"check": "valid", "id": "fi-checksum-029", "kind": "positive", "labels": ["iban"], "lang": "fi", "locale": "fi", "text": "Maksa IBAN-tilille FI2569262441051926."}
+{"check": "valid", "id": "fi-checksum-030", "kind": "positive", "labels": ["iban"], "lang": "fi", "locale": "fi", "text": "Saajan tili: FI22 6228 5737 3608 43"}
+{"check": "mod97", "id": "fi-checksum-031", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Maksa IBAN-tilille FI10 4542 4354 8717 80."}
+{"check": "mod97", "id": "fi-checksum-032", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Saajan tili: FI49 7741 1075 8173 31"}
+{"check": "mod97", "id": "fi-checksum-033", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Maksa IBAN-tilille FI58 4261 5922 0603 31."}
+{"check": "mod97", "id": "fi-checksum-034", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Saajan tili: FI1590461413978286"}
+{"check": "mod97", "id": "fi-checksum-035", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Maksa IBAN-tilille FI6293697981077458."}
+{"check": "mod97", "id": "fi-checksum-036", "kind": "hard_negative", "labels": [], "lang": "fi", "locale": "fi", "text": "Saajan tili: FI87 8374 4050 7671 16"}

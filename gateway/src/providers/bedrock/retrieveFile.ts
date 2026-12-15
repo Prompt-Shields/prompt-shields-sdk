@@ -3,6 +3,7 @@ import { Options } from '../../types/requestBody';
 import BedrockAPIConfig from './api';
 import { BEDROCK } from '../../globals';
 import { externalServiceFetch } from '../../utils/fetch';
+import { requestPath } from '../../utils/requestPath';
 
 export const BedrockRetrieveFileRequestHandler = async ({
   c,
@@ -66,9 +67,11 @@ export const BedrockRetrieveFileRequestHandler = async ({
     // transform the response
     const transformedResponse = {
       object: 'file',
-      id: requestURL.split('/v1/files/')[1],
+      id: requestPath(requestURL).split('/v1/files/')[1],
       purpose: '',
-      filename: decodeURIComponent(requestURL.split('/v1/files/')[1]),
+      filename: decodeURIComponent(
+        requestPath(requestURL).split('/v1/files/')[1]
+      ),
       bytes: size,
       createdAt: Math.floor(
         new Date(responseHeaders.get('last-modified') || '').getTime() / 1000

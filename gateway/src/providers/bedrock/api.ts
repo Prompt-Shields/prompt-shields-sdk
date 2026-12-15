@@ -20,6 +20,7 @@ import {
 import { getProviderAndModel } from '.';
 import { stripPSInternalHeaders } from '../../utils/psInternalHeaders';
 import { ANTHROPIC } from '../../globals';
+import { requestPath } from '../../utils/requestPath';
 
 interface BedrockAPIConfigInterface extends Omit<ProviderAPIConfig, 'headers'> {
   headers: (args: {
@@ -159,7 +160,7 @@ const BedrockAPIConfig: BedrockAPIConfigInterface = {
     }
     if (fn === 'retrieveFile') {
       const s3URL = decodeURIComponent(
-        gatewayRequestURL.split('/v1/files/')[1]
+        requestPath(gatewayRequestURL).split('/v1/files/')[1]
       );
       const bucketName = s3URL.replace('s3://', '').split('/')[0];
       return assertAwsUrl(
@@ -169,7 +170,7 @@ const BedrockAPIConfig: BedrockAPIConfigInterface = {
     }
     if (fn === 'retrieveFileContent') {
       const s3URL = decodeURIComponent(
-        gatewayRequestURL.split('/v1/files/')[1]
+        requestPath(gatewayRequestURL).split('/v1/files/')[1]
       );
       const bucketName = s3URL.replace('s3://', '').split('/')[0];
       return assertAwsUrl(
@@ -258,7 +259,7 @@ const BedrockAPIConfig: BedrockAPIConfigInterface = {
   }) => {
     if (fn === 'retrieveFile') {
       const fileId = decodeURIComponent(
-        gatewayRequestURL.split('/v1/files/')[1]
+        requestPath(gatewayRequestURL).split('/v1/files/')[1]
       );
       const s3ObjectKeyParts = fileId.replace('s3://', '').split('/');
       const s3ObjectKey = s3ObjectKeyParts.slice(1).join('/');
@@ -266,7 +267,7 @@ const BedrockAPIConfig: BedrockAPIConfigInterface = {
     }
     if (fn === 'retrieveFileContent') {
       const fileId = decodeURIComponent(
-        gatewayRequestURL.split('/v1/files/')[1]
+        requestPath(gatewayRequestURL).split('/v1/files/')[1]
       );
       const s3ObjectKeyParts = fileId
         .replace('s3://', '')
@@ -277,7 +278,9 @@ const BedrockAPIConfig: BedrockAPIConfigInterface = {
     }
     if (fn === 'uploadFile') return '';
     if (fn === 'cancelBatch') {
-      const batchId = gatewayRequestURL.split('/v1/batches/')[1].split('/')[0];
+      const batchId = requestPath(gatewayRequestURL)
+        .split('/v1/batches/')[1]
+        .split('/')[0];
       return `/model-invocation-job/${batchId}/stop`;
     }
     const { model, stream } = gatewayRequestBody;
@@ -309,7 +312,7 @@ const BedrockAPIConfig: BedrockAPIConfigInterface = {
     }
 
     const jobIdIndex = fn === 'cancelFinetune' ? -2 : -1;
-    const jobId = gatewayRequestURL.split('/').at(jobIdIndex);
+    const jobId = requestPath(gatewayRequestURL).split('/').at(jobIdIndex);
 
     switch (mappedFn) {
       case 'chatComplete':
@@ -336,10 +339,10 @@ const BedrockAPIConfig: BedrockAPIConfigInterface = {
         return '/model-invocation-job';
       }
       case 'cancelBatch': {
-        return `/model-invocation-job/${gatewayRequestURL.split('/').pop()}/stop`;
+        return `/model-invocation-job/${requestPath(gatewayRequestURL).split('/').pop()}/stop`;
       }
       case 'retrieveBatch': {
-        return `/model-invocation-job/${gatewayRequestURL.split('/v1/batches/')[1]}`;
+        return `/model-invocation-job/${requestPath(gatewayRequestURL).split('/v1/batches/')[1]}`;
       }
       case 'listBatches': {
         return '/model-invocation-jobs';
