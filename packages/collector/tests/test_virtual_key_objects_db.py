@@ -504,3 +504,62 @@ def test_migration_081_and_rls_registration():
     spec.loader.exec_module(module)
     assert module.revision == "081"
     assert TENANT_TABLES["virtual_key_objects"] == "tenant_id"
+
+
+async def test_storage_buckets_are_issued_patched_audited_and_resolved(env):  # noqa: F811
+    c, tok, f = env["c"], env["tok"], env["f"]
+    plain = await _issue(env, name="unpinned")
+    assert plain["storage_buckets"] is None
+    res = await _resolve(c, env["resolver"], plain["key"])
+    assert res["virtual_key"]["storage_buckets"] is None
+    pinned = await _issue(env, name="pinned", storage_buckets={"bedrock": "team-a-batches"})
+    assert pinned["storage_buckets"] == {"bedrock": "team-a-batches"}
+    res = await _resolve(c, env["resolver"], pinned["key"])
+    assert res["virtual_key"]["storage_buckets"] == {"bedrock": "team-a-batches"}
+
+    one = f"{BASE}/{plain['id']}"
+    both = {"bedrock": "team-b", "vertex-ai": "team_b-gcs"}
+    resp = await c.patch(one, headers=H(tok), json={"storage_buckets": both})
+    assert resp.status_code == 200 and resp.json()["storage_buckets"] == both
+    assert (await _resolve(c, env["resolver"], plain["key"]))["virtual_key"][
+        "storage_buckets"
+    ] == both
+    for bad in ({"openai": "x-bucket"}, {"bedrock": "s3://x"}, {"bedrock": "A"}):
+        resp = await c.patch(one, headers=H(tok), json={"storage_buckets": bad})
+        assert resp.status_code == 400, resp.text
+    await _issue(env, name="bad-bucket", storage_buckets={"bedrock": "a/b"}, status=400)
+    # A pool key is never pinned: refused on issue and on a scope change.
+    resp = await c.patch(one, headers=H(tok), json={"object_scope": "pool"})
+    assert resp.status_code == 400, resp.text
+    await _issue(
+        env, name="pool-pinned", object_scope="pool", storage_buckets={"bedrock": "x-y-z"}, status=400
+    )
+    # Clearing unpins.
+    resp = await c.patch(one, headers=H(tok), json={"storage_buckets": None})
+    assert resp.status_code == 200 and resp.json()["storage_buckets"] is None
+
+    async with f() as s:
+        rows = (
+            await s.execute(
+                select(AuditEvent)
+                .where(AuditEvent.action.in_(["virtual_key.create", "virtual_key.update"]))
+                .order_by(AuditEvent.seq)
+            )
+        ).scalars().all()
+    creates = [r for r in rows if r.action == "virtual_key.create" and r.outcome == "success"]
+    assert {"bedrock": "team-a-batches"} in [r.details.get("storage_buckets") for r in creates]
+    updates = [r.details for r in rows if r.action == "virtual_key.update"]
+    assert updates[0]["storage_buckets"] == both
+    # The refused changes are audited too (outcome failure), with the input.
+    assert {"openai": "x-bucket"} in [u.get("storage_buckets") for u in updates]
+    assert updates[-1]["storage_buckets"] is None
+
+
+async def test_storage_buckets_need_the_virtual_keys_admin_scope(env):  # noqa: F811
+    c = env["c"]
+    key = await _issue(env, name="scoped")
+    reader = await _token(c, env["tid"], scopes=["admin:read"])
+    resp = await c.patch(
+        f"{BASE}/{key['id']}", headers=H(reader), json={"storage_buckets": {"bedrock": "x-y-z"}}
+    )
+    assert resp.status_code == 403

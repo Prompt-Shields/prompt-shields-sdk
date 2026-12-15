@@ -77,6 +77,7 @@ import {
   uploadNameDenied,
   pinBatchOutput,
 } from '../middlewares/psVirtualKeys/objects';
+import { storageBucketDenied } from '../middlewares/psVirtualKeys/buckets';
 import { reportPayloadRejected } from '../middlewares/psSecurityEvents';
 import {
   isSafeUpstreamURL,
@@ -437,6 +438,11 @@ export async function tryPost(
   if (refsBlocked) return refsBlocked;
   const nameBlocked = uploadNameDenied(c, fn, providerOption);
   if (nameBlocked) return nameBlocked;
+  // Bedrock / Vertex AI uploads and batches stay in the bucket pinned on
+  // the key, if any (an omitted upload bucket becomes the pinned one).
+  const bucketed = storageBucketDenied(c, fn, providerOption, requestBody);
+  if (bucketed instanceof Response) return bucketed;
+  providerOption = bucketed;
   // A Bedrock batch by a key-scoped key writes to a folder of its own.
   const pinned = pinBatchOutput(c, fn, providerOption, requestBody);
   if (pinned instanceof Response) return pinned;

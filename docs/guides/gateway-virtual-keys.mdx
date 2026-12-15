@@ -75,6 +75,7 @@ only its SHA-256. Fields:
 | `budget` | The key's own budget: `window` (`day`, `week`, `month`, UTC), exactly one of `limit_usd` and `limit_tokens`, `mode` (`warn`, `downgrade`, `block`; a token budget cannot downgrade) and `warn_at` (share of the limit, default 0.8), as a budget.v1 entry (`schemas/budget/`). `null` or omitted: none. |
 | `tags` | Cost tags pinned on the key, `{key: value}`, at most 20, under the `X-PS-Tags` rules (an invalid or repeated tag is refused). Stamped on every call made with the key; the caller cannot change or remove them. `null`, `{}` or omitted: none. See [Cost tags pinned on a virtual key](/guides/cost-attribution#cost-tags-pinned-on-a-virtual-key). |
 | `allow_caller_tags` | `true` (default): the caller's own `X-PS-Tags` are merged in after the key's tags (a caller tag with a pinned key is dropped). `false`: the caller's tags are dropped. |
+| `storage_buckets` | The storage bucket a `key`-scoped key's uploads and batches must use, per provider: `{"bedrock": "<s3 bucket>", "vertex-ai": "<gcs bucket>"}` (either or both). `null`, `{}` or omitted: not pinned, as before. See [Storage buckets](#storage-buckets). |
 
 <Warning>
 `tags` and `allow_caller_tags` only take effect on gateways running this
@@ -85,9 +86,9 @@ on a key.
 </Warning>
 
 `PATCH /virtual-keys/{id}` changes the name, pool, models, strategy,
-`object_scope`, expiry, limits, budget and tags (gateways pick up the change within their
+`object_scope`, expiry, limits, budget, tags and storage buckets (gateways pick up the change within their
 30-second cache; spend already counted this period is kept, and the audit
-row records the new limits and tags); `POST /virtual-keys/{id}/revoke` revokes; `DELETE` deletes (the
+row records the new limits, tags and buckets); `POST /virtual-keys/{id}/revoke` revokes; `DELETE` deletes (the
 key's provider object records are kept, see [Moving objects](#files-batches-and-other-provider-objects)). A team
 or project cannot be deleted while a virtual key is bound to it. Disabling
 or deleting a principal also revokes the virtual keys its tokens issued.
@@ -383,10 +384,10 @@ The gateway keeps them private to the key that created them (unless
 - **Bedrock batch output.** A batch created by a key-scoped key writes
   to a folder of its own (`<input file's folder><uuid>/`), not the folder
   every upload to the bucket shares; setting `output_data_config` is
-  refused (400 `virtual_key_object_name_not_allowed`). The bucket is still
-  the caller's choice (`x-portkey-aws-s3-bucket`,
-  `x-portkey-vertex-storage-bucket-name`): a key can write into any bucket
-  the pool credential reaches, though not read another key's files there.
+  refused (400 `virtual_key_object_name_not_allowed`). The bucket is the
+  caller's choice (`x-portkey-aws-s3-bucket`,
+  `x-portkey-vertex-storage-bucket-name`) unless the key pins one: see
+  [Storage buckets](#storage-buckets).
   The batch's `output_file_id` is that folder, which stays unrecorded (a
   folder is never an object id). When the owner retrieves or lists the
   batch, the files Bedrock writes in it,
@@ -481,6 +482,77 @@ pass-through proxy. Bedrock and Vertex AI batch ids work the same way.
 Other provider resources reached through the pass-through proxy are not
 isolated. Only ids, types, provider and the serving credential's id are
 stored, never content.
+
+Every refusal above except the 409, 502 and 503 answers is also written as
+a [security event](/guides/security-events): `policy.denied` with
+`ps.policy.reason: virtual_key_isolation`, the reason in
+`ps.virtual_key.isolation_reason` (`object_not_found`, `prefix_not_allowed`,
+`route_not_allowed`, `path_invalid`, `name_not_allowed`,
+`content_type_not_allowed`, `bucket_not_allowed`), the key's id in
+`ps.virtual_key.id` and, when one object was refused and
+`PS_USER_HASH_SALT` is set, the first 32 hex characters of the
+HMAC-SHA-256 of its id keyed with that salt in
+`ps.virtual_key.object_hash` (left out without the salt). The event never
+carries the object id, a storage URI, a bucket name or the request body.
+These refusals happen before the key's rate limits apply, so the events
+are limited on their own: at most 20 per key every 10 seconds, and one per
+minute for the same key, reason and object. The rest are dropped and
+counted in `ps_gateway_telemetry_dropped_total{sink="security_events",reason="rate_limited"}`.
+
+### Storage buckets
+
+Bedrock and Vertex AI uploads and batches write into a storage bucket. By
+default the caller names it (`x-portkey-aws-s3-bucket`,
+`x-portkey-vertex-storage-bucket-name`, or `aws_s3_bucket` /
+`vertex_storage_bucket_name` in a config), so a key-scoped key can write
+randomly named objects into any bucket the pool credential reaches. Pin
+one per provider on the key with `storage_buckets`:
+
+```bash
+curl -X PATCH "$COLLECTOR/api/v1/admin/virtual-keys/$KEY_ID" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"storage_buckets": {"bedrock": "team-a-batches", "vertex-ai": "team-a-gcs"}}'
+```
+
+Then, for calls made with a `key`-scoped key to that provider:
+
+- **Uploads** (`POST /v1/files`): another bucket is refused (400
+  `virtual_key_storage_bucket_not_allowed`); an omitted bucket is the
+  pinned one.
+- **Batches** (`POST /v1/batches`): `input_file_id` must be an `s3://` /
+  `gs://` file in the pinned bucket (400 otherwise), even a file the key
+  owns that was uploaded elsewhere before the pin. An `output_data_config`
+  (a Vertex AI `gs://` URI, or for Bedrock exactly
+  `{"s3OutputDataConfig": {"s3Uri", "s3EncryptionKeyId"?}}`; any other
+  shape or key is refused) must be in the pinned bucket too (with object
+  isolation on, a Vertex AI `output_data_config` is refused outright, see
+  above). When it is left out, the output goes next to the input, or with
+  object isolation on into a folder of the batch's own in the input's
+  bucket.
+- **Fine-tuning jobs** (`POST /v1/fine_tuning/jobs`): `training_file` and
+  `validation_file` must be in the pinned bucket. On Bedrock, so must an
+  `output_file` (exactly `{"s3Uri"}`); without one, the location Bedrock is given (the training
+  file's folder plus `suffix`) is checked too.
+
+Bucket names are compared exactly. A provider without a pin, a key without
+`storage_buckets`, and `pool` keys behave as before: the caller's bucket is
+used. On these three routes pinning applies whether or not
+`PS_VIRTUAL_KEYS_OBJECT_ISOLATION` is on. Other calls that name a storage
+destination (Vertex AI Imagen `parameters.storageUri`, native Vertex AI
+`projects/...` jobs through the proxy, Bedrock async invoke
+`outputDataConfig`) are not checked against the pin; with object isolation
+on they are refused or kept to the key's own objects, but with it off they
+can write wherever the credential reaches. **The pin is a full write
+boundary only with object isolation on.** Only writes are pinned: a key still reads its own objects (files,
+batch output) in whatever bucket they are, as object isolation allows.
+The pin does not limit what the credential itself can reach: scope the
+credential's IAM role or service account to the bucket as well. A `pool`
+key cannot carry `storage_buckets` (400), since pool keys are never
+pinned. Changes are audited (`virtual_key.create`,
+`virtual_key.update`, with the buckets) and need `admin:virtual-keys`. The
+collector must be upgraded first (migration `084`): an older gateway
+ignores the pin. Downgrading the migration drops the column and with it
+every pin.
 
 **The pool's admin key.** A key with `object_scope: pool` skips these
 checks and reaches every object its credentials reach, including objects of

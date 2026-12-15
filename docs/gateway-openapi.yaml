@@ -3162,6 +3162,9 @@ components:
           pass-through proxy).
         - `virtual_key_budget_unmetered_route` (403): a key whose budget
           can block or downgrade, on a route the budget does not meter.
+        - `virtual_key_storage_bucket_not_allowed` (400): a Bedrock or
+          Vertex AI upload or batch outside the storage bucket pinned on the
+          key (`storage_buckets`).
 
         Budgets and rate limits:
         - `budget_exceeded` (429), `budget_downgrade_unavailable` (429: a
@@ -3195,6 +3198,7 @@ components:
         - virtual_key_batch_tokens_uncountable
         - virtual_key_tpd_unmetered_route
         - virtual_key_budget_unmetered_route
+        - virtual_key_storage_bucket_not_allowed
         - budget_exceeded
         - budget_downgrade_unavailable
         - budget_store_unavailable

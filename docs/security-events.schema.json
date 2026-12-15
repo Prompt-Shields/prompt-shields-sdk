@@ -1051,9 +1051,10 @@
             "model_not_allowed",
             "mcp_server_not_allowed",
             "mcp_tool_not_allowed",
-            "no_compliant_candidate"
+            "no_compliant_candidate",
+            "virtual_key_isolation"
           ],
-          "description": "Why the policy refused the call: the OIDC group policy refused the caller, or (no_compliant_candidate) the routing data policy allowed no model (or not the model named) at the call's sensitivity level."
+          "description": "Why the policy refused the call: the OIDC group policy refused the caller, or (no_compliant_candidate) the routing data policy allowed no model (or not the model named) at the call's sensitivity level, or (virtual_key_isolation) a gateway virtual key's object isolation refused it (#343)."
         },
         "ps.mcp.server": {
           "type": "string",
@@ -1075,9 +1076,31 @@
           "pattern": "^[0-9a-f]{32}$",
           "description": "ECS user.hash: pseudonymous OIDC subject (HMAC or SHA-256 of issuer and sub). Absent with PS_OIDC_TELEMETRY_SUBJECT=off."
         },
+        "ps.virtual_key.isolation_reason": {
+          "enum": [
+            "object_not_found",
+            "prefix_not_allowed",
+            "route_not_allowed",
+            "path_invalid",
+            "name_not_allowed",
+            "content_type_not_allowed",
+            "bucket_not_allowed"
+          ],
+          "description": "virtual_key_isolation: what was refused (another key's or an unknown object; a folder or wildcard reference; an endpoint that cannot be isolated; an ambiguous path; a caller-chosen upload name or batch output location; an encoded or audio body; a storage bucket other than the one pinned on the key)."
+        },
+        "ps.virtual_key.id": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "virtual_key_isolation: id of the virtual key that made the call."
+        },
+        "ps.virtual_key.object_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$",
+          "description": "virtual_key_isolation, when one object was refused and PS_USER_HASH_SALT is set: first 32 hex characters of the HMAC-SHA-256 of its id as sent, keyed with that salt; never the id or a storage URI. Absent without the salt."
+        },
         "http.response.status_code": {
-          "enum": [403, 200],
-          "description": "403; 200 for an MCP tool refused by the group policy, which is answered with a JSON-RPC error like the server's own tool policy."
+          "enum": [403, 200, 400, 404],
+          "description": "403; 200 for an MCP tool refused by the group policy, which is answered with a JSON-RPC error like the server's own tool policy; 400 or 404 for virtual_key_isolation."
         }
       },
       "required": [
