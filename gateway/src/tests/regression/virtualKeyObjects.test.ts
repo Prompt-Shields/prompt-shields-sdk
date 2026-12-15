@@ -1320,6 +1320,7 @@ describe('Vertex AI model calls through the proxy (#343 regressions)', () => {
     for (const path of paths) {
       const res = await call(path, {
         anthropic_version: 'vertex-2023-10-16',
+        model: 'google/gemini-2.5-flash',
         messages: [{ role: 'user', content: 'hi' }],
       });
       expect(res.status).toBe(200);
@@ -1559,6 +1560,127 @@ describe('Bedrock batch output through the files route (#343 regressions)', () =
       expect(res.status).toBe(400);
       expect(await errorCode(res)).toBe('virtual_key_object_path_invalid');
     }
+    expect(upstreamCalls).toHaveLength(0);
+  });
+});
+
+describe('a query string cannot name another object (#343)', () => {
+  const OWN_GS = encodeURIComponent('gs://b/mine.jsonl');
+  const VICTIM = encodeURIComponent('gs://anybucket/victim/predictions.jsonl');
+  beforeEach(() => {
+    for (const id of [OWN_GS, 'file-a1', 'batch_a1', 'ftjob-a1'])
+      objectOwners.set(id, A);
+    // KEY_A's pool also holds a Vertex AI credential here.
+    virtualKeyCollector((body) => {
+      const r: any = resolutionFor(body.key);
+      r.credentials.push({
+        id: '01900000-0000-7000-8000-0000000000c3',
+        provider: 'vertex-ai',
+        label: 'vertex',
+        key_fingerprint: sha16('gcp'),
+        api_key: 'ya29.example',
+      });
+      return json(r);
+    });
+  });
+
+  test.each(['openai', 'vertex-ai'])(
+    'query forms on files, batches and fine-tuning are 400 (%s)',
+    async (provider) => {
+      for (const [method, path] of [
+        ['GET', `/v1/files/${OWN_GS}/content?x=/${VICTIM}/y`],
+        ['GET', `/v1/files/${OWN_GS}?x=/${VICTIM}`],
+        ['GET', '/v1/files/file-a1/content?x=/file-b1/y'],
+        ['GET', '/v1/files/file-a1?x=%2Ffile-b1'],
+        ['DELETE', '/v1/files/file-a1?x=\\file-b1'],
+        ['GET', '/v1/batches/batch_a1?/batch_b1'],
+        ['POST', '/v1/batches/batch_a1/cancel?/batch_b1/x'],
+        ['GET', '/v1/batches/batch_a1/output?/batch_b1/x'],
+        ['GET', '/v1/fine_tuning/jobs/ftjob-a1?/ftjob-b1'],
+        ['POST', '/v1/fine_tuning/jobs/ftjob-a1/cancel?/ftjob-b1/x'],
+        ['GET', '/v1/files?purpose=batch&x=/y'],
+        ['POST', '/v1/batches?x=%5cy'],
+      ]) {
+        const res = await app.request(path, {
+          method,
+          headers: as(KEY_A, {
+            'content-type': 'application/json',
+            'x-portkey-provider': provider,
+          }),
+          body: method === 'POST' ? '{}' : undefined,
+        });
+        expect(res.status).toBe(400);
+        expect(await errorCode(res)).toBe('virtual_key_object_path_invalid');
+      }
+      expect(upstreamCalls).toHaveLength(0);
+    }
+  );
+
+  test('ordinary list queries still pass', async () => {
+    upstream(OPENAI('files?limit=10&after=file-a1&purpose=batch'), () =>
+      json({ object: 'list', data: [] })
+    );
+    const res = await app.request(
+      '/v1/files?limit=10&after=file-a1&purpose=batch',
+      { headers: as(KEY_A, { 'x-portkey-provider': 'openai' }) }
+    );
+    expect(res.status).toBe(200);
+  });
+});
+
+describe('Vertex AI call bodies (#343)', () => {
+  const base = '/v1/proxy/v1/projects/p/locations/us-central1';
+  const call = (path: string, body: unknown, extra = {}) =>
+    app.request(path, {
+      method: 'POST',
+      headers: as(KEY_A, {
+        'content-type': 'application/json',
+        'x-portkey-provider': 'openai',
+        ...extra,
+      }),
+      body: JSON.stringify(body),
+    });
+
+  test('storage URIs under a predict call’s parameters are references', async () => {
+    const res = await call(
+      `${base}/publishers/google/models/imagen-4.0-generate-001:predict`,
+      {
+        instances: [{ prompt: 'a cat' }],
+        parameters: { storageUri: 'gs://shared/victim-folder/x.png' },
+      }
+    );
+    expect(res.status).toBe(404);
+    expect(upstreamCalls).toHaveLength(0);
+  });
+
+  test('the OpenAI-compatible endpoint runs publisher models only', async () => {
+    for (const model of [
+      'projects/p/locations/us-central1/endpoints/123',
+      'endpoints/123',
+      'gemini-2.5-flash',
+      'google/x/y',
+      undefined,
+    ]) {
+      const res = await call(`${base}/endpoints/openapi/chat/completions`, {
+        model,
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      expect(res.status).toBe(403);
+    }
+    // ...nor through a config's override_params.
+    const res = await call(
+      `${base}/endpoints/openapi/chat/completions`,
+      { model: 'google/gemini-2.5-flash', messages: [] },
+      {
+        'x-portkey-config': JSON.stringify({
+          provider: 'openai',
+          override_params: {
+            model: 'projects/p/locations/us-central1/endpoints/123',
+          },
+        }),
+      }
+    );
+    expect(res.status).toBe(403);
     expect(upstreamCalls).toHaveLength(0);
   });
 });

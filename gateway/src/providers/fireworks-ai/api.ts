@@ -1,5 +1,6 @@
 import { GatewayError } from '../../errors/GatewayError';
 import { ProviderAPIConfig } from '../types';
+import { requestPath } from '../../utils/requestPath';
 
 /**
  * PS fork (#208): re-implemented from the Portkey enterprise changelog 2.31
@@ -64,7 +65,7 @@ const FireworksAIAPIConfig: ProviderAPIConfig = {
     const model = gatewayRequestBody?.model;
 
     const jobIdIndex = ['cancelFinetune'].includes(fn ?? '') ? -2 : -1;
-    const jobId = gatewayRequestURL.split('/').at(jobIdIndex);
+    const jobId = requestPath(gatewayRequestURL).split('/').at(jobIdIndex);
 
     const url = new URL(gatewayRequestURL);
     const params = url.searchParams;

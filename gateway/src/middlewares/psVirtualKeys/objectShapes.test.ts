@@ -1,4 +1,9 @@
+import { collectRefs } from './objects';
 import {
+  ambiguousQuery,
+  publisherModel,
+  vertexOpenApiPath,
+  vertexProjectsPath,
   encodedStorageFileId,
   pinnedBedrockBatchOutputs,
   vertexModelCall,
@@ -131,5 +136,69 @@ describe('vertexModelCall', () => {
       ],
     ])
       expect(vertexModelCall('POST', p)).toBe(false);
+  });
+});
+
+describe('ambiguousQuery', () => {
+  test.each([
+    ['/v1/files/x', false],
+    ['/v1/files?limit=10&after=file-1&order=desc', false],
+    ['/v1/files/x/content?x=/y', true],
+    ['/v1/files/x?x=%2Fy', true],
+    ['/v1/files/x?x=%2fy', true],
+    ['/v1/files/x?x=\\y', true],
+    ['/v1/files/x?x=%5Cy', true],
+    ['/v1/files/x#/y', false],
+  ])('%s -> %s', (url, out) => {
+    expect(ambiguousQuery(`https://gw.test${url}`)).toBe(out);
+  });
+});
+
+describe('Vertex AI bodies', () => {
+  test('publisherModel', () => {
+    for (const m of [
+      'google/gemini-2.5-flash',
+      'meta/llama-4-maverick-17b-128e-instruct-maas',
+      'anthropic/claude-sonnet@1',
+    ])
+      expect(publisherModel(m)).toBe(true);
+    for (const m of [
+      'projects/p/locations/l/endpoints/1',
+      'endpoints/1',
+      'publishers/google',
+      'gemini-2.5-flash',
+      'google/a/b',
+      'google/',
+      '/x',
+      'Google/x',
+      undefined,
+      1,
+    ])
+      expect(publisherModel(m)).toBe(false);
+  });
+
+  test('paths', () => {
+    const P = '/v1/proxy/v1/projects/p/locations/l';
+    expect(vertexOpenApiPath(`${P}/endpoints/openapi/chat/completions`)).toBe(
+      true
+    );
+    expect(vertexOpenApiPath(`${P}/endpoints/OpenAPI/Chat/Completions`)).toBe(
+      true
+    );
+    expect(vertexOpenApiPath('/v1/chat/completions')).toBe(false);
+    expect(vertexOpenApiPath(`${P}/endpoints/1/chat/completions`)).toBe(false);
+    expect(vertexProjectsPath(`${P}/publishers/g/models/m:predict`)).toBe(true);
+    expect(vertexProjectsPath('/v1/embeddings')).toBe(false);
+  });
+
+  test('storage URIs under parameters count only for Vertex AI calls', () => {
+    const body = {
+      parameters: { storageUri: 'gs://b/out/', nested: ['s3://b/k'] },
+      tools: [{ function: { parameters: { description: 'gs://b/x' } } }],
+    };
+    expect([...collectRefs(body)]).toEqual([]);
+    expect([...collectRefs(body, undefined, true)].sort()).toEqual(
+      ['gs://b/out/', 'gs://b/x', 's3://b/k'].sort()
+    );
   });
 });

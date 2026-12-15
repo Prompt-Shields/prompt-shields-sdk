@@ -110,3 +110,56 @@ export function pinnedBedrockBatchOutputs(batch: any): string[] {
     encodeURIComponent(`${output}${job}/${f}`)
   );
 }
+
+/**
+ * Whether a request's query string could move the object id a provider
+ * handler reads: a `/` or `\`, raw or encoded. Handlers have read ids by
+ * splitting the whole request URL (query included) on `/`, so
+ * `/v1/files/<own id>/content?x=/<other id>/y` named another object than
+ * the one checked. Refused on object routes for key-scoped keys.
+ */
+export function ambiguousQuery(url: string): boolean {
+  const at = url.indexOf('?');
+  if (at === -1) return false;
+  const query = url.slice(at + 1).split('#')[0];
+  return /[/\\]|%2f|%5c/i.test(query);
+}
+
+function pathSegments(pathname: string): string[] {
+  let dec = pathname;
+  try {
+    dec = decodeURIComponent(pathname);
+  } catch {
+    /* as sent: the caller refuses it */
+  }
+  return dec.toLowerCase().split(/[/\\]/).filter(Boolean);
+}
+
+/** A request path under Vertex AI `projects/` (a model call, once
+ * classifyObjectRoute let it through). */
+export const vertexProjectsPath = (pathname: string) =>
+  pathSegments(pathname).includes('projects');
+
+/** The Vertex AI OpenAI-compatible endpoint
+ * (`projects/{p}/locations/{l}/endpoints/openapi/chat/completions`). */
+export function vertexOpenApiPath(pathname: string): boolean {
+  const s = pathSegments(pathname);
+  const i = s.indexOf('projects');
+  return (
+    i !== -1 &&
+    s.length - i === 8 &&
+    s.slice(i + 4).join('/') === 'endpoints/openapi/chat/completions'
+  );
+}
+
+/**
+ * A model the OpenAI-compatible endpoint may run for a key-scoped key:
+ * the documented `{publisher}/{model}` form (`google/gemini-2.5-flash`,
+ * `meta/llama-4-maverick-17b-128e-instruct-maas`), never a resource name
+ * (`projects/.../endpoints/{id}`, a tuned or self-deployed endpoint).
+ */
+const PUBLISHER_MODEL = /^[a-z0-9][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._@-]*$/;
+export const publisherModel = (model: unknown): boolean =>
+  typeof model === 'string' &&
+  PUBLISHER_MODEL.test(model) &&
+  !/^(?:projects|endpoints|locations|publishers)\//i.test(model);

@@ -18,6 +18,7 @@ import { GoogleEmbedResponseTransform } from './embed';
 import { externalServiceFetch } from '../../utils/fetch';
 import { generateErrorResponse } from '../utils';
 import { logger } from '../../apm';
+import { requestPath } from '../../utils/requestPath';
 
 const responseTransforms = {
   google: {
@@ -135,9 +136,9 @@ export const BatchOutputRequestHandler: RequestHandler = async ({
   };
 
   // URL: <gateway>/v1/batches/<batchId>/output
-  const batchId = requestURL.split('/').at(-2);
+  const batchId = requestPath(requestURL).split('/').at(-2);
 
-  const batchDetailsURL = requestURL.replace(/\/output$/, '');
+  const batchDetailsURL = requestPath(requestURL).replace(/\/output$/, '');
 
   const baseURL = await GoogleApiConfig.getBaseURL({
     c,

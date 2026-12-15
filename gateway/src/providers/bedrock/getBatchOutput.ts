@@ -12,6 +12,7 @@ import {
 } from './utils';
 import { externalServiceFetch } from '../../utils/fetch';
 import { env } from 'hono/adapter';
+import { requestPath } from '../../utils/requestPath';
 
 const getModelProvider = (modelId: string) => {
   let provider = '';
@@ -67,7 +68,9 @@ export const BedrockGetBatchOutputRequestHandler = async ({
       c,
       gatewayRequestURL: requestURL,
     });
-    const batchId = requestURL.split('/v1/batches/')[1].replace('/output', '');
+    const batchId = requestPath(requestURL)
+      .split('/v1/batches/')[1]
+      .replace('/output', '');
     const retrieveBatchURL = `${baseUrl}/model-invocation-job/${batchId}`;
     const retrieveBatchesHeaders = await BedrockAPIConfig.headers({
       c,
