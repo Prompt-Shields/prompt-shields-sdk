@@ -1,0 +1,248 @@
+{
+  "_meta": {
+    "recorded": false,
+    "note": "Reconstructed from the documented request and response shapes (Bedrock CountTokens and ConverseStream / InvokeModelWithResponseStream in botocore's bedrock-runtime service model; the Anthropic SDK's AnthropicBedrockMantle client, which sends Messages API requests to bedrock-mantle.<region>.api.aws/anthropic), not captured from live calls. The counts are illustrative."
+  },
+  "description": "Opt-in exact input counts (#388/#389) for the SDK's other Claude-on-Bedrock stream paths: boto3 / botocore bedrock-runtime streams under instrument(), and AnthropicBedrockMantle. Each stream ends without input usage; the count request and response for it follow. Used offline by packages/sdk/tests/test_count_tokens_streams.py; nothing here calls AWS.",
+  "system": "You are a concise geography tutor.",
+  "messages": [
+    {
+      "role": "user",
+      "content": "What is the capital of France? Answer in one sentence."
+    }
+  ],
+  "max_tokens": 64,
+  "boto3": {
+    "aws_region": "eu-west-1",
+    "model": "eu.anthropic.claude-sonnet-4-20250514-v1:0",
+    "foundation_model": "anthropic.claude-sonnet-4-20250514-v1:0",
+    "host": "bedrock-runtime.eu-west-1.amazonaws.com",
+    "count_tokens_path": "/model/anthropic.claude-sonnet-4-20250514-v1:0/count-tokens",
+    "count_tokens_response": {
+      "inputTokens": 31
+    },
+    "converse_stream": {
+      "stream_path": "/model/eu.anthropic.claude-sonnet-4-20250514-v1:0/converse-stream",
+      "request": {
+        "system": [
+          {
+            "text": "You are a concise geography tutor."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "text": "What is the capital of France? Answer in one sentence."
+              }
+            ]
+          }
+        ],
+        "inferenceConfig": {
+          "maxTokens": 64
+        }
+      },
+      "count_tokens_request": {
+        "input": {
+          "converse": {
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "text": "What is the capital of France? Answer in one sentence."
+                  }
+                ]
+              }
+            ],
+            "system": [
+              {
+                "text": "You are a concise geography tutor."
+              }
+            ]
+          }
+        }
+      },
+      "events": [
+        [
+          "messageStart",
+          {
+            "role": "assistant"
+          }
+        ],
+        [
+          "contentBlockDelta",
+          {
+            "contentBlockIndex": 0,
+            "delta": {
+              "text": "The capital of France is Paris."
+            }
+          }
+        ],
+        [
+          "contentBlockStop",
+          {
+            "contentBlockIndex": 0
+          }
+        ],
+        [
+          "messageStop",
+          {
+            "stopReason": "end_turn"
+          }
+        ]
+      ],
+      "expect": {
+        "tokens_in": 31,
+        "usage_source": "estimated",
+        "tokens_estimated": true,
+        "vendor": "bedrock",
+        "region": "eu-west-1"
+      }
+    },
+    "invoke_stream": {
+      "stream_path": "/model/eu.anthropic.claude-sonnet-4-20250514-v1:0/invoke-with-response-stream",
+      "body": {
+        "anthropic_version": "bedrock-2023-05-31",
+        "max_tokens": 64,
+        "system": "You are a concise geography tutor.",
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is the capital of France? Answer in one sentence."
+          }
+        ]
+      },
+      "chunks": [
+        {
+          "type": "message_start",
+          "message": {
+            "id": "msg_bdrk_01CountFixture",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-4-20250514",
+            "content": [],
+            "stop_reason": null,
+            "stop_sequence": null
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "text",
+            "text": ""
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "text_delta",
+            "text": "The capital of France is Paris."
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "end_turn",
+            "stop_sequence": null
+          },
+          "usage": {
+            "output_tokens": 9
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "expect": {
+        "tokens_in": 31,
+        "usage_source": "estimated",
+        "tokens_estimated": true,
+        "vendor": "bedrock",
+        "region": "eu-west-1",
+        "served_model": "claude-sonnet-4-20250514"
+      }
+    }
+  },
+  "mantle": {
+    "aws_region": "eu-central-1",
+    "model": "anthropic.claude-sonnet-4-5",
+    "host": "bedrock-mantle.eu-central-1.api.aws",
+    "stream_path": "/anthropic/v1/messages",
+    "count_tokens_path": "/anthropic/v1/messages/count_tokens",
+    "count_tokens_request": {
+      "model": "anthropic.claude-sonnet-4-5",
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is the capital of France? Answer in one sentence."
+        }
+      ],
+      "system": "You are a concise geography tutor."
+    },
+    "count_tokens_response": {
+      "input_tokens": 31
+    },
+    "sse": [
+      {
+        "type": "message_start",
+        "message": {
+          "id": "msg_mntl_01CountFixture",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-5",
+          "content": [],
+          "stop_reason": null,
+          "stop_sequence": null
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "The capital of France is Paris."
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "end_turn",
+          "stop_sequence": null
+        },
+        "usage": {
+          "output_tokens": 9
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ],
+    "expect": {
+      "tokens_in": 31,
+      "tokens_out": 9,
+      "usage_source": "counted",
+      "vendor": "aws-bedrock",
+      "region": "eu-central-1"
+    }
+  }
+}
