@@ -73,6 +73,13 @@ Team digests (``spend.team_digest``)
     gave the team. A receiver sends each to the owners it names. Once per
     team and month.
 
+Spend basis (``settings.budget_spend_basis``, collector.budget_basis)
+    ``attributed`` (the default): spend as attributed at ingest.
+    ``allocated``: team and project month USD budgets, and the digests'
+    team and project groups, use spend after the tenant's shared-cost
+    allocation rules, as showback with ``allocation=apply``. Events say
+    which (``basis``).
+
 The events are only computed for tenants with an active subscription that
 names them (and a partner holding the event's scope), so the job costs
 nothing for others. A subscription created mid-window receives the
@@ -128,6 +135,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from collector import (
+    budget_basis,
     cost_attribution,
     policy_doc,
     rls,
@@ -457,6 +465,7 @@ class TenantRun:
     digest: str = "not run"
     team_digests: str = "not run"
     team_digests_sent: int = 0
+    spend_basis: str = budget_basis.ATTRIBUTED
     skipped: list[dict] = field(default_factory=list)
     notifications_purged: int = 0
 
@@ -528,6 +537,9 @@ async def check_thresholds(
         await _user_salt(db, tenant_id) if any(r.dimension == "user" for r in rules) else None
     )
     mark = await usage_rollups.watermark(db, tenant_id)
+    # settings.budget_spend_basis "allocated": team/project month budgets
+    # on spend after the allocation rules (collector.budget_basis).
+    allocated = await budget_basis.AllocatedSpend.load(db, tenant_id, tenant_settings)
     cache: dict[tuple, dict[str, tuple[Decimal, int]]] = {}
     for rule in rules:
         if rule.tag_key is not None and rule.tag_key not in tag_keys:
@@ -542,7 +554,10 @@ async def check_thresholds(
             )
             continue
         start, end, period = window_bounds(rule.window, now)
-        ck = (rule.dimension, rule.tag_key, start, rule.level, rule.level_id)
+        alloc_dim = budget_basis.allocated_dimension(rule) if allocated else None
+        ck = (rule.dimension, rule.tag_key, start, rule.level, rule.level_id, alloc_dim)
+        if ck not in cache and alloc_dim:
+            cache[ck] = await allocated.for_rule(rule, alloc_dim, start, end, GLOBAL_SUBJECT)
         if ck not in cache:
             cache[ck] = await spend_by(
                 db,
@@ -588,6 +603,7 @@ async def check_thresholds(
                     "unit": rule.unit,
                     "limit": rule.limit,
                     "spent": round(spent, 6),
+                    "basis": budget_basis.ALLOCATED if alloc_dim else budget_basis.ATTRIBUTED,
                     "mode": rule.mode,
                     "rolled_up_at": _iso(mark),
                 }
@@ -678,6 +694,7 @@ async def send_team_digests(
     result: TenantRun,
     now: datetime,
     delay: timedelta = DIGEST_DELAY,
+    tenant_settings: Mapping[str, Any] | None = None,
 ) -> None:
     """One ``spend.team_digest`` event per team with spend last month (see
     the module docstring), each once."""
@@ -687,8 +704,10 @@ async def send_team_digests(
         return
     period = previous_month(now)
     start, end = cost_attribution.month_window(period)
+    alloc_rules = await budget_basis.digest_rules(db, tenant_id, tenant_settings)
     tenant_teams = await cost_attribution.showback(
-        db, tenant_id, dimension="team", tag_key=None, start=start, end=end
+        db, tenant_id, dimension="team", tag_key=None, start=start, end=end,
+        allocation_rules=alloc_rules, tenant_settings=tenant_settings,
     )
     if not tenant_teams["data"]:
         result.team_digests = "no team spend"
@@ -722,8 +741,11 @@ async def send_team_digests(
             "total": total,
             "cost_cents_in_tenant_digest": team["cost_cents"],
             "groups": groups,
+            "basis": budget_basis.basis_for(tenant_settings),
             "rolled_up_at": _iso(mark),
         }
+        if alloc_rules is not None:
+            data["allocated"] = budget_basis.team_allocated(team)
         result.webhooks_queued += await webhooks.enqueue_tenant_event(
             db, tenant_id, webhooks.SPEND_TEAM_DIGEST, event_id, data, now
         )
@@ -754,13 +776,16 @@ async def send_digest(
     dims = [(d, None) for d in DIGEST_DIMENSIONS] + [
         ("tag", k) for k in cost_attribution.rollup_tag_keys(tenant_settings)
     ]
+    alloc_rules = await budget_basis.digest_rules(db, tenant_id, tenant_settings)
     for dimension, tag_key in dims:
+        allocate = alloc_rules is not None and dimension in budget_basis.ALLOCATED_DIMENSIONS
         body = await cost_attribution.showback(
-            db, tenant_id, dimension=dimension, tag_key=tag_key, start=start, end=end
+            db, tenant_id, dimension=dimension, tag_key=tag_key, start=start, end=end,
+            allocation_rules=alloc_rules if allocate else None, tenant_settings=tenant_settings,
         )
         total = body["total"]
         name = f"{cost_attribution.TAG_GROUP_PREFIX}{tag_key}" if tag_key else dimension
-        groups[name] = _cap(body)
+        groups[name] = budget_basis.label_group(_cap(body), body, allocate)
     event_id = await _record(db, tenant_id, "digest", key, period, now)
     if event_id is None:
         result.digest = "already sent"
@@ -772,6 +797,7 @@ async def send_digest(
         "currency": "USD",
         "total": total,
         "groups": groups,
+        "basis": budget_basis.basis_for(tenant_settings),
         "rolled_up_at": _iso(mark),
     }
     result.webhooks_queued += await webhooks.enqueue_tenant_event(
@@ -797,7 +823,9 @@ async def run_tenant(
         tenant_settings = (
             await db.execute(select(Tenant.settings).where(Tenant.id == tenant_id))
         ).scalar_one_or_none()
-    result = TenantRun(tenant_id=str(tenant_id))
+    result = TenantRun(
+        tenant_id=str(tenant_id), spend_basis=budget_basis.basis_for(tenant_settings)
+    )
     if not thresholds:
         result.thresholds = "not run"
     elif not await has_subscribers(db, tenant_id, webhooks.BUDGET_THRESHOLD_CROSSED, now):
@@ -810,7 +838,7 @@ async def run_tenant(
         else:
             result.digest = "no subscribers"
         if await has_subscribers(db, tenant_id, webhooks.SPEND_TEAM_DIGEST, now):
-            await send_team_digests(db, tenant_id, result, now, digest_delay)
+            await send_team_digests(db, tenant_id, result, now, digest_delay, tenant_settings)
         else:
             result.team_digests = "no subscribers"
     result.notifications_purged = (
