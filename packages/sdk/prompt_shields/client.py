@@ -437,6 +437,7 @@ class _CompletionsNamespace:
         _event_hook: Callable[[dict], None] | None = None,
         _stream_lazy_start: bool = False,
         _span: tracing.ChatSpan | None = None,
+        _stream_preview: Callable[[dict], None] | None = None,
         **kwargs,
     ):
         """`create`, plus `_event_hook(event)` called on the telemetry event
@@ -465,12 +466,14 @@ class _CompletionsNamespace:
             )
             messages = pseudo.messages
             _event_hook = pseudo.event_hook(_event_hook)
+            if _stream_preview is not None:
+                _stream_preview = pseudo.event_hook(_stream_preview)
         try:
             return self._send_call(
                 model=model, messages=messages, ps_metadata=ps_metadata,
                 max_tokens=max_tokens, call_id=call_id, pseudo=pseudo,
                 _event_hook=_event_hook, _stream_lazy_start=_stream_lazy_start,
-                _span=_span,
+                _span=_span, _stream_preview=_stream_preview,
                 **kwargs,
             )
         except BaseException:
@@ -490,6 +493,7 @@ class _CompletionsNamespace:
         _event_hook: Callable[[dict], None] | None,
         _stream_lazy_start: bool = False,
         _span: tracing.ChatSpan | None = None,
+        _stream_preview: Callable[[dict], None] | None = None,
         **kwargs,
     ):
         streaming = kwargs.get("stream") is True
@@ -565,9 +569,14 @@ class _CompletionsNamespace:
                 ps_metadata=ps_metadata, start=start,
                 hide_usage_chunk=hide_usage_chunk, event_hook=_event_hook,
                 call_id=call_id, lazy_start=_stream_lazy_start, span=span,
-                count_request=None if _stream_lazy_start else count_tokens.count_request(
+                # ShieldsRouter (lazy start) counts only with a preview hook,
+                # which fills in its route result when the stream ends.
+                count_request=None
+                if _stream_lazy_start and _stream_preview is None
+                else count_tokens.count_request(
                     self._parent._vendor, model, messages,
                     {**kwargs, "max_tokens": max_tokens}),
+                preview=_stream_preview,
             ), call_id)
             if pseudo is not None:
                 stream = attach_call_id(pseudo.stream(stream), call_id)
@@ -618,7 +627,8 @@ class _CompletionsNamespace:
                      call_id: str | None = None,
                      lazy_start: bool = False,
                      span: tracing.ChatSpan | None = None,
-                     count_request: dict | None = None) -> Any:
+                     count_request: dict | None = None,
+                     preview: Callable[[dict], None] | None = None) -> Any:
         """Wrap a stream so one event is emitted when it ends. Fail-open.
 
         ``lazy_start`` (ShieldsRouter): an error before the first chunk is a
@@ -626,8 +636,10 @@ class _CompletionsNamespace:
         emitted for it; the router may then fail over.
 
         ``count_request`` (opt-in, #389): when the stream ends with an
-        estimated input count, Anthropic counts it exactly on a background
+        estimated input count, the provider counts it exactly on a background
         thread before the event is sent (``prompt_shields.count_tokens``).
+        ``preview(event)`` (ShieldsRouter) is then called at once with the
+        estimate's event (not sent), so the router can fill in its result.
         """
         failed_start = None
         if lazy_start:
@@ -636,8 +648,8 @@ class _CompletionsNamespace:
                 if span is not None:
                     span.finish()
 
-        def on_finish(adapter_fields: dict, stream_fields: dict,
-                      latency_ms: int, flush: bool = True) -> None:
+        def base_event(adapter_fields: dict, stream_fields: dict,
+                       latency_ms: int) -> dict:
             event = self._parent._build_event(
                 model=model, messages=messages, response=None,
                 latency_ms=latency_ms, ps_metadata=ps_metadata,
@@ -648,6 +660,21 @@ class _CompletionsNamespace:
                 event["tokens_estimated"] = True
             if adapter_fields.get("usage_source"):
                 event["usage_source"] = adapter_fields["usage_source"]
+            return event
+
+        on_deferred = None
+        if preview is not None:
+            def on_deferred(adapter_fields: dict, stream_fields: dict,
+                            latency_ms: int) -> None:
+                event = base_event(adapter_fields, stream_fields, latency_ms)
+                preview(event)
+                attach_outcome_signals(
+                    event, model=model, messages=messages,
+                    reasons=adapter_fields.get("finish_reasons") or [])
+
+        def on_finish(adapter_fields: dict, stream_fields: dict,
+                      latency_ms: int, flush: bool = True) -> None:
+            event = base_event(adapter_fields, stream_fields, latency_ms)
             if event_hook is not None:
                 event_hook(event)
             # OTLP export (#386), before the SDK span ends: an exporter may put its
@@ -671,7 +698,8 @@ class _CompletionsNamespace:
                 response,
                 accumulator,
                 count_tokens.deferred(on_finish, accumulator,
-                                      self._parent._upstream, count_request),
+                                      self._parent._upstream, count_request,
+                                      on_deferred),
                 start,
                 hide_usage_chunk=hide_usage_chunk,
                 on_failed_start=failed_start,
