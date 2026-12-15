@@ -93,13 +93,14 @@ Each (budget, subject, threshold, limit, window) is reported once, when spend re
     "unit": "usd",
     "limit": 500.0,
     "spent": 412.37,
+    "basis": "attributed",
     "mode": "block",
     "rolled_up_at": "2026-11-20T12:14:58Z"
   }
 }
 ```
 
-`source` is `budgets` or `budget_alerts`; `level` and `level_id` say whose policy it came from (`tenant`, or a team or project id) and so whose spend was counted. `subject` is the value that crossed (`_` for `global`; a team or project id, with its name in `subject_name`). `period` uses the budget.v1 format (`2026-11-20`, `2026-W47`, `2026-11`). `mode` is the budget's mode, or null for an alert.
+`source` is `budgets` or `budget_alerts`; `level` and `level_id` say whose policy it came from (`tenant`, or a team or project id) and so whose spend was counted. `subject` is the value that crossed (`_` for `global`; a team or project id, with its name in `subject_name`). `period` uses the budget.v1 format (`2026-11-20`, `2026-W47`, `2026-11`). `mode` is the budget's mode, or null for an alert. `basis` is `attributed` or `allocated` ([below](#allocated-spend)).
 
 **How it differs from the gateway's event.** The collector counts what it has ingested and rolled up, so its numbers trail the gateway's counter by the ingest and rollup delay (seconds to a minute by default) plus the job's schedule. It uses the stored cost (with negotiated prices), takes `model` as the served model (the gateway's model budgets use the requested one) and counts no reservations. A tenant that also sets `PS_BUDGET_WEBHOOK_URL` receives both events; the collector's carry `"evaluated_by": "collector"`.
 
@@ -126,12 +127,13 @@ Once a UTC month has ended (six hours after midnight on the 1st, and only once t
       "service": {"...": "..."},
       "tag:env": {"...": "..."}
     },
+    "basis": "attributed",
     "rolled_up_at": "2026-11-01T06:00:12Z"
   }
 }
 ```
 
-Each group is the month's [showback](/guides/cost-attribution#monthly-showback) for team, project, calling service and each of the tenant's `cost_tag_keys`: the groups' cents plus `unallocated` (plus `other`) equal `total.cost_cents` to the cent. At most 100 entries are listed per group; the rest are summed into `other` (`groups`, `cost_usd`, `cost_cents`, `requests`). The digest is sent once per month.
+Each group also carries its `basis`, and the digest a top-level `basis` ([below](#allocated-spend)). Each group is the month's [showback](/guides/cost-attribution#monthly-showback) for team, project, calling service and each of the tenant's `cost_tag_keys`: the groups' cents plus `unallocated` (plus `other`) equal `total.cost_cents` to the cent. At most 100 entries are listed per group; the rest are summed into `other` (`groups`, `cost_usd`, `cost_cents`, `requests`). The digest is sent once per month.
 
 ## `spend.team_digest`
 
@@ -159,7 +161,40 @@ At the same time, one event per team that had spend in the month, for that team'
 }
 ```
 
-`groups` is the team's own showback per project and calling service: within each, the groups plus `unallocated` (the team's spend with no project, or no service) plus `other` equal the team's `total.cost_cents`. The tenant digest allocates cents across all teams, so `cost_cents_in_tenant_digest` (the team's cents there) can differ from `total.cost_cents` by a cent; `total.cost_usd` is exact. `owners` is empty for a team without an owner, and the event is still sent. Each team's digest is sent once per month.
+`groups` is the team's own showback per project and calling service: within each, the groups plus `unallocated` (the team's spend with no project, or no service) plus `other` equal the team's `total.cost_cents`. The tenant digest allocates cents across all teams, so `cost_cents_in_tenant_digest` (the team's cents there) can differ from `total.cost_cents` by a cent; `total.cost_usd` is exact. `owners` is empty for a team without an owner, and the event is still sent. Each team's digest is sent once per month. `basis` says which spend the tenant uses; with `allocated`, the event also has `allocated` (below).
+
+## Allocated spend
+
+By default every alert and digest counts spend **as attributed** at ingest (the team, project, service and tags each event carried). A tenant that uses [shared-cost allocation rules](/guides/cost-attribution#shared-cost-allocation) can have its team and project budgets evaluated on spend **after** those rules instead, the numbers showback and the FOCUS export show with `allocation=apply`. It is off by default; an operator turns it on per tenant:
+
+```bash
+curl -X PATCH "$COLLECTOR/api/v1/operator/tenants/$TENANT" \
+  -H "Authorization: Bearer $PS_ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"settings": {"budget_spend_basis": "allocated"}}'
+```
+
+`budget_spend_basis` is `attributed` (the default, also when unset) or `allocated`. The rules are applied by the same code as showback, so the numbers match it.
+
+**Which budgets.** With `allocated`, these use spend after the rules:
+
+- `team` and `project` scopes in the tenant policy (its `budgets` and `budget_alerts` sections);
+- the `global` scope of a team's or a project's own policy (that team's or project's whole spend);
+- and of those, only `window: "month"` budgets with a `limit_usd`.
+
+Everything else stays on attributed spend, and its events say `"basis": "attributed"`: `day` and `week` windows (allocation rules work on UTC months, and a week can straddle two), token limits (rules move cost, not tokens), every other scope (`service`, `model`, `tag:<key>`, `user`, `owner`, ...), and any other scope inside a team or project policy.
+
+**The gateway and the SDK are not affected.** Their real-time budget checks (`budgets` in `block` or `warn` mode) keep counting attributed spend on their own counters: allocation needs the month's rollups, which they do not have. So, with `allocated`, a team can be blocked by the gateway on its own spend while the collector reports a different (allocated) number for the same budget, or the other way round. The setting changes alerts and digests only, never what is blocked.
+
+**Month to date.** In the current month, a proportional rule splits by the targets' usage so far, so a team's allocated spend can go down as well as up as the month goes on. The window is the UTC month, the same month the rules' `starts` and `ends` refer to; a rule outside its months moves nothing, and each month is evaluated on its own.
+
+**Rule edits never re-fire.** A threshold is reported once per budget, subject, threshold, limit and window, whatever the basis: the record of what was sent does not include it. So after a threshold has been reported:
+
+- editing, disabling or deleting a rule, or switching `budget_spend_basis`, does not send it again and does not withdraw it, even if spend under the new rules is below it;
+- a threshold that the new numbers reach for the first time is reported as usual.
+
+Past windows are never re-evaluated. A digest is computed once, when it is sent, with the rules of that moment; a rule changed later restates the month in [showback](/guides/cost-attribution#monthly-showback) (`allocation=apply`), not in a digest already sent.
+
+**Digests.** With `allocated`, `spend.digest` has `"basis": "allocated"`; its `team` and `project` groups are allocated (with `allocated_in_usd` / `allocated_out_usd` per entry, `"basis": "allocated"` and showback's `allocation`, the rules and their status), while `service` and `tag:<key>` groups stay attributed (`"basis": "attributed"`). The groups still add up to the total to the cent. `spend.team_digest` is sent to every team in the allocated team showback (including a team whose spend all came from a rule); `cost_cents_in_tenant_digest` is its allocated cents, and `allocated` (`cost_usd`, `cost_cents`, `allocated_in_usd`, `allocated_out_usd`) its allocated spend. Its `total` and `groups` stay the team's own attributed spend per project and service: allocation moves spend between teams, and cannot be broken down by the receiving team's projects.
 
 ## Running it
 
@@ -169,6 +204,6 @@ python -m collector.budget_alerts --tenant <uuid> --no-digest
 python -m collector.budget_alerts --all-tenants --digest-delay-hours 12
 ```
 
-It prints one JSON summary per tenant: rules checked, crossings, webhooks queued, the digest's and the team digests' state (`sent`, `not due`, `rollups behind`, `already sent`, `no subscribers`; `no team spend` for team digests), the number of team digests sent, and skipped budgets with the reason. `--no-digest` skips both digests. Webhook delivery itself needs the collector worker (or the `webhooksDeliver` CronJob), as for every webhook.
+It prints one JSON summary per tenant: the spend basis (`spend_basis`), rules checked, crossings, webhooks queued, the digest's and the team digests' state (`sent`, `not due`, `rollups behind`, `already sent`, `no subscribers`; `no team spend` for team digests), the number of team digests sent, and skipped budgets with the reason. `--no-digest` skips both digests. Webhook delivery itself needs the collector worker (or the `webhooksDeliver` CronJob), as for every webhook.
 
 The job records what it sent in `budget_notifications` (a hash of the budget, subject and threshold, or of the team, the period and the event id; no subject values), deletes those records after 400 days, and erases them with the tenant.
