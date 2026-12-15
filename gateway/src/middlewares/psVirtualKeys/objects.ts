@@ -35,6 +35,8 @@
  *   collectRefs) and a fine-tuned model run (`ft:...` and its checkpoints,
  *   Azure `.ft-`) must be the key's too (404). Any body that looks like
  *   JSON is read as JSON whatever its Content-Type (the handlers do);
+ *   Bedrock custom / provisioned ARNs and Vertex AI tuned endpoints too
+ *   (./customModels.ts, also in a pass-through `/model/{id}/...` path);
  *   checked again in tryPost on what each target sends (targetRefsDenied),
  *   and on every line of an OpenAI / Azure OpenAI batch input file, whose
  *   own id is checked before it is read (handlers/virtualKeyBatchInput.ts).
@@ -76,6 +78,14 @@ import {
   ObjectOwnerStore,
   ObjectRecord,
 } from './objectStore';
+import {
+  checkpointRecords,
+  customModelRef,
+  isCheckpointList,
+  MODEL_KEYS,
+  pathModelRefs,
+  tunedEndpointRecords,
+} from './customModels';
 
 export const OBJECT_SCOPE_POOL = 'pool';
 export const UNRECORDED_HEADER = 'x-ps-virtual-key-object';
@@ -398,8 +408,10 @@ export function collectRefs(
       if (SKIP_KEYS.has(k) || (toolUse && k === 'input')) continue;
       // A fine-tuned model (in a call, a batch line, a fine-tuning job's
       // base model, a grader) belongs to the key that trained it.
-      if (k === 'model' && typeof v === 'string') {
-        add(fineTunedModelRef(v));
+      // So do custom models (./customModels.ts): Bedrock custom and
+      // provisioned ARNs, Vertex AI tuned endpoints, ...
+      if (MODEL_KEYS.has(k) && typeof v === 'string') {
+        add(customModelRef(v));
         continue;
       }
       if (FILE_URI_KEYS.has(k) && typeof v === 'string') {
@@ -596,6 +608,7 @@ function derived(type: string, o: any): ObjectRecord[] {
     if (Array.isArray(o.result_files))
       o.result_files.forEach((f: unknown) => add(f, 'file'));
     add(o.fine_tuned_model, 'model');
+    out.push(...tunedEndpointRecords(o));
   } else if (type === 'upload') {
     add(o.file?.id, 'file');
   } else if (type === 'thread.run') {
@@ -798,10 +811,15 @@ async function afterAccess(
 ): Promise<void> {
   const res = c.res;
   if (res.status < 200 || res.status >= 300) return;
-  if (!['batch', 'fine_tuning.job', 'upload'].includes(type)) return;
+  // A job's checkpoint list names checkpoints of the (owned) job.
+  const checkpoints =
+    type === 'fine_tuning.job' &&
+    isCheckpointList(c.req.method, new URL(c.req.url).pathname);
+  if (!checkpoints && !['batch', 'fine_tuning.job', 'upload'].includes(type))
+    return;
   const { ok, body } = await readJson(res.clone());
-  if (!ok || body?.id !== id) return;
-  const more = derived(type, body);
+  if (!ok || (!checkpoints && body?.id !== id)) return;
+  const more = checkpoints ? checkpointRecords(body, id) : derived(type, body);
   if (!more.length) return;
   try {
     if (iso.pool) {
@@ -1152,6 +1170,10 @@ export function psVirtualKeyObjects(
           return refsUnverifiable(c, e);
         }
         if (route.kind === 'access') refs.delete(route.id);
+        // A custom model in a pass-through path (Bedrock /model/{id}/...).
+        if (route.kind === 'none')
+          for (const r of pathModelRefs(new URL(c.req.url).pathname))
+            refs.add(r);
         const denied = await refsDenied(c, refs, store);
         if (denied) return denied;
       }
