@@ -117,6 +117,8 @@ A proportional rule without `targets` splits over every team (or project) with u
 
 **Shared virtual keys.** Events do not record the virtual key itself, so select a shared key's spend through the team or project it is bound to, or a cost tag [pinned on the key](#cost-tags-pinned-on-a-virtual-key) (a tag source needs the tag key in `cost_tag_keys`).
 
+**Budgets.** Budget alerts and digests count attributed spend unless the tenant opts in to [allocated spend](/guides/budget-alerts#allocated-spend); the gateway's and the SDK's enforcement never applies the rules.
+
 A team or project cannot be deleted while a rule names it (409). Every rule change is in the audit trail (`cost_allocation_rule.create`, `.update`, `.delete`).
 
 ## Usage time series
@@ -146,4 +148,4 @@ The monthly showback is also sent as a `spend.digest` webhook, each team's share
 
 Budgets can be keyed on a cost tag too: a `tag:<key>` budget in the SDK, the gateway or a central policy's `budgets` section counts the spend of calls whose tag `<key>` has the budget's value (`X-PS-Tags` at the gateway, `ps_metadata.tags` in the SDK, read as the collector reads them), and in `block` mode stops only those calls. See the [budget.v1 format](https://github.com/Prompt-Shields/prompt-shields-sdk/blob/main/schemas/budget/README.md).
 
-Anomaly grouping by team or project is planned. Budget alerts and the monthly digests use spend as attributed, before allocation rules.
+Anomaly grouping by team or project is planned. Budget alerts and the monthly digests use spend as attributed by default; an operator can switch a tenant's team and project month budgets and digests to spend after the allocation rules (`settings.budget_spend_basis: "allocated"`, see [Budget alerts](/guides/budget-alerts#allocated-spend)). The gateway's and the SDK's real-time budget checks always count attributed spend.

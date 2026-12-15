@@ -336,7 +336,7 @@ async def showback(
     and out, and the request and token counts stay where they were
     attributed. The total does not change; ``allocation`` says whether
     rules were applied and how each did. Without ``allocation_rules`` (None, as the budget
-    alert job calls it) the entries have no ``allocated_*`` fields and the
+    alert job calls it unless the tenant opts in to allocated spend) the entries have no ``allocated_*`` fields and the
     report no ``allocation``."""
     t = UsageRollupDaily.__table__
     allocation = None
