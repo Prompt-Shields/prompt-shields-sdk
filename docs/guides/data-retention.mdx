@@ -102,7 +102,7 @@ A tenant erases what the collector holds about one of its end users with the ten
 
 | Method | Path | Body | Reaches |
 |--------|------|------|---------|
-| `POST` | `/api/v1/admin/users/erase` | `{"user_id": "<id as the gateway or SDK sent it>"}` | usage events, usage rollups, call feedback, MCP tool usage, gateway security events, agent trace spans, logged payloads |
+| `POST` | `/api/v1/admin/users/erase` | `{"user_id": "<id as the gateway or SDK sent it>"}` | usage events, usage rollups, call feedback, MCP tool usage, gateway security events, agent trace spans, per-user spend anomaly alerts, logged payloads |
 | `DELETE` | `/api/v1/admin/users/{user_id_hash}/data` | none | the same |
 
 Send the raw id in the POST body, not in a URL, so it never lands in an access log. The collector hashes it with the tenant's salt; it never creates or rotates the salt for an erasure. Admin tokens that held every admin scope before `admin:privacy` existed are given it by migration `038`.
@@ -116,6 +116,7 @@ What changes, in the caller's tenant only:
 - **Gateway security events** whose `user.hash` is the id as sent, or whose salted hash of it (stored at ingest, never returned) is the user's `user_id_hash`: both are set to null; the event stays. Both forms reach them.
 
 - **Agent trace spans** with the user's hash: `user_id_hash` and `session_id` are set to null; the span stays.
+- **Spend anomaly alerts** about the user ([per-user anomalies](/guides/spend-anomaly-alerts#users), keyed by the user's hash): deleted, counted as `spend_alerts`, with their `spend.anomaly` rows in the webhook outbox (`webhook_deliveries`; a pending delivery is then never sent). Team, project, use case and asset alerts stay.
 
 Call feedback is reached by both forms through the user's call ids; feedback on a call with no usage event in the collector is reached only by the POST form, through its `user_id`.
 
