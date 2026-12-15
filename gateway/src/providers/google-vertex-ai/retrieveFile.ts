@@ -2,12 +2,13 @@ import { RequestHandler } from '../types';
 import GoogleApiConfig from './api';
 import { getBucketAndFile } from './utils';
 import { upstreamFetch } from '../../utils/fetch';
+import { requestPath } from '../../utils/requestPath';
 
 export const GoogleRetrieveFileRequestHandler: RequestHandler = async ({
   requestURL,
   providerOptions,
 }) => {
-  const fileId = requestURL.split('/').pop();
+  const fileId = requestPath(requestURL).split('/').pop();
 
   const { bucket, file } = getBucketAndFile(fileId ?? '');
 

@@ -1,6 +1,7 @@
 import { CancelBatchResponse, ErrorResponse } from '../types';
 import { CohereErrorResponse } from './types';
 import { CohereErrorResponseTransform } from './utils';
+import { requestPath } from '../../utils/requestPath';
 
 export const CohereCancelBatchResponseTransform = (
   response: Response | CohereErrorResponse,
@@ -16,7 +17,8 @@ export const CohereCancelBatchResponseTransform = (
     status: 'success',
     object: 'batch',
     id:
-      gatewayRequestUrl?.split('/v1/batches/')?.[1]?.replace('/cancel', '') ||
-      '',
+      requestPath(gatewayRequestUrl ?? '')
+        .split('/v1/batches/')?.[1]
+        ?.replace('/cancel', '') || '',
   };
 };
