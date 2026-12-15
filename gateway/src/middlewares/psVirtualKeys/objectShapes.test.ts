@@ -160,12 +160,19 @@ describe('Vertex AI bodies', () => {
       'google/gemini-2.5-flash',
       'meta/llama-4-maverick-17b-128e-instruct-maas',
       'anthropic/claude-sonnet@1',
+      'deepseek-ai/deepseek-r1-0528-maas',
+      'qwen/qwen3-coder-480b-a35b-instruct-maas',
+      'openai/gpt-oss-120b-maas',
     ])
       expect(publisherModel(m)).toBe(true);
     for (const m of [
       'projects/p/locations/l/endpoints/1',
       'endpoints/1',
       'publishers/google',
+      'models/123',
+      'models/tuned-abc',
+      'tunedmodels/x',
+      'acme/my-model',
       'gemini-2.5-flash',
       'google/a/b',
       'google/',

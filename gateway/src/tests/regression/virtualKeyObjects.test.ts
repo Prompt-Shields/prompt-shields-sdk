@@ -1657,6 +1657,7 @@ describe('Vertex AI call bodies (#343)', () => {
     for (const model of [
       'projects/p/locations/us-central1/endpoints/123',
       'endpoints/123',
+      'models/123',
       'gemini-2.5-flash',
       'google/x/y',
       undefined,

@@ -153,13 +153,35 @@ export function vertexOpenApiPath(pathname: string): boolean {
 }
 
 /**
- * A model the OpenAI-compatible endpoint may run for a key-scoped key:
- * the documented `{publisher}/{model}` form (`google/gemini-2.5-flash`,
- * `meta/llama-4-maverick-17b-128e-instruct-maas`), never a resource name
- * (`projects/.../endpoints/{id}`, a tuned or self-deployed endpoint).
+ * Publishers whose Model-as-a-Service models the OpenAI-compatible
+ * endpoint serves: the gateway's own Vertex AI publishers (`google`,
+ * `meta`, `mistralai`, `anthropic`; providers/google-vertex-ai) and the
+ * other Vertex AI MaaS publishers.
  */
-const PUBLISHER_MODEL = /^[a-z0-9][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._@-]*$/;
-export const publisherModel = (model: unknown): boolean =>
-  typeof model === 'string' &&
-  PUBLISHER_MODEL.test(model) &&
-  !/^(?:projects|endpoints|locations|publishers)\//i.test(model);
+export const VERTEX_PUBLISHERS = new Set([
+  'google',
+  'meta',
+  'mistralai',
+  'anthropic',
+  'deepseek-ai',
+  'qwen',
+  'openai',
+  'ai21',
+  'moonshotai',
+  'minimaxai',
+  'zai-org',
+]);
+
+/**
+ * A model the OpenAI-compatible endpoint may run for a key-scoped key:
+ * `{publisher}/{model}` with a known publisher (`google/gemini-2.5-flash`,
+ * `meta/llama-4-maverick-17b-128e-instruct-maas`), never a resource name
+ * (`projects/.../endpoints/{id}`, `models/{id}`: a tuned or self-deployed
+ * model on the pool credential).
+ */
+const PUBLISHER_MODEL = /^([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9][A-Za-z0-9._@-]*$/;
+export function publisherModel(model: unknown): boolean {
+  if (typeof model !== 'string') return false;
+  const m = PUBLISHER_MODEL.exec(model);
+  return !!m && VERTEX_PUBLISHERS.has(m[1]);
+}

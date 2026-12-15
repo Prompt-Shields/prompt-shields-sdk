@@ -363,10 +363,12 @@ The gateway keeps them private to the key that created them (unless
   are checked for references like any other call, and on these calls a
   storage URI under `parameters` (Imagen `parameters.storageUri`, ...) is
   a reference too. The OpenAI-compatible endpoint runs only a publisher
-  model (`model: "{publisher}/{model}"`, such as `google/gemini-2.5-flash`),
-  in the body or a config's `override_params`; a resource name such as
-  `projects/.../endpoints/{id}` (a tuned or self-deployed endpoint) is
-  refused (403).
+  model (`model: "{publisher}/{model}"`, such as `google/gemini-2.5-flash`)
+  from a known publisher (`google`, `meta`, `mistralai`, `anthropic`,
+  `deepseek-ai`, `qwen`, `openai`, `ai21`, `moonshotai`, `minimaxai`,
+  `zai-org`), in the body or a config's `override_params`; anything else,
+  such as `projects/.../endpoints/{id}` or `models/{id}` (a tuned or
+  self-deployed model), is refused (403).
 - **Ambiguous paths**: 400 `virtual_key_object_path_invalid`. On these
   routes: an encoded `.`, `\` or `/` (except in a batch id, or in a file id
   that is a whole encoded `s3://` / `gs://` URI without `/content` in it),
@@ -374,6 +376,11 @@ The gateway keeps them private to the key that created them (unless
   string holding `/` or `\`, raw or encoded (it could move the id a
   provider reads away from the one checked). Under `projects/`: an encoded
   `/` or `\`, or `.` / `..` segments.
+  Known limitation: a list cursor (`after`, a provider page token) that
+  holds a `/`, raw or encoded, is refused the same way for key-scoped keys.
+  OpenAI-style cursors are object ids and are not affected; a provider
+  whose page tokens can hold `/` cannot be paged past such a token by a
+  key-scoped key.
 
 Covered: files, batches, responses, fine-tuning jobs and checkpoints,
 stored chat completions, vector stores, assistants, threads, conversations,
