@@ -498,6 +498,68 @@
    }
   },
   {
+   "name": "chat: an :online model in an OpenRouter models list",
+   "surface": "chat",
+   "body": {
+    "model": "openai/gpt-4o",
+    "models": [
+     "mistralai/mistral-small",
+     "openai/gpt-4o:online"
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "an :online model"
+   }
+  },
+  {
+   "name": "chat: an :online model in a models list in override_params",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "overrides": [
+    {
+     "models": [
+      "openai/gpt-4o:online"
+     ]
+    }
+   ],
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "an :online model"
+   }
+  },
+  {
+   "name": "chat: a models list without :online",
+   "surface": "chat",
+   "body": {
+    "model": "openai/gpt-4o",
+    "models": [
+     "mistralai/mistral-small",
+     7
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
    "name": "chat: an image_url without a URL",
    "surface": "chat",
    "body": {

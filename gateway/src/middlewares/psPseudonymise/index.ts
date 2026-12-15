@@ -295,7 +295,12 @@ export function providerSideTool(body: unknown): string | undefined {
   if (Array.isArray(body.mcp_servers) && body.mcp_servers.length)
     return 'mcp_servers';
   if (body.web_search_options != null) return 'web_search_options';
-  if (typeof body.model === 'string' && body.model.endsWith(':online'))
+  // OpenRouter also takes a `models` fallback list.
+  const models = [
+    body.model,
+    ...(Array.isArray(body.models) ? body.models : []),
+  ];
+  if (models.some((m) => typeof m === 'string' && m.endsWith(':online')))
     return 'an :online model';
   if (Array.isArray(body.tools))
     for (const tool of body.tools) {

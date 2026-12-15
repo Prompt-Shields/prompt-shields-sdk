@@ -632,8 +632,10 @@ def _provider_side_tool(body: Any) -> str | None:
         return "mcp_servers"
     if body.get("web_search_options") is not None:
         return "web_search_options"
-    model = body.get("model")
-    if isinstance(model, str) and model.endswith(":online"):
+    # OpenRouter also takes a ``models`` fallback list.
+    models = body.get("models")
+    candidates = [body.get("model"), *(models if isinstance(models, (list, tuple)) else ())]
+    if any(isinstance(m, str) and m.endswith(":online") for m in candidates):
         return "an :online model"
     tools = body.get("tools")
     if isinstance(tools, (list, tuple)):

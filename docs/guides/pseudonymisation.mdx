@@ -402,7 +402,8 @@ safe. They apply to refuse mode only; passthrough and off are not affected:
 - any tool named like a Gemini tool (`googleSearch`, `google_search`,
   `googleSearchRetrieval`, `google_search_retrieval`, `computerUse`,
   `computer_use`, `googleMaps`, `google_maps`), whatever the provider, and
-  any model ending in `:online` (OpenRouter's web search).
+  any model ending in `:online` (OpenRouter's web search), in `model` or
+  in OpenRouter's `models` fallback list.
 
 Unknown part types and unknown top-level fields are not refused. A new
 provider part type or field that carries a file or text would be sent as
