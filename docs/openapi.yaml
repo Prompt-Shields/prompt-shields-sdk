@@ -4250,7 +4250,17 @@ components:
         scopes:
           type: array
           items:
-            $ref: '#/components/schemas/TenantApiKeyScope'
+            type: string
+            description: >-
+              A `TenantApiKeyScope` value. Open-ended in responses: accept
+              scopes added later (requests only take the listed ones).
+            x-extensible-enum:
+              - ingest:write
+              - registry:read
+              - registry:attest
+              - policy:read
+              - virtual-keys:resolve
+              - ingest:gateway-attested
         status:
           $ref: '#/components/schemas/CredentialStatus'
         rotation_grace_ends_at:
