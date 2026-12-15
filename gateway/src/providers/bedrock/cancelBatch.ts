@@ -1,6 +1,7 @@
 import { CancelBatchResponse, ErrorResponse } from '../types';
 import { BedrockErrorResponseTransform } from './chatComplete';
 import { BedrockErrorResponse } from './embed';
+import { requestPath } from '../../utils/requestPath';
 
 export const BedrockCancelBatchResponseTransform = (
   response: Response | BedrockErrorResponse,
@@ -16,7 +17,7 @@ export const BedrockCancelBatchResponseTransform = (
     if (errorResponse) return errorResponse;
   }
   const batchId = decodeURIComponent(
-    gatewayRequestUrl.split('/v1/batches/')[1].split('/')[0]
+    requestPath(gatewayRequestUrl).split('/v1/batches/')[1].split('/')[0]
   );
 
   return {

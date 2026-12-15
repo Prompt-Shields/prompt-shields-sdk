@@ -4,6 +4,7 @@ import OpenAIAPIConfig from './api';
 import { Options } from '../../types/requestBody';
 import { RetrieveBatchResponse } from '../types';
 import { externalServiceFetch } from '../../utils/fetch';
+import { requestPath } from '../../utils/requestPath';
 
 // Return a ReadableStream containing batches output data
 export const OpenAIGetBatchOutputRequestHandler = async ({
@@ -24,7 +25,9 @@ export const OpenAIGetBatchOutputRequestHandler = async ({
     c,
     gatewayRequestURL: requestURL,
   });
-  const batchId = requestURL.split('/v1/batches/')[1].replace('/output', '');
+  const batchId = requestPath(requestURL)
+    .split('/v1/batches/')[1]
+    .replace('/output', '');
   const retrieveBatchURL = `${baseUrl}/batches/${batchId}`;
   const retrieveBatchesHeaders = await OpenAIAPIConfig.headers({
     c,

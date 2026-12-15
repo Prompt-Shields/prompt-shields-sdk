@@ -44,10 +44,13 @@
  *   so is an `audio/*` body outside `/v1/audio/*`.
  * - Routes that cannot be isolated are refused (403): provider admin APIs
  *   (`organization(s)`), `realtime/*` (sessions and client secrets mint
- *   provider credentials that work without the gateway), and every path
- *   under another API version (Gemini `v1beta/...`) but model calls.
- * - Ambiguous paths (encoded `.`, `\` or, outside batches, `/`, dot
- *   segments, `/v1/proxy` anywhere but the start) on these routes: 400.
+ *   provider credentials that work without the gateway), every path
+ *   under another API version (Gemini `v1beta/...`) but model calls, and
+ *   every Vertex AI `projects/...` path but model calls (objectShapes.ts).
+ * - Ambiguous paths (encoded `.`, `\` or `/` other than in a batch id or
+ *   an encoded storage URI file id, dot segments, `/v1/proxy` anywhere but
+ *   the start) on these routes, and encoded `/` or `\` under `projects/`:
+ *   400.
  * - The collector unreachable when an owner must be read: 503 (fail closed).
  *
  * A key with `object_scope: pool` (the pool's admin key) skips every check
@@ -77,6 +80,15 @@ import {
   ObjectRecord,
 } from './objectStore';
 import { isolationRefused } from './isolationEvents';
+import {
+  ambiguousQuery,
+  encodedStorageFileId,
+  pinnedBedrockBatchOutputs,
+  publisherModel,
+  vertexModelCall,
+  vertexOpenApiPath,
+  vertexProjectsPath,
+} from './objectShapes';
 
 export const OBJECT_SCOPE_POOL = 'pool';
 export const UNRECORDED_HEADER = 'x-ps-virtual-key-object';
@@ -236,28 +248,33 @@ export function classifyObjectRoute(
       ? NONE
       : REFUSE;
   // Vertex AI native resources (`projects/{p}/locations/{l}/...`: caches,
-  // batch prediction and tuning jobs, RAG corpora, endpoints, ...) are not
-  // recorded either: only publisher model calls pass.
-  if (lower[0] === 'projects')
-    return m === 'POST' &&
-      lower.length === 8 &&
-      lower[2] === 'locations' &&
-      lower[4] === 'publishers' &&
-      lower[6] === 'models' &&
-      VERSIONED_MODEL_CALL.test(lower[7])
-      ? NONE
-      : REFUSE;
+  // batch prediction and tuning jobs, RAG corpora, tuned endpoints, ...)
+  // are not recorded either: only model calls pass (objectShapes.ts), on a
+  // path the provider cannot split differently.
+  if (lower[0] === 'projects') {
+    if (/%2f|%5c|\\/i.test(rest)) return INVALID;
+    return vertexModelCall(m, lower) ? NONE : REFUSE;
+  }
   const family = FAMILIES.find((f) => startsWith(lower, f.path));
   if (!family) return NONE;
   if (family.methods && !family.methods.includes(m)) return NONE;
   // On an object route, only the ids are compared, so nothing may make the
   // provider read the path differently from how it is split here.
+  const raw = stripVersion(rest.split('/').filter(Boolean)).segs;
+  // Bedrock / Vertex AI file ids are encoded storage URIs: only the id
+  // segment may hold an encoded `/`, and only as one (objectShapes.ts).
+  const slashed = (s: string, i: number) =>
+    /%2f/i.test(s) &&
+    !(
+      family.type === 'file' &&
+      i === family.path.length &&
+      encodedStorageFileId(s)
+    );
   if (
     /%2e|%5c|\\/i.test(rest) ||
-    (!family.encodedSlashIds && /%2f/i.test(rest))
+    (!family.encodedSlashIds && raw.some(slashed))
   )
     return INVALID;
-  const raw = stripVersion(rest.split('/').filter(Boolean)).segs;
   if (
     !startsWith(
       raw.map((s) => decodeSegment(s).toLowerCase()),
@@ -367,7 +384,10 @@ export class RefsUnverifiable extends Error {}
  */
 export function collectRefs(
   body: unknown,
-  into: Set<string> = new Set()
+  into: Set<string> = new Set(),
+  /** Vertex AI calls: storage URIs under `parameters` (Imagen
+   * `parameters.storageUri`, ...) are references too. */
+  storageInParameters = false
 ): Set<string> {
   let nodes = 0;
   const add = (v: unknown) => {
@@ -376,11 +396,11 @@ export function collectRefs(
     if (into.size > MAX_REFS)
       throw new RefsUnverifiable(`more than ${MAX_REFS} referenced objects`);
   };
-  const walk = (node: unknown, depth: number) => {
+  const walk = (node: unknown, depth: number, storageOnly = false) => {
     if (++nodes > MAX_NODES || depth > MAX_DEPTH)
       throw new RefsUnverifiable('request body too large to check');
     if (Array.isArray(node)) {
-      for (const item of node) walk(item, depth + 1);
+      for (const item of node) walk(item, depth + 1, storageOnly);
       return;
     }
     if (typeof node === 'string') {
@@ -389,6 +409,10 @@ export function collectRefs(
     }
     if (!node || typeof node !== 'object') return;
     const obj = node as Record<string, unknown>;
+    if (storageOnly) {
+      for (const v of Object.values(obj)) walk(v, depth + 1, true);
+      return;
+    }
     // A tool call's input (Anthropic tool_use, server_tool_use, ...) is the
     // model's arguments, not a reference.
     const toolUse =
@@ -396,7 +420,10 @@ export function collectRefs(
     // `{"type": "file_id", "id": "file-..."}` (eval run data sources, ...).
     if (obj.type === 'file_id') add(obj.id);
     for (const [k, v] of Object.entries(obj)) {
-      if (SKIP_KEYS.has(k) || (toolUse && k === 'input')) continue;
+      if (SKIP_KEYS.has(k) || (toolUse && k === 'input')) {
+        if (storageInParameters && k === 'parameters') walk(v, depth + 1, true);
+        continue;
+      }
       // A fine-tuned model (in a call, a batch line, a fine-tuning job's
       // base model, a grader) belongs to the key that trained it.
       if (k === 'model' && typeof v === 'string') {
@@ -604,6 +631,9 @@ function derived(type: string, o: any): ObjectRecord[] {
   };
   if (type === 'batch') {
     add(o.output_file_id, 'file');
+    // A Bedrock batch's pinned per-job folder: its exact output files.
+    if (typeof o.output_file_id === 'string' && isPrefixId(o.output_file_id))
+      pinnedBedrockBatchOutputs(o).forEach((id) => add(id, 'file'));
     add(o.error_file_id, 'file');
   } else if (type === 'fine_tuning.job') {
     if (Array.isArray(o.result_files))
@@ -953,6 +983,18 @@ async function requestJson(c: Context): Promise<unknown> {
   }
 }
 
+/** The Vertex AI OpenAI-compatible endpoint runs publisher models only
+ * for a key-scoped key (objectShapes.ts publisherModel). */
+const modelNotAllowed = (c: Context) =>
+  c.json(
+    errorBody(
+      'Only a publisher model ({publisher}/{model}) can be called on this endpoint with this virtual key',
+      'permission_error',
+      'virtual_key_object_route_not_allowed'
+    ),
+    403
+  );
+
 const refsUnverifiable = (c: Context, e: unknown) =>
   c.json(
     errorBody(
@@ -986,16 +1028,21 @@ export async function targetRefsDenied(
     !(requestBody instanceof ArrayBuffer)
       ? (requestBody as Record<string, unknown>)
       : {};
+  const pathname = new URL(c.req.url).pathname;
+  const sent = { ...plain, ...(overrideParams ?? {}) };
+  if (vertexOpenApiPath(pathname) && !publisherModel(sent.model))
+    return modelNotAllowed(c);
   let refs: Set<string>;
   try {
-    refs = collectRefs([
-      { ...plain, ...(overrideParams ?? {}) },
-      ...models.map((model) => ({ model })),
-    ]);
+    refs = collectRefs(
+      [sent, ...models.map((model) => ({ model }))],
+      undefined,
+      vertexProjectsPath(pathname)
+    );
   } catch (e) {
     return refsUnverifiable(c, e);
   }
-  const route = classifyObjectRoute(c.req.method, new URL(c.req.url).pathname);
+  const route = classifyObjectRoute(c.req.method, pathname);
   if (route.kind === 'access') refs.delete(route.id);
   return refsDenied(c, refs, store);
 }
@@ -1138,7 +1185,11 @@ export function psVirtualKeyObjects(
     if (!iso.pool) {
       const refused = uploadOrAudioRefused(c, route);
       if (refused) return refused;
-      if (route.kind === 'invalid') {
+      if (
+        route.kind === 'invalid' ||
+        (['create', 'list', 'access'].includes(route.kind) &&
+          ambiguousQuery(c.req.url))
+      ) {
         isolationRefused(c, 'virtual_key_object_path_invalid', 400);
         return c.json(
           errorBody(
@@ -1162,12 +1213,20 @@ export function psVirtualKeyObjects(
       }
       // A file upload's body is a stream the files handler sends as is.
       if (!(route.kind === 'create' && route.type === 'file')) {
+        const pathname = new URL(c.req.url).pathname;
         let refs: Set<string>;
+        let body: unknown;
         try {
-          refs = collectRefs(await requestJson(c));
+          body = await requestJson(c);
+          refs = collectRefs(body, undefined, vertexProjectsPath(pathname));
         } catch (e) {
           return refsUnverifiable(c, e);
         }
+        if (
+          vertexOpenApiPath(pathname) &&
+          !publisherModel((body as Record<string, unknown> | undefined)?.model)
+        )
+          return modelNotAllowed(c);
         if (route.kind === 'access') refs.delete(route.id);
         const denied = await refsDenied(c, refs, store);
         if (denied) return denied;
