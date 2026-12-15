@@ -165,9 +165,11 @@ def test_migration_043_chain_and_scopes():
         "admin:costs",
     }
     assert not hasattr(m, "PREVIOUS_KEY_SCOPES")  # policy:read is never granted
-    # virtual-keys:resolve came later (059, #343).
+    # virtual-keys:resolve (059, #343) and ingest:gateway-attested (#347)
+    # came later.
     assert tenant_keys.ALL_KEY_SCOPES | {m.NEW_KEY_SCOPE} == set(tenant_keys.KEY_SCOPES) - {
-        tenant_keys.VIRTUAL_KEYS_RESOLVE
+        tenant_keys.VIRTUAL_KEYS_RESOLVE,
+        tenant_keys.INGEST_GATEWAY_ATTESTED,
     }
     # A legacy key does not get it either (issued explicitly to the gateway).
     assert m.NEW_KEY_SCOPE not in tenant_keys.LEGACY_KEY_SCOPES

@@ -84,6 +84,7 @@ import {
   ObjectOwnerStore,
   ObjectRecord,
 } from './objectStore';
+import { isolationRefused } from './isolationEvents';
 import {
   bedrockFoundationMismatch,
   bedrockModelRefs,
@@ -587,14 +588,24 @@ export function keyScopedIsolation(c: Context): boolean {
   return !!iso && !iso.pool;
 }
 
-const refusedRequest = (c: Context, message: string, code: string) =>
-  c.json(errorBody(message, 'invalid_request_error', code), 400);
+// Each refusal is also a security event (./isolationEvents.ts).
+const refusedRequest = (
+  c: Context,
+  message: string,
+  code: string,
+  objectId?: string
+) => {
+  isolationRefused(c, code, 400, objectId);
+  return c.json(errorBody(message, 'invalid_request_error', code), 400);
+};
 
-const notFound = (c: Context, message: string) =>
-  c.json(
+const notFound = (c: Context, message: string, objectId?: string) => {
+  isolationRefused(c, 'virtual_key_object_not_found', 404, objectId);
+  return c.json(
     errorBody(message, 'invalid_request_error', 'virtual_key_object_not_found'),
     404
   );
+};
 
 function unavailable(c: Context, e: unknown): Response {
   console.warn(
@@ -674,7 +685,8 @@ export async function refsDenied(
       return refusedRequest(
         c,
         `Referenced object "${id.slice(0, 200)}" names a folder or pattern, which cannot be used with this virtual key`,
-        'virtual_key_object_prefix_not_allowed'
+        'virtual_key_object_prefix_not_allowed',
+        id
       );
     const found = candidates(id)
       .map((x) => owners.get(x))
@@ -682,7 +694,8 @@ export async function refsDenied(
     if (!found.length || found.some((o) => o !== me))
       return notFound(
         c,
-        `Referenced object "${id.slice(0, 200)}" was not found for this virtual key`
+        `Referenced object "${id.slice(0, 200)}" was not found for this virtual key`,
+        id
       );
   }
   return undefined;
@@ -1439,7 +1452,8 @@ export function psVirtualKeyObjects(
         route.kind === 'invalid' ||
         (['create', 'list', 'access'].includes(route.kind) &&
           ambiguousQuery(c.req.url))
-      )
+      ) {
+        isolationRefused(c, 'virtual_key_object_path_invalid', 400);
         return c.json(
           errorBody(
             'This path cannot be used with a virtual key',
@@ -1448,7 +1462,9 @@ export function psVirtualKeyObjects(
           ),
           400
         );
-      if (route.kind === 'refuse')
+      }
+      if (route.kind === 'refuse') {
+        isolationRefused(c, 'virtual_key_object_route_not_allowed', 403);
         return c.json(
           errorBody(
             'This endpoint cannot be used with this virtual key',
@@ -1457,6 +1473,7 @@ export function psVirtualKeyObjects(
           ),
           403
         );
+      }
       // A file upload's body is a stream the files handler sends as is.
       if (!(route.kind === 'create' && route.type === 'file')) {
         const pathname = new URL(c.req.url).pathname;
@@ -1489,7 +1506,7 @@ export function psVirtualKeyObjects(
           return unavailable(c, e);
         }
         if (owner !== iso.ctx.virtualKey.id)
-          return notFound(c, 'No such object for this virtual key');
+          return notFound(c, 'No such object for this virtual key', route.id);
       }
     }
     await next();

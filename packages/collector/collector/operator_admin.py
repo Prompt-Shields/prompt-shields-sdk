@@ -84,6 +84,7 @@ from collector import (
     tenant_keys,
     tenant_limits,
     user_identity,
+    virtual_key_tag_restamp,
 )
 from collector.admin_auth import (
     ADMIN_SCOPES,
@@ -356,6 +357,12 @@ def _check_settings(values: dict) -> None:
         errors = budget_basis.settings_errors(values[budget_basis.SETTINGS_KEY])
         if errors:
             raise _problem(400, "Bad Request", "; ".join(errors))
+    if virtual_key_tag_restamp.SETTINGS_KEY in values:
+        errors = virtual_key_tag_restamp.settings_errors(
+            values[virtual_key_tag_restamp.SETTINGS_KEY]
+        )
+        if errors:
+            raise _problem(400, "Bad Request", "; ".join(errors))
 
 
 def _created_by(request: Request) -> str:
@@ -569,6 +576,7 @@ async def update_tenant(
         if "settings" in changed:
             # After the commit, so a read in between cannot re-cache the old value.
             tenant_limits.invalidate(tenant_id)
+            virtual_key_tag_restamp.invalidate(tenant_id)
         await db.refresh(tenant)
     return _tenant_dict(tenant)
 

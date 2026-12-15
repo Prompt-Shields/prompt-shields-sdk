@@ -32,6 +32,7 @@ import {
   SecurityEvent,
   SecurityEventBase,
   SecurityEventName,
+  VirtualKeyIsolationReason,
 } from './schema';
 import {
   _setSecurityLogsExporterForTests,
@@ -279,8 +280,23 @@ export const hookLabel = (id: unknown): string => {
 const piiLabel = (category: string): string =>
   capped(piiLabels, MAX_PII_CATEGORY_LABELS, category);
 
-/** Test helper: forget the label caps and the queue. */
+/**
+ * Events still waiting on an async step (an object id being hashed,
+ * reportVirtualKeyIsolation). Bounded: past MAX_QUEUE pending, an event is
+ * queued without its hash rather than held.
+ */
+const pendingEvents = new Set<Promise<void>>();
+
+/** Resolves once every event waiting on an async step is queued. */
+export async function settleSecurityEvents(): Promise<void> {
+  while (pendingEvents.size) await Promise.all([...pendingEvents]);
+}
+
+/** Test helper: forget the label caps, the queue and pending events. */
 export function _resetSecurityEventsForTests() {
+  pendingEvents.clear();
+  isolationSeen.clear();
+  isolationWindows.clear();
   hookLabels.clear();
   piiLabels.clear();
   queue = [];
@@ -697,6 +713,152 @@ export function reportPolicyDenied(
         : {}),
       'http.response.status_code': fields.status ?? 403,
     });
+  } catch {
+    /* best-effort */
+  }
+}
+
+/** Isolation refusals that suggest probing another key's objects. */
+const ISOLATION_MEDIUM = new Set<VirtualKeyIsolationReason>([
+  'object_not_found',
+  'prefix_not_allowed',
+  'route_not_allowed',
+  'bucket_not_allowed',
+]);
+
+/** How long one (key, reason, object) isolation event suppresses repeats. */
+export const ISOLATION_DEDUPE_MS = 60_000;
+/** Isolation events one virtual key may emit per ISOLATION_WINDOW_MS. */
+export const ISOLATION_EVENTS_PER_WINDOW = 20;
+export const ISOLATION_WINDOW_MS = 10_000;
+/** Entries kept in each of the two maps above (oldest evicted). */
+export const ISOLATION_STATE_MAX = 10_000;
+
+const isolationSeen = new Map<string, number>();
+const isolationWindows = new Map<string, { start: number; count: number }>();
+
+function remember<V>(map: Map<string, V>, key: string, value: V) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > ISOLATION_STATE_MAX) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+/** Per key: at most ISOLATION_EVENTS_PER_WINDOW per window. */
+function isolationAllowed(keyId: string, now: number): boolean {
+  const w = isolationWindows.get(keyId);
+  if (!w || now - w.start >= ISOLATION_WINDOW_MS) {
+    remember(isolationWindows, keyId, { start: now, count: 1 });
+    return true;
+  }
+  if (w.count >= ISOLATION_EVENTS_PER_WINDOW) return false;
+  w.count++;
+  return true;
+}
+
+/** Per (key, reason, status, object hash): once per ISOLATION_DEDUPE_MS. */
+function isolationFresh(dedupeKey: string, now: number): boolean {
+  const last = isolationSeen.get(dedupeKey);
+  if (last !== undefined && now - last < ISOLATION_DEDUPE_MS) return false;
+  remember(isolationSeen, dedupeKey, now);
+  return true;
+}
+
+/** HMAC-SHA-256 of an object id keyed with `key`, first 32 hex. */
+async function objectHash(objectId: string, key: string): Promise<string> {
+  const mac = await crypto.subtle.sign(
+    'HMAC',
+    await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(key),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    ),
+    new TextEncoder().encode(objectId)
+  );
+  return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 32);
+}
+
+/**
+ * A virtual key's object isolation refused a call (#343,
+ * psVirtualKeys/objects.ts, psVirtualKeys/buckets.ts): a `policy.denied`
+ * event with reason `virtual_key_isolation`. Carries the key id and, when
+ * one object was refused and PS_USER_HASH_SALT is set, an HMAC of its id
+ * keyed with it (truncated); never the id, a storage URI, a bucket name or
+ * any body. Without the salt the hash is left out (an unkeyed hash of a
+ * guessable id or URI could be confirmed).
+ *
+ * The refusals run before the rate limiter, so a key could flood them:
+ * each key emits at most ISOLATION_EVENTS_PER_WINDOW events per
+ * ISOLATION_WINDOW_MS, and a repeat of the same (key, reason, status,
+ * object) within ISOLATION_DEDUPE_MS is dropped; both are counted in
+ * `ps_gateway_telemetry_dropped_total{sink="security_events",
+ * reason="rate_limited"}`. The event is built at once and queued when the
+ * hash is ready (kept alive with waitUntil on edge runtimes; see
+ * settleSecurityEvents). Never throws or rejects.
+ */
+export async function reportVirtualKeyIsolation(
+  c: Context,
+  reason: VirtualKeyIsolationReason,
+  status: 400 | 403 | 404,
+  fields: { virtualKeyId?: string; objectId?: string } = {}
+): Promise<void> {
+  try {
+    const target = sinksOf(c);
+    if (!target) return;
+    const keyId = fields.virtualKeyId ? safeId(fields.virtualKeyId) : '';
+    const dropped = () =>
+      telemetryDroppedTotal.inc({
+        sink: 'security_events',
+        reason: 'rate_limited',
+      });
+    const event: PolicyDeniedEvent = {
+      ...base(c, 'policy.denied', {
+        'event.kind': 'alert',
+        'event.category': ['iam'],
+        'event.outcome': 'failure',
+        severity: ISOLATION_MEDIUM.has(reason) ? 'medium' : 'low',
+        action: 'blocked',
+        signature: `virtual_key_isolation.${reason}`,
+      }),
+      'event.name': 'policy.denied',
+      'ps.policy.reason': 'virtual_key_isolation',
+      'ps.virtual_key.isolation_reason': reason,
+      ...(keyId ? { 'ps.virtual_key.id': keyId } : {}),
+      'http.response.status_code': status,
+    };
+    const finish = () => {
+      const dedupe = `${keyId}\n${reason}\n${status}\n${event['ps.virtual_key.object_hash'] ?? ''}`;
+      // A repeat does not use up the key's budget for other refusals.
+      const now = Date.now();
+      if (!isolationFresh(dedupe, now) || !isolationAllowed(keyId, now))
+        return dropped();
+      enqueue(target, event);
+    };
+    const salt = String(
+      env<Record<string, string | undefined>>(c).PS_USER_HASH_SALT ?? ''
+    ).trim();
+    const objectId = fields.objectId;
+    if (!objectId || !salt || pendingEvents.size >= MAX_QUEUE) {
+      finish();
+      return;
+    }
+    const p: Promise<void> = objectHash(objectId, salt)
+      .then((h) => {
+        event['ps.virtual_key.object_hash'] = h;
+      })
+      .catch(() => undefined)
+      .then(finish)
+      .catch(() => undefined)
+      .finally(() => pendingEvents.delete(p));
+    pendingEvents.add(p);
+    waitUntilOf(c)?.(p);
+    await p;
   } catch {
     /* best-effort */
   }

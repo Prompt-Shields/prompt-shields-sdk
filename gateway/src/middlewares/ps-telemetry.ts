@@ -192,6 +192,10 @@ interface TelemetryEvent {
   // of the gateway policy group that applied. See psOidc/telemetry.ts.
   user_id?: string;
   user_group?: string;
+  // The virtual key that served the call (#343), its id only: the
+  // collector re-stamps the key's pinned cost tags from it (#347, opt-in
+  // per tenant). psVirtualKeys/index.ts virtualKeyTelemetryFields.
+  virtual_key_id?: string;
   // Retries and fallbacks (#78): every upstream attempt, in order, linked by
   // trace_id. retry_count is the number of attempts - 1; attempts holds at
   // most MAX_ATTEMPT_RECORDS of them.

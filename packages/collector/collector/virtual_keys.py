@@ -50,6 +50,16 @@ stay unreachable to every other ``key``-scoped key and cannot be claimed
 (fail closed) until an admin moves them. Rows can be purged after a
 per-tenant retention period (opt-in, collector.retention).
 
+Storage buckets (#343, migration 084): Bedrock and Vertex AI uploads and
+batches write into a storage bucket the caller names (``x-portkey-aws-s3-
+bucket``, ``x-portkey-vertex-storage-bucket-name`` or the config fields), so
+a ``key``-scoped key could write objects into any bucket its pool's
+credentials reach. ``storage_buckets`` (``{"bedrock": "<s3 bucket>",
+"vertex-ai": "<gcs bucket>"}``, NULL = not pinned) pins one bucket per
+provider: the gateway then refuses another bucket (400) and uses the pinned
+one when the caller names none. A provider left out is not pinned, as
+before this migration. ``pool`` keys are never pinned.
+
 Storage: ``key_hash`` is SHA-256 of the key (256 random bits after the
 prefix, so a fast hash is safe and resolution needs no bcrypt) and
 ``key_hint`` its last four characters. The key is returned once, at issue.
@@ -131,6 +141,12 @@ OBJECT_ID_RE = re.compile(r"[\x21-\x7e]{1,512}")
 OBJECT_TYPE_RE = re.compile(r"[a-z][a-z0-9_.]{0,63}")
 PROVIDER_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 MAX_OBJECTS_PER_CALL = 500
+# Providers whose uploads and batches write to a bucket the caller names.
+BUCKET_PROVIDERS = ("bedrock", "vertex-ai")
+# S3 and GCS bucket names: lower-case letters, digits, dots, hyphens (and
+# underscores on GCS), 3-63 characters, starting and ending with a letter
+# or digit. Dotted GCS names may be longer (222): allowed up to that.
+BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]")
 
 
 def _utcnow() -> datetime:
@@ -269,6 +285,57 @@ def validate_object_scope(value: str) -> str:
     return value
 
 
+def _valid_s3_bucket(bucket: str) -> bool:
+    """S3 general-purpose bucket naming rules on top of BUCKET_RE: at most
+    63 characters, no ``_``, no ``.-`` / ``-.``, none of the reserved
+    prefixes and suffixes."""
+    return not (
+        len(bucket) > 63
+        or "_" in bucket
+        or ".-" in bucket
+        or "-." in bucket
+        or bucket.startswith(("xn--", "sthree-", "amzn-s3-demo-"))
+        or bucket.endswith(("-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"))
+    )
+
+
+def check_storage_buckets_scope(object_scope: str, storage_buckets: dict | None) -> None:
+    """A pool key is never pinned: refuse a pin on one rather than store a
+    setting the gateway would ignore."""
+    if storage_buckets and object_scope == OBJECT_SCOPE_POOL:
+        raise ValueError("storage_buckets cannot be set on a key with object_scope pool")
+
+
+def validate_storage_buckets(value: dict | None) -> dict | None:
+    """None or {}: no bucket pinned. Else ``{provider: bucket}`` for
+    providers in BUCKET_PROVIDERS, each a valid S3 / GCS bucket name (no
+    ``..``, not an IP address, no scheme or path): the gateway compares the
+    caller's bucket with it exactly."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("storage_buckets must be an object of provider: bucket")  # noqa: TRY004
+    out: dict[str, str] = {}
+    for provider, bucket in value.items():
+        if provider not in BUCKET_PROVIDERS:
+            raise ValueError(
+                f"storage_buckets: provider must be one of {', '.join(BUCKET_PROVIDERS)}"
+            )
+        if (
+            not isinstance(bucket, str)
+            or not BUCKET_RE.fullmatch(bucket)
+            or ".." in bucket
+            or re.fullmatch(r"\d+\.\d+\.\d+\.\d+", bucket)
+            or (provider == "bedrock" and not _valid_s3_bucket(bucket))
+        ):
+            raise ValueError(
+                f"storage_buckets.{provider} must be a bucket name: 3-63 characters from "
+                "a-z 0-9 . - (and _ for vertex-ai), starting and ending with a letter or digit"
+            )
+        out[provider] = bucket
+    return out or None
+
+
 def validate_tags(value: dict | None) -> dict | None:
     """None or {}: no tags of the key's own. Else at most ca.MAX_TAGS cost
     tags under the same rules as X-PS-Tags (ca.parse_tags): keys trimmed and
@@ -365,6 +432,7 @@ def serialize(
         "budget": _json_or_none(row.budget),
         "tags": _json_or_none(row.tags),
         "allow_caller_tags": row.allow_caller_tags is not False,
+        "storage_buckets": _json_or_none(getattr(row, "storage_buckets", None)),
         "credentials": [
             {
                 "id": str(c.id),
@@ -585,6 +653,7 @@ async def create(
     object_scope: str = OBJECT_SCOPE_KEY,
     tags: dict | None = None,
     allow_caller_tags: bool = True,
+    storage_buckets: dict | None = None,
 ) -> tuple[VirtualKey, str]:
     """Add a key and its pool (inputs already validated). Returns the row
     and the plaintext key. Does not commit."""
@@ -604,6 +673,7 @@ async def create(
         object_scope=object_scope,
         tags=tags,
         allow_caller_tags=allow_caller_tags,
+        storage_buckets=storage_buckets,
         created_by=created_by,
         expires_at=expires_at,
         created_at=_utcnow(),
@@ -795,6 +865,10 @@ async def resolve(
             # false (psVirtualKeys/tags.ts).
             "tags": _json_or_none(row.tags),
             "allow_caller_tags": row.allow_caller_tags is not False,
+            # The bucket per provider a key-scoped key's Bedrock / Vertex AI
+            # uploads and batches must use (psVirtualKeys/buckets.ts);
+            # null: not pinned.
+            "storage_buckets": _json_or_none(row.storage_buckets),
         },
         "credentials": credentials,
         "unavailable_credentials": unavailable,

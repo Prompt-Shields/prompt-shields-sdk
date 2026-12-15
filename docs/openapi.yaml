@@ -3142,6 +3142,10 @@ components:
           description: >-
             Whether the caller's own X-PS-Tags are merged in after the key's
             tags (true) or dropped (false)
+        storage_buckets:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyStorageBuckets'
+          nullable: true
         credentials:
           type: array
           description: The pool, in order (masked)
@@ -3199,6 +3203,7 @@ components:
         - object_scope
         - tags
         - allow_caller_tags
+        - storage_buckets
         - credentials
         - created_by
         - expires_at
@@ -3271,6 +3276,25 @@ components:
           nullable: true
           description: Share of the limit that counts as `warn` (default 0.8)
 
+    VirtualKeyStorageBuckets:
+      type: object
+      description: >-
+        The storage bucket a `key`-scoped key's Bedrock and Vertex AI uploads
+        and batches must use, per provider (#343). The gateway refuses
+        another bucket (400 `virtual_key_storage_bucket_not_allowed`) and
+        uses this one when an upload names none. Batches and fine-tuning
+        jobs must read and write in it too. A provider left out is not
+        pinned; a `pool` key cannot carry one (400).
+      additionalProperties: false
+      properties:
+        bedrock:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+          description: S3 bucket name
+        vertex-ai:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$'
+          description: GCS bucket name
     VirtualKeyTags:
       type: object
       description: >-
@@ -3375,6 +3399,11 @@ components:
             `true`: the caller's X-PS-Tags are merged in after the key's tags
             (a caller tag with a pinned key is dropped). `false`: the caller's
             tags are dropped and only the key's are reported.
+        storage_buckets:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyStorageBuckets'
+          nullable: true
+          description: Omitted, `null` or `{}` = not pinned
 
     UpdateVirtualKeyRequest:
       type: object
@@ -3427,6 +3456,13 @@ components:
         allow_caller_tags:
           type: boolean
           description: Not nullable
+        storage_buckets:
+          allOf:
+            - $ref: '#/components/schemas/VirtualKeyStorageBuckets'
+          nullable: true
+          description: >-
+            Replaces the key's buckets; `null` or `{}` unpins (within the
+            gateways' 30 s cache). Audited with the new value
 
     VirtualKeyObject:
       type: object
@@ -3589,7 +3625,7 @@ components:
           description: How long the gateway may cache this answer (30)
         virtual_key:
           type: object
-          required: [id, name, team_id, project_id, principal_id, user_id, allowed_models, strategy, expires_at, rate_limits, budget, object_scope, tags, allow_caller_tags]
+          required: [id, name, team_id, project_id, principal_id, user_id, allowed_models, strategy, expires_at, rate_limits, budget, object_scope, tags, allow_caller_tags, storage_buckets]
           properties:
             id:
               type: string
@@ -3646,6 +3682,13 @@ components:
                 closed)
             allow_caller_tags:
               type: boolean
+            storage_buckets:
+              allOf:
+                - $ref: '#/components/schemas/VirtualKeyStorageBuckets'
+              nullable: true
+              description: >-
+                The bucket per provider a key-scoped key's uploads and batches
+                must use (a gateway that cannot read it fails the call closed)
         credentials:
           type: array
           description: The pool's usable credentials, decrypted, in pool order
@@ -4245,10 +4288,14 @@ components:
         (`/api/v1/policy/effective`, the gateway's policy pull);
         `virtual-keys:resolve` resolves gateway virtual keys to their
         binding and decrypted credential pool
-        (`/api/v1/virtual-keys/resolve`, the gateway's credential only).
-        Keys issued before scopes existed hold the first three;
-        `policy:read` and `virtual-keys:resolve` are only ever issued
-        explicitly. A new key holds `ingest:write` unless more
+        (`/api/v1/virtual-keys/resolve`, the gateway's credential only);
+        `ingest:gateway-attested` opens no route and marks the gateway's
+        telemetry key, so the collector trusts the `virtual_key_id` its
+        usage events carry (re-stamping virtual keys' pinned cost tags;
+        issuing it takes `admin:virtual-keys`). Keys issued before scopes
+        existed hold the first three; `policy:read`,
+        `virtual-keys:resolve` and `ingest:gateway-attested` are only ever
+        issued explicitly. A new key holds `ingest:write` unless more
         are asked for. Only a key holding the first three can call
         `/api/v1/admin`.
       enum:
@@ -4257,6 +4304,7 @@ components:
         - registry:attest
         - policy:read
         - virtual-keys:resolve
+        - ingest:gateway-attested
 
     TenantApiKey:
       type: object
@@ -4282,7 +4330,17 @@ components:
         scopes:
           type: array
           items:
-            $ref: '#/components/schemas/TenantApiKeyScope'
+            type: string
+            description: >-
+              A `TenantApiKeyScope` value. Open-ended in responses: accept
+              scopes added later (requests only take the listed ones).
+            x-extensible-enum:
+              - ingest:write
+              - registry:read
+              - registry:attest
+              - policy:read
+              - virtual-keys:resolve
+              - ingest:gateway-attested
         status:
           $ref: '#/components/schemas/CredentialStatus'
         rotation_grace_ends_at:
@@ -5367,7 +5425,9 @@ components:
             object; `ingest_rate_limits` must be an `IngestRateLimitSettings`
             object; `budget_spend_basis` must be `attributed` (the default)
             or `allocated` (budget alerts and digests on spend after the
-            shared-cost allocation rules); `api_key` is refused.
+            shared-cost allocation rules); `virtual_key_tag_restamp` must be
+            a boolean (re-stamp virtual keys' pinned cost tags at ingest, off
+            by default); `api_key` is refused.
         issue_api_key:
           type: boolean
           default: true

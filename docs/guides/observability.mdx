@@ -56,6 +56,7 @@ A request a deny guardrail refuses is `status="446"`. Each metric keeps at most 
 | `ps_collector_request_duration_seconds` | histogram | `route`, `method` |
 | `ps_collector_ingest_events_total` | counter | `endpoint` (`events`/`otel`), `outcome` (`accepted`, `rate_limited`, `write_failed`, `rejected`) |
 | `ps_collector_assets_created_total` | counter | `endpoint` |
+| `ps_collector_virtual_key_tag_restamps_total` | counter | `outcome` (`restamped`, `untrusted`, `unknown`); see [re-stamping pinned tags](/guides/cost-attribution#re-stamping-pinned-tags-at-ingest-opt-in) |
 
 Readiness has no metric of its own: the `/readyz` probe is an ordinary request, so `ps_collector_requests_total{route="/readyz"}` by `status` shows it, as long as something (the kubelet's readiness probe in the Helm chart) calls it.
 

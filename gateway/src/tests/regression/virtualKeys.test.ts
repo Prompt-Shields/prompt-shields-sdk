@@ -173,6 +173,7 @@ describe('a caller holding only a virtual key', () => {
     expect(ev.team).toBe(TEAM);
     expect(ev.project).toBe(PROJECT);
     expect(ev.user_id).toBe(`principal:${PRINCIPAL}`);
+    expect(ev.virtual_key_id).toBe('vk-1');
     expect(ev.api_key_fingerprint).toBe(sha16(OPENAI_1));
     const evText = JSON.stringify(events);
     for (const secret of [VK, OPENAI_1, OPENAI_2])
