@@ -162,6 +162,13 @@ export interface Options {
    */
   messagesViaResponses?: boolean;
 
+  /**
+   * PS fork (#73): `extended` turns on the opt-in citation mappings
+   * (adapters/citationsExtended.ts). Set only by the gateway, from
+   * `PS_CITATIONS_EXTENDED` and the `x-ps-citations` header.
+   */
+  psCitations?: 'extended';
+
   /** Parameter to determine if fim/completions endpoint is to be used */
   mistralFimCompletion?: string;
 

@@ -9,6 +9,12 @@ import {
   generateErrorResponse,
   generateInvalidProviderResponseError,
 } from '../utils';
+import {
+  PerplexityCitationState,
+  extendedRequest,
+  perplexityAnnotations,
+  perplexityStreamAnnotations,
+} from '../../adapters/citationsExtended';
 
 // TODOS: this configuration does not enforce the maximum token limit for the input parameter. If you want to enforce this, you might need to add a custom validation function or a max property to the ParameterConfig interface, and then use it in the input configuration. However, this might be complex because the token count is not a simple length check, but depends on the specific tokenization method used by the model.
 
@@ -107,6 +113,8 @@ export interface PerplexityAIChatCompleteResponse {
   object: string;
   created: number;
   citations: string[];
+  /** PS fork (#73): sources with titles, in marker order */
+  search_results?: { title?: string; url?: string; date?: string }[];
   choices: PerplexityAIChatChoice[];
   usage: {
     prompt_tokens: number;
@@ -129,6 +137,7 @@ export interface PerplexityAIChatCompletionStreamChunk {
   object: string;
   created: number;
   citations?: string[];
+  search_results?: { title?: string; url?: string; date?: string }[];
   usage: {
     prompt_tokens: number;
     completion_tokens: number;
@@ -141,12 +150,16 @@ export const PerplexityAIChatCompleteResponseTransform: (
   response: PerplexityAIChatCompleteResponse | PerplexityAIErrorResponse,
   responseStatus: number,
   responseHeaders: Headers,
-  strictOpenAiCompliance: boolean
+  strictOpenAiCompliance: boolean,
+  gatewayRequestUrl?: string,
+  gatewayRequest?: Params
 ) => ChatCompletionResponse | ErrorResponse = (
   response,
   _responseStatus,
   _responseHeaders,
-  strictOpenAiCompliance
+  strictOpenAiCompliance,
+  _gatewayRequestUrl,
+  gatewayRequest
 ) => {
   if ('error' in response) {
     return generateErrorResponse(
@@ -161,6 +174,14 @@ export const PerplexityAIChatCompleteResponseTransform: (
   }
 
   if ('choices' in response) {
+    // PS fork (#73, opt-in): `[n]` markers as url_citation annotations
+    const annotations = extendedRequest(gatewayRequest)
+      ? perplexityAnnotations(
+          response.choices[0]?.message.content,
+          response.search_results,
+          response.citations
+        )
+      : [];
     return {
       id: response.id,
       object: response.object,
@@ -175,6 +196,7 @@ export const PerplexityAIChatCompleteResponseTransform: (
           message: {
             role: 'assistant',
             content: response.choices[0]?.message.content,
+            ...(annotations.length && { annotations }),
           },
           index: 0,
           logprobs: null,
@@ -196,18 +218,30 @@ export const PerplexityAIChatCompleteStreamChunkTransform: (
   response: string,
   fallbackId: string,
   streamState: any,
-  strictOpenAiCompliance: boolean
+  strictOpenAiCompliance: boolean,
+  gatewayRequest?: Params
 ) => string = (
   responseChunk,
   fallbackId,
-  _streamState,
-  strictOpenAiCompliance
+  streamState,
+  strictOpenAiCompliance,
+  gatewayRequest
 ) => {
   let chunk = responseChunk.trim();
   chunk = chunk.replace(/^data: /, '');
   chunk = chunk.trim();
 
   const parsedChunk: PerplexityAIChatCompletionStreamChunk = JSON.parse(chunk);
+  // PS fork (#73, opt-in): annotations for the `[n]` markers of the whole
+  // text, on the chunk that finishes it
+  let annotations: unknown[] | undefined;
+  if (extendedRequest(gatewayRequest) && streamState) {
+    streamState.psCitations ??= { text: '' } as PerplexityCitationState;
+    annotations = perplexityStreamAnnotations(
+      streamState.psCitations,
+      parsedChunk
+    );
+  }
   let returnChunk =
     `data: ${JSON.stringify({
       id: parsedChunk.id,
@@ -223,6 +257,7 @@ export const PerplexityAIChatCompleteStreamChunkTransform: (
           delta: {
             role: parsedChunk.choices[0]?.delta.role,
             content: parsedChunk.choices[0]?.delta.content,
+            ...(annotations?.length && { annotations }),
           },
           index: 0,
           finish_reason: parsedChunk.choices[0]?.finish_reason,

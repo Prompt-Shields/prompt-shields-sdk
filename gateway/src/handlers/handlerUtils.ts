@@ -91,6 +91,7 @@ import {
   messagesCountTokensRoute,
   RESPONSES_PROVIDER_OPERATIONS,
 } from './adapterUtils';
+import { withCitationsMode } from '../adapters/citationsExtended';
 import {
   MESSAGES_VIA_RESPONSES_HEADER,
   messagesViaResponsesOverride,
@@ -701,6 +702,8 @@ async function tryPostToProvider(
   method: string = 'POST',
   hooksEndpoint?: endpointStrings
 ): Promise<Response> {
+  // PS fork (#73): opt-in citation mappings (gateway setting / header)
+  providerOption = withCitationsMode(c, providerOption);
   const requestContext = new RequestContext(
     c,
     providerOption,
