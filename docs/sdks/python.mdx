@@ -230,7 +230,17 @@ ended without input usage is counted exactly after it
 ends (Vertex AI `count-tokens:rawPredict`, Bedrock `CountTokens` on the
 foundation model), through your own client: the same project, region,
 endpoint and credentials as the call. `usage_source` is then `"counted"`.
-Mantle and boto3 clients are not counted.
+With `bedrock` listed, `AnthropicBedrockMantle` streams are counted with
+Mantle's own `messages.count_tokens` (only on Mantle's regional host, never a
+custom `base_url`), and boto3 / botocore `converse_stream` and
+`invoke_model_with_response_stream` calls to a Claude model with Bedrock's
+`CountTokens`, sent by a separate botocore client with your client's region,
+configuration and credentials, one attempt and the same timeout. A boto3
+client with a custom `endpoint_url`, an unsigned client or one without AWS
+credentials is not counted. `ShieldsRouter` streams are counted through the
+serving provider's client; `stream.ps` is filled in from the estimate when
+the stream ends, and the event, its cost and the budget spend follow the
+count.
 
 They are priced as the gateway prices them: platform model ids
 (`claude-sonnet-4-5@20250929`, `us.anthropic.claude-sonnet-4-5-20250929-v1:0`,

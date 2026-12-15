@@ -48,10 +48,39 @@ Which providers are counted is ``PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS``
 A request over ``PS_ANTHROPIC_COUNT_TOKENS_MAX_BODY_BYTES`` (default 4 MiB,
 measured as JSON off the caller's path) is not counted.
 
-``AnthropicBedrockMantle`` and boto3 ``bedrock-runtime`` clients are not
-counted. The gateway does the same for calls it sends to these providers
-(``gateway/src/middlewares/psCountTokens.ts``), with the same environment
-variables.
+Also counted, under the ``bedrock`` provider:
+
+- Claude through Bedrock Mantle (``AnthropicBedrockMantle``, vendor
+  ``aws-bedrock``), which speaks the Messages API: the client's own
+  ``messages.count_tokens`` (``POST /anthropic/v1/messages/count_tokens``),
+  with its SigV4 signing or Bedrock API key, on the call's model. Only a
+  client on Mantle's own regional host
+  (``bedrock-mantle.<aws_region>.api.aws``, https) is counted: a custom
+  ``base_url`` is not.
+- boto3 / botocore ``bedrock-runtime`` streams (vendor ``bedrock``) under
+  ``instrument()``: ``converse_stream`` (counted with an ``input.converse``
+  body: the call's ``messages``, ``system``, ``toolConfig`` and
+  ``additionalModelRequestFields``) and ``invoke_model_with_response_stream``
+  (``input.invokeModel.body``: the call's own body, unchanged), on a Claude
+  model (an inference profile is counted on its foundation model). The
+  count is Bedrock's ``CountTokens`` sent by a separate botocore client
+  made for it: the caller's client's region and configuration (proxies,
+  FIPS / dual-stack choices) with a timeout and a single attempt, signed
+  with the caller's client's own credentials (a snapshot of them at count
+  time). It is only made when the caller's client uses the default
+  ``bedrock-runtime`` endpoint of its region and the new client resolves
+  the same endpoint; a client with a custom ``endpoint_url`` (a VPC
+  endpoint, a proxy, a local stub), an unsigned client and a client
+  without AWS credentials are not counted.
+
+ShieldsRouter streams (``stream=True``, local mode) are counted through the
+serving provider's client the same way. The route result (``ps``) is filled
+in when the stream ends, from the estimate; the telemetry event, its cost
+and the budget spend wait for the count.
+
+The gateway does the same for calls it sends to the Anthropic, Vertex AI and
+Bedrock providers (``gateway/src/middlewares/psCountTokens.ts``), with the
+same environment variables.
 """
 
 from __future__ import annotations
@@ -175,7 +204,9 @@ def count_request(vendor: str, model: Any, messages: Any,
         return None
     if vendor == BEDROCK_VENDOR and bedrock_foundation_model(model) is None:
         return None
-    request = {"model": model, "messages": messages}
+    # A shallow copy: a caller appending to its own list after the call
+    # does not change what is counted.
+    request = {"model": model, "messages": list(messages)}
     for name in COUNT_FIELDS:
         if kwargs.get(name) is not None:
             request[name] = kwargs[name]
@@ -186,6 +217,154 @@ def count_request(vendor: str, model: Any, messages: Any,
             and not isinstance(max_tokens, bool) and max_tokens > 0 else 1024
         )
     return request
+
+
+def boto3_count_request(operation: Any, params: Any) -> dict | None:
+    """The botocore ``count_tokens`` arguments for a boto3
+    ``bedrock-runtime`` stream (``ConverseStream`` or
+    ``InvokeModelWithResponseStream``), or None when counting is off for
+    Bedrock or the call is not a Claude call this counts. Lists are copied
+    (shallow), so a caller appending to its own ``messages`` after the call
+    does not change what is counted; nothing is serialised on the caller's
+    path."""
+    if not enabled() or "bedrock" not in providers():
+        return None
+    if not isinstance(params, dict):
+        return None
+    foundation = bedrock_foundation_model(params.get("modelId"))
+    if foundation is None:
+        return None
+    if operation == "ConverseStream":
+        messages = params.get("messages")
+        if not isinstance(messages, list):
+            return None
+        converse: dict = {"messages": list(messages)}
+        for name in ("system", "toolConfig", "additionalModelRequestFields"):
+            value = params.get(name)
+            if value is not None:
+                converse[name] = list(value) if isinstance(value, list) else value
+        return {"modelId": foundation, "input": {"converse": converse}}
+    if operation == "InvokeModelWithResponseStream":
+        body = params.get("body")
+        # A file-like body is the caller's stream: never read, not counted.
+        if not isinstance(body, (bytes, bytearray, str)):
+            return None
+        return {"modelId": foundation, "input": {"invokeModel": {"body": body}}}
+    return None
+
+
+def _is_mantle_client(upstream: Any) -> bool:
+    # The Anthropic SDK's AnthropicBedrockMantle / AsyncAnthropicBedrockMantle.
+    return any(c.__name__ == "BaseMantleClient"
+               and c.__module__.startswith("anthropic.lib.bedrock")
+               for c in type(upstream).__mro__)
+
+
+_AWS_REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
+
+
+def _mantle_on_own_host(client: Any) -> bool:
+    """The Mantle client calls Mantle's own regional host over https (not a
+    custom ``base_url``)."""
+    try:
+        region = client.aws_region
+        url = client.base_url
+        return (isinstance(region, str) and bool(_AWS_REGION.match(region))
+                and url.scheme == "https"
+                and url.host == f"bedrock-mantle.{region}.api.aws"
+                and url.port in (None, 443))
+    except Exception:  # noqa: BLE001 - unknown shape: not counted
+        return False
+
+
+def _mantle_count_method(client: Any) -> Callable[..., Any]:
+    """Mantle speaks the Messages API: its own ``messages.count_tokens``,
+    on the call's model (the Bedrock ``max_tokens`` is not part of it)."""
+
+    def count(*, max_tokens: int = 0, **fields: Any) -> Any:
+        return client.messages.count_tokens(**fields)
+
+    return count
+
+
+def _is_boto3_bedrock(upstream: Any) -> bool:
+    try:
+        return upstream.meta.service_model.service_name == "bedrock-runtime"
+    except Exception:  # noqa: BLE001 - not a botocore client
+        return False
+
+
+# The default bedrock-runtime endpoint of a region (standard or FIPS, the
+# aws and aws-cn partitions); anything else is a custom endpoint_url.
+_BOTO3_ENDPOINT = re.compile(
+    r"^https://bedrock-runtime(?:-fips)?\.(?P<region>[a-z]{2}(?:-[a-z]+)+-\d{1,2})"
+    r"\.amazonaws\.com(?P<cn>\.cn)?/?$")
+_botocore_lock = threading.Lock()
+_botocore_session: Any = None
+
+
+def _new_botocore_session() -> Any:
+    import botocore.session
+
+    return botocore.session.Session()
+
+
+def _boto3_default_endpoint(endpoint: Any, region: Any) -> bool:
+    if not isinstance(endpoint, str) or not isinstance(region, str):
+        return False
+    m = _BOTO3_ENDPOINT.match(endpoint)
+    return (m is not None and m.group("region") == region
+            and bool(m.group("cn")) == region.startswith("cn-"))
+
+
+def _boto3_count_client(upstream: Any) -> Any:
+    """A botocore ``bedrock-runtime`` client for one count: the caller's
+    client's region and configuration, a timeout and one attempt, its
+    credentials; None when the caller's client is not one this counts
+    (see the module doc)."""
+    global _botocore_session
+    import botocore
+    import botocore.config
+
+    meta = upstream.meta
+    region, endpoint = meta.region_name, meta.endpoint_url
+    if not _boto3_default_endpoint(endpoint, region):
+        return None
+    if meta.config.signature_version is botocore.UNSIGNED:
+        return None
+    # botocore keeps the client's credentials on its request signer (also
+    # what its private `_get_credentials()` returns).
+    credentials = getattr(getattr(upstream, "_request_signer", None),
+                          "_credentials", None)
+    if credentials is None:
+        return None
+    frozen = credentials.get_frozen_credentials()
+    if not frozen.access_key or not frozen.secret_key:
+        return None
+    timeout = timeout_seconds()
+    config = meta.config.merge(botocore.config.Config(
+        connect_timeout=timeout, read_timeout=timeout,
+        retries={"total_max_attempts": 1, "mode": "standard"}))
+    with _botocore_lock:  # a botocore session is not thread-safe
+        if _botocore_session is None:
+            _botocore_session = _new_botocore_session()
+        client = _botocore_session.create_client(
+            "bedrock-runtime", region_name=region,
+            aws_access_key_id=frozen.access_key,
+            aws_secret_access_key=frozen.secret_key,
+            aws_session_token=frozen.token, config=config)
+    # The endpoint the caller's call went to, or no count.
+    if client.meta.endpoint_url != endpoint or client.meta.region_name != region:
+        return None
+    return client
+
+
+def _boto3_count_method(upstream: Any) -> Callable[..., Any] | None:
+    client = _boto3_count_client(upstream)
+    if client is None:
+        return None
+
+    return client.count_tokens
 
 
 def _is_bedrock_client(upstream: Any) -> bool:
@@ -219,12 +398,16 @@ def _bedrock_count_method(client: Any) -> Callable[..., Any]:
 
 
 def _count_method(upstream: Any) -> Callable[..., Any] | None:
+    if _is_boto3_bedrock(upstream):
+        return _boto3_count_method(upstream)
     try:
         client = upstream.with_options(timeout=timeout_seconds(), max_retries=0)
     except Exception:  # noqa: BLE001 - not an Anthropic client
         return None
     if _is_bedrock_client(upstream):
         return _bedrock_count_method(client)
+    if _is_mantle_client(upstream):
+        return _mantle_count_method(client) if _mantle_on_own_host(client) else None
     for path in (("messages",), ("beta", "messages")):
         obj = client
         for name in path:
@@ -294,10 +477,26 @@ def _wanted(accumulator: Any, flush: bool) -> bool:
     return flush and "tokens_in" in getattr(accumulator, "estimated_counts", ())
 
 
+def _preview(on_deferred: Callable[..., Any] | None, adapter_fields: dict,
+             stream_fields: dict, latency_ms: int) -> None:
+    if on_deferred is None:
+        return
+    try:
+        on_deferred(dict(adapter_fields), dict(stream_fields), latency_ms)
+    except Exception as e:  # noqa: BLE001 - fail-open
+        logger.debug("count_tokens preview error: %s", type(e).__name__)
+
+
 def deferred(on_finish: Callable[..., Any], accumulator: Any, upstream: Any,
-             request: dict | None) -> Callable[..., Any]:
+             request: dict | None,
+             on_deferred: Callable[..., Any] | None = None) -> Callable[..., Any]:
     """Wraps a sync stream's ``on_finish``: when the input count was
     estimated, a background thread counts it, then calls ``on_finish``.
+
+    ``on_deferred(adapter_fields, stream_fields, latency_ms)``, when given,
+    is called with the estimate's fields when a count is started, before
+    the stream returns to the caller (ShieldsRouter fills in its route
+    result from them); it must not do I/O.
 
     The thread is not a daemon, so the interpreter waits for it (at most
     the timeout, then the send) before its exit flush.
@@ -314,6 +513,7 @@ def deferred(on_finish: Callable[..., Any], accumulator: Any, upstream: Any,
                 on_finish(adapter_fields, stream_fields, latency_ms, flush=False)
             return
         estimated = frozenset(accumulator.estimated_counts)
+        _preview(on_deferred, adapter_fields, stream_fields, latency_ms)
 
         def run() -> None:
             fields = adapter_fields
@@ -338,10 +538,12 @@ def deferred(on_finish: Callable[..., Any], accumulator: Any, upstream: Any,
 
 
 def adeferred(on_finish: Callable[..., Any], accumulator: Any, upstream: Any,
-              request: dict | None) -> Callable[..., Any]:
+              request: dict | None,
+              on_deferred: Callable[..., Any] | None = None) -> Callable[..., Any]:
     """``deferred`` for an async stream: the count and the send run in a
-    task. A task cancelled while counting (the event loop shutting down)
-    enqueues the estimate's event without sending it."""
+    task (``on_deferred`` is synchronous, as there). A task cancelled while
+    counting (the event loop shutting down) enqueues the estimate's event
+    without sending it."""
     if request is None:
         return on_finish
 
@@ -352,6 +554,7 @@ def adeferred(on_finish: Callable[..., Any], accumulator: Any, upstream: Any,
                             flush=flush)
             return
         estimated = frozenset(accumulator.estimated_counts)
+        _preview(on_deferred, adapter_fields, stream_fields, latency_ms)
 
         async def run() -> None:
             fields = adapter_fields
