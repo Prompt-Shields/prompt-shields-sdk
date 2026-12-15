@@ -75,8 +75,12 @@ after it goes to the caller and is never retried, as on the gateway. One
 telemetry event is built when the stream ends, fails or is closed early,
 with the provider's usage from the final chunk where it sends one, else
 estimated tokens (``tokens_estimated``), and the spend is recorded once from
-it. With ``pseudonymise=True`` the chunks go through ``restore_stream`` and
-the mapping is dropped when the stream is done. Chunks keep the serving
+it. With the opt-in exact input count (``prompt_shields.count_tokens``), a
+stream that ends with an estimated input count is counted after it ends,
+off the caller's path: ``ps`` is completed at once from the estimate, and
+the event, its cost and the spend follow the count. With
+``pseudonymise=True`` the chunks go through ``restore_stream`` and the
+mapping is dropped when the stream is done. Chunks keep the serving
 provider's shape (chat-completion chunks, or Anthropic Messages events).
 """
 
@@ -2349,6 +2353,9 @@ class _RouterCompletions:
                     ps_metadata=ps_metadata, max_tokens=call_max,
                     _event_hook=r._stream_event_hook(cplan, captured, tracker),
                     _stream_lazy_start=True,
+                    # An opt-in exact input count (prompt_shields.count_tokens)
+                    # delays the event: ``ps`` is filled in from this preview.
+                    _stream_preview=r._event_hook(cplan, captured, tracker),
                     _span=r._attempt_span(tracker, cplan),
                     **call_kwargs,
                 )
@@ -2526,6 +2533,9 @@ class _AsyncRouterCompletions:
                     ps_metadata=ps_metadata, max_tokens=call_max,
                     _event_hook=r._stream_event_hook(cplan, captured, tracker),
                     _stream_lazy_start=True,
+                    # An opt-in exact input count (prompt_shields.count_tokens)
+                    # delays the event: ``ps`` is filled in from this preview.
+                    _stream_preview=r._event_hook(cplan, captured, tracker),
                     _span=r._attempt_span(tracker, cplan),
                     **call_kwargs,
                 )
