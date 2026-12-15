@@ -27,6 +27,15 @@
  */
 import { findEntitySpans } from '../router/pii';
 import { PyJsonError, PyNumber, PyValue, pyDumps, pyLoads } from './pyjson';
+import {
+  annotationSpan,
+  CodePointCounter,
+  codePoints,
+  dropSpanAnnotations,
+  moveAnnotations,
+  movedAnnotation,
+  OffsetMap,
+} from '../../utils/annotationOffsets';
 
 export const OPEN = '⟦'; // ⟦
 export const CLOSE = '⟧'; // ⟧
@@ -54,22 +63,18 @@ const MAX_PENDING = 40;
 const MAX_DEPTH = 64;
 // PS fork (#73): bounds on moving url_citation offsets (restoreAnnotated).
 const MAX_ANNOTATIONS = 256;
-const MAX_PLACEHOLDERS = 100_000;
+export const MAX_PLACEHOLDERS = 100_000;
 
-/** Number of Unicode code points in `s` (low surrogates are not counted). */
-function codePoints(s: string): number {
-  let n = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0xdc00 || c > 0xdfff) n++;
-  }
-  return n;
-}
 /** Highest placeholder number: the restore pattern reads at most 6 digits. */
 const MAX_NUMBER = 999_999;
 
 type Json = any;
-type TextFn = (s: string) => string;
+/**
+ * Applied to one text. `edits` (PS fork #73), when given, receives the
+ * code point ranges it replaced, so annotation offsets over the text can
+ * follow (only `replace` fills it).
+ */
+type TextFn = (s: string, edits?: OffsetMap) => string;
 
 const isObj = (v: unknown): v is Record<string, any> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
@@ -197,13 +202,20 @@ export class Pseudonymisation {
   }
 
   /** `text` with every detected value replaced by its placeholder. */
-  replace = (text: string): string => {
+  replace = (text: string, edits?: OffsetMap): string => {
     let out = '';
     let last = 0;
+    let cp = 0; // code points before `last` (only with `edits`)
     for (const { start, end, category } of findEntitySpans(text)) {
       if (this.#wanted && !this.#wanted.has(category)) continue;
-      out +=
-        text.slice(last, start) + this.#token(text.slice(start, end), category);
+      const token = this.#token(text.slice(start, end), category);
+      if (edits) {
+        cp += codePoints(text, last, start);
+        const length = codePoints(text, start, end);
+        edits.add(cp, cp + length, codePoints(token));
+        cp += length;
+      }
+      out += text.slice(last, start) + token;
       last = end;
     }
     return last ? out + text.slice(last) : text;
@@ -330,6 +342,7 @@ export class Pseudonymisation {
             message.content,
             message.annotations
           );
+        else this.restoreAnnotationTitles(message.annotations);
         if (typeof message.refusal === 'string')
           message.refusal = this.restore(message.refusal);
         const fns = (
@@ -362,102 +375,107 @@ export class Pseudonymisation {
   }
 
   /**
-   * PS fork (#73): `text` restored, and the `url_citation` annotations over
-   * it (code point offsets; Chat Completions nests them under
-   * `url_citation`, Responses does not) moved to match the restored text.
-   * Each annotation moves on its own; one with an offset inside a
-   * placeholder, out of range or not a span is removed from `annotations`.
-   * One pass over the text (placeholders found once, offsets moved by
-   * binary search). Above MAX_ANNOTATIONS annotations or MAX_PLACEHOLDERS
-   * placeholders the text is restored and the offsets are left as they are.
+   * PS fork (#73): `text` restored, and the annotations over it (code point
+   * offsets: `url_citation` / `container_file_citation` `start_index` /
+   * `end_index`, nested under `url_citation` on Chat Completions; the
+   * `index` of `file_citation` / `file_path`) moved to match the restored
+   * text, and their titles restored (URLs never). Each annotation moves on
+   * its own; one with an offset inside a restored placeholder or out of
+   * range is removed from `annotations`. One pass over the text, then a
+   * binary search per offset (utils/annotationOffsets.ts). Above
+   * MAX_ANNOTATIONS annotations or MAX_PLACEHOLDERS placeholders the text
+   * is restored and, when that changed it, the annotations with offsets are
+   * removed rather than left pointing at the wrong text.
    */
   restoreAnnotated(text: string, annotations: Json): string {
     if (!Array.isArray(annotations) || !annotations.length)
       return this.restore(text);
-    const spanOf = (a: Json): Json =>
-      isObj(a) && a.type === 'url_citation'
-        ? isObj(a.url_citation)
-          ? a.url_citation
-          : a
-        : undefined;
-    const count = annotations.reduce(
-      (n: number, a: Json) => n + (spanOf(a) ? 1 : 0),
-      0
+    this.restoreAnnotationTitles(annotations);
+    let count = 0;
+    for (const a of annotations) if (annotationSpan(a)) count++;
+    if (!count || !text.includes(OPEN)) return this.restore(text);
+    const edits = count > MAX_ANNOTATIONS ? null : new OffsetMap();
+    const { out, tracked } = this.restoreTracked(
+      text,
+      edits,
+      new CodePointCounter(),
+      { left: MAX_PLACEHOLDERS }
     );
-    if (!count || !text.includes(OPEN) || count > MAX_ANNOTATIONS)
-      return this.restore(text);
-
-    // Placeholders in code points: [start, end) and the length change.
-    const starts: number[] = [];
-    const ends: number[] = [];
-    const shift: number[] = []; // cumulative change after placeholder i
-    let out = '';
-    let last = 0; // UTF-16 index of the text after the previous match
-    let cp = 0; // code points before `last`
-    let delta = 0;
-    // Placeholders found first, so the fallback restores (and counts)
-    // each one once
-    const matches: RegExpMatchArray[] = [];
-    for (const m of text.matchAll(new RegExp(TOKEN.source, 'g'))) {
-      if (matches.length >= MAX_PLACEHOLDERS) return this.restore(text);
-      matches.push(m);
+    if (!edits || !tracked) {
+      if (out !== text) dropSpanAnnotations(annotations);
+      return out;
     }
-    for (const m of matches) {
-      const at = m.index as number;
-      const before = text.slice(last, at);
-      cp += codePoints(before);
-      const length = codePoints(m[0]);
-      const value = this.restore(m[0]);
-      out += before + value;
-      starts.push(cp);
-      ends.push(cp + length);
-      delta += codePoints(value) - length;
-      shift.push(delta);
-      cp += length;
-      last = at + m[0].length;
-    }
-    const tail = text.slice(last);
-    out += tail;
-    const total = cp + codePoints(tail);
-
-    // The restored offset of `i`, or -1 inside a placeholder / out of range.
-    const move = (i: unknown): number => {
-      if (!Number.isInteger(i) || (i as number) < 0 || (i as number) > total)
-        return -1;
-      const n = i as number;
-      // last placeholder starting before n
-      let lo = 0;
-      let hi = starts.length - 1;
-      let k = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (starts[mid] < n) {
-          k = mid;
-          lo = mid + 1;
-        } else hi = mid - 1;
-      }
-      if (k >= 0 && n < ends[k]) return -1;
-      return n + (k >= 0 ? shift[k] : 0);
-    };
-    const kept = annotations.filter((a: Json) => {
-      const c = spanOf(a);
-      if (!c) return true;
-      const from = move(c.start_index);
-      const to = move(c.end_index);
-      if (from < 0 || to < 0 || from >= to) return false;
-      c.start_index = from;
-      c.end_index = to;
-      return true;
-    });
-    annotations.length = 0;
-    for (const a of kept) annotations.push(a);
+    moveAnnotations(annotations, edits, codePoints(text), 'drop');
     return out;
   }
 
-  /** An Anthropic text citation's `cited_text`, restored in place. */
+  /**
+   * PS fork (#73): `text` (one piece of a text fed in order: `counter`
+   * counts the code points before it) restored, with each restored
+   * placeholder recorded in `edits` (code points of the unrestored text).
+   * `tracked` is false once the edits would pass `budget.left` (shared by
+   * the texts of one response; the text is still fully restored, the edits
+   * are then incomplete).
+   */
+  restoreTracked(
+    text: string,
+    edits: OffsetMap | null,
+    counter: CodePointCounter,
+    budget: { left: number }
+  ): { out: string; tracked: boolean } {
+    if (!text.includes(OPEN)) {
+      counter.add(text);
+      return { out: text, tracked: true };
+    }
+    let tracked = true;
+    let out = '';
+    let last = 0;
+    for (const m of text.matchAll(new RegExp(TOKEN.source, 'g'))) {
+      const at = m.index as number;
+      const before = text.slice(last, at);
+      counter.add(before);
+      const start = counter.total;
+      counter.add(m[0]);
+      const value = this.restore(m[0]);
+      if (value !== m[0] && edits && tracked) {
+        if (budget.left <= 0) tracked = false;
+        else {
+          budget.left--;
+          edits.add(start, counter.total, codePoints(value));
+        }
+      }
+      out += before + value;
+      last = at + m[0].length;
+    }
+    const tail = text.slice(last);
+    counter.add(tail);
+    return { out: out + tail, tracked };
+  }
+
+  /**
+   * An Anthropic text citation's `cited_text` (PS fork #73: and titles),
+   * restored in place.
+   */
   restoreCitation(citation: Json): void {
-    if (isObj(citation) && typeof citation.cited_text === 'string')
-      citation.cited_text = this.restore(citation.cited_text);
+    if (!isObj(citation)) return;
+    for (const name of ['cited_text', 'title', 'document_title'])
+      if (typeof citation[name] === 'string')
+        citation[name] = this.restore(citation[name]);
+  }
+
+  /**
+   * PS fork (#73): the titles of annotations (flat, or under
+   * `url_citation`), restored in place. URLs are never touched.
+   */
+  restoreAnnotationTitles(annotations: Json): void {
+    if (!Array.isArray(annotations)) return;
+    for (const a of annotations) {
+      if (!isObj(a)) continue;
+      if (typeof a.title === 'string') a.title = this.restore(a.title);
+      const nested = a.url_citation;
+      if (isObj(nested) && typeof nested.title === 'string')
+        nested.title = this.restore(nested.title);
+    }
   }
 
   /** A Responses API `response` object, restored in place. */
@@ -496,10 +514,44 @@ export class Pseudonymisation {
  */
 export class StreamRestorer {
   #pending = '';
+  // PS fork (#73): where restored placeholders went (see `track`)
+  #edits?: OffsetMap | null;
+  #counter?: CodePointCounter;
+  #budget?: { left: number };
   constructor(
     private readonly owner: Pseudonymisation,
     private readonly json: boolean
   ) {}
+
+  /**
+   * PS fork (#73): record each restored placeholder, in code points of the
+   * provider's text, so annotation offsets over this text can follow.
+   * `budget` is shared by the stream's restorers; past it, `edits` is null.
+   */
+  track(budget: { left: number }): OffsetMap {
+    this.#edits = new OffsetMap();
+    this.#counter = new CodePointCounter();
+    this.#budget = budget;
+    return this.#edits;
+  }
+
+  /** The recorded edits; null once they are incomplete. */
+  get edits(): OffsetMap | null | undefined {
+    return this.#edits;
+  }
+
+  #restore(data: string): string {
+    if (this.#edits === undefined || this.json)
+      return this.owner.restore(data, this.json);
+    const { out, tracked } = this.owner.restoreTracked(
+      data,
+      this.#edits,
+      this.#counter as CodePointCounter,
+      this.#budget as { left: number }
+    );
+    if (!tracked) this.#edits = null;
+    return out;
+  }
 
   get pending(): boolean {
     return this.#pending.length > 0;
@@ -528,13 +580,13 @@ export class StreamRestorer {
         break;
       }
     }
-    return this.owner.restore(data, this.json);
+    return this.#restore(data);
   }
 
   flush(): string {
     const data = this.#pending;
     this.#pending = '';
-    return this.owner.restore(data, this.json);
+    return this.#restore(data);
   }
 }
 
@@ -611,7 +663,10 @@ export function walkContent(content: Json, text: TextFn, depth = 0): Json {
   return content.map((part) => {
     if (!isObj(part)) return part;
     let p = part;
-    if (typeof p.text === 'string') p = { ...p, text: text(p.text) };
+    if (typeof p.text === 'string')
+      p = Array.isArray(p.annotations)
+        ? { ...p, ...annotatedText(p.text, p.annotations, text, 'text') }
+        : { ...p, text: text(p.text) };
     if (p.type === 'refusal' && typeof p.refusal === 'string')
       p = { ...p, refusal: text(p.refusal) };
     // PS fork (#73): citations quote the answer (and name documents)
@@ -631,6 +686,42 @@ export function walkContent(content: Json, text: TextFn, depth = 0): Json {
       p = { ...p, input: jsonValue(p.input, text) };
     return p;
   });
+}
+
+/**
+ * PS fork (#73): a text and the `annotations` over it (Chat Completions
+ * `message.annotations`, Responses `output_text` parts in history), as
+ * `{ [key]: text, annotations }`: the text through `text`, each
+ * annotation's offsets moved to the new text (dropped when its span was a
+ * replaced value, or its offsets do not fit the text), and its title
+ * through `text`. New objects; the input is not changed.
+ */
+function annotatedText(
+  value: string,
+  annotations: Json[],
+  text: TextFn,
+  key: string
+): Json {
+  const edits = new OffsetMap();
+  const next = text(value, edits);
+  const total = edits.size ? codePoints(value) : undefined;
+  const out: Json[] = [];
+  for (const a of annotations) {
+    const moved = movedAnnotation(a, edits, total);
+    if (moved !== null) out.push(annotationTitle(moved, text));
+  }
+  return { [key]: next, annotations: out };
+}
+
+/** PS fork (#73): an annotation's title (flat or under `url_citation`). */
+function annotationTitle(a: Json, text: TextFn): Json {
+  if (!isObj(a)) return a;
+  let out = a;
+  if (typeof out.title === 'string') out = { ...out, title: text(out.title) };
+  const nested = out.url_citation;
+  if (isObj(nested) && typeof nested.title === 'string')
+    out = { ...out, url_citation: { ...nested, title: text(nested.title) } };
+  return out;
 }
 
 /** PS fork (#73): a text block citation's quoted text and titles. */
@@ -679,7 +770,19 @@ function walkPrediction(prediction: Json, text: TextFn): Json {
 export function walkMessage(message: Json, text: TextFn): Json {
   if (!isObj(message)) return message;
   const out: Json = { ...message };
-  if ('content' in out) out.content = walkContent(out.content, text);
+  // PS fork (#73): Chat Completions annotations over the content.
+  if (Array.isArray(out.annotations) && typeof out.content === 'string')
+    Object.assign(
+      out,
+      annotatedText(out.content, out.annotations, text, 'content')
+    );
+  else {
+    if ('content' in out) out.content = walkContent(out.content, text);
+    if (Array.isArray(out.annotations))
+      out.annotations = out.annotations.map((a: Json) =>
+        annotationTitle(a, text)
+      );
+  }
   if (typeof out.refusal === 'string') out.refusal = text(out.refusal);
   const fc = out.function_call;
   if (isObj(fc) && typeof fc.arguments === 'string')
