@@ -698,10 +698,7 @@ describe('Anthropic answers for a Chat Completions client', () => {
         ])
       )
     );
-    const ask = [
-      { ...DOC_ASK[0] },
-      { role: 'user', content: `Mail ${EMAIL} the answer.` },
-    ];
+    const ask = [{ role: 'user', content: `Mail ${EMAIL} the answer.` }];
     const res = await post(
       app,
       '/v1/chat/completions',
@@ -954,6 +951,8 @@ describe('history: annotations back to Anthropic', () => {
 
   test('pseudonymisation: offsets follow the pseudonymised text, and no annotation strings leak', async () => {
     const EMAIL = 'kari.nordmann@example.no';
+    // signed before pseudonymisation is on (it refuses DOC_ASK's documents)
+    const tag = await signedFor();
     setCentralPolicy(
       parsePolicyBundle(
         {
@@ -972,7 +971,6 @@ describe('history: annotations back to Anthropic', () => {
         '"cc"'
       )
     );
-    const tag = await signedFor();
     const content = `Read the docs. Write to ${EMAIL} for help.`;
     const sent = await sendHistory(
       [
@@ -1002,6 +1000,8 @@ describe('history: annotations back to Anthropic', () => {
 
   test('pseudonymisation: a span after a placeholder moves with it', async () => {
     const EMAIL = 'kari.nordmann@example.no';
+    // signed before pseudonymisation is on (it refuses DOC_ASK's documents)
+    const tag = await signedFor();
     setCentralPolicy(
       parsePolicyBundle(
         {
@@ -1020,7 +1020,6 @@ describe('history: annotations back to Anthropic', () => {
         '"cc"'
       )
     );
-    const tag = await signedFor();
     const content = `Write to ${EMAIL}. ${SPAN}`;
     const start = cp(content).length - cp(SPAN).length;
     const sent = await sendHistory(
