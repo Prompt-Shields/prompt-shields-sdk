@@ -1,5 +1,6 @@
 {
   "_comment": "Recall gate for the PII benchmark (#35). Each value is the recall both detectors (SDK and gateway port) measured on dataset.v1.jsonl when the gate was set, rounded down to 2 decimals. Raise a value when a detector improves; never lower one without a security review. Keys are a category (all locales) or category@locale. person_name and postal_address are labelled but not detected, so not gated.",
+  "status": "proposed, pending security sign-off",
   "min_recall": {
     "credit_card": 1.0,
     "email": 1.0,
@@ -31,6 +32,17 @@
     "min_recall_holdout_v2": {
       "person_name": 0.98,
       "postal_address": 1.0
+    }
+  },
+  "checksum": {
+    "_comment": "Recall gate on dataset.checksum.v1.jsonl (valid vs. invalid Nordic personal identity numbers and IBANs), for both detectors. Measured recall rounded down; its hard negatives (broken checksums) are reported as precision in report.md, not gated. Never lower a value without a security review.",
+    "min_recall": {
+      "iban": 1.0,
+      "national_id": 1.0,
+      "national_id@dk": 1.0,
+      "national_id@fi": 1.0,
+      "national_id@no": 1.0,
+      "national_id@se": 1.0
     }
   }
 }
