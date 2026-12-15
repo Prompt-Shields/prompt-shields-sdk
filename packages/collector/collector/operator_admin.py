@@ -75,6 +75,7 @@ from sqlalchemy import func, select
 from collector import (
     audit_trail,
     auth_cache,
+    budget_basis,
     cost_attribution,
     payload_storage,
     retention,
@@ -339,6 +340,10 @@ def _check_settings(values: dict) -> None:
             raise _problem(400, "Bad Request", "; ".join(errors))
     if cost_attribution.SETTINGS_KEY in values:
         errors = cost_attribution.settings_errors(values[cost_attribution.SETTINGS_KEY])
+        if errors:
+            raise _problem(400, "Bad Request", "; ".join(errors))
+    if budget_basis.SETTINGS_KEY in values:
+        errors = budget_basis.settings_errors(values[budget_basis.SETTINGS_KEY])
         if errors:
             raise _problem(400, "Bad Request", "; ".join(errors))
 
