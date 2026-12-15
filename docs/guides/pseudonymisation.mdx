@@ -204,8 +204,11 @@ vars in brackets):
   (Anthropic `citations`, Chat Completions `messages[].annotations`,
   Responses `output_text` annotations) are pseudonymised before they go
   upstream, and annotation offsets follow the pseudonymised text (an
-  annotation over a replaced value is dropped). Cited text and titles in
-  the answer are restored; URLs never are. The SDK leaves annotations as
+  annotation over a replaced value is dropped). Citation and annotation
+  `url` values and file names are not pseudonymised: keep PII out of them.
+  Cited text and titles in the answer are restored, and answer annotation
+  offsets (JSON and streams) follow the restored text; URLs are never
+  restored. The SDK leaves annotations as
   they are, so a request whose annotation titles hold PII can number its
   placeholders differently from the SDK.
 - **Also covered:** legacy `POST /v1/completions` (`prompt`, a string or a

@@ -145,10 +145,11 @@ export const annotatedTextKey = (
   parent: unknown,
   key: string
 ): parent is { annotations: unknown[] } =>
-  (key === 'content' || key === 'text') &&
   !!parent &&
   typeof parent === 'object' &&
-  Array.isArray((parent as any).annotations);
+  Array.isArray((parent as any).annotations) &&
+  // one text per annotations list: `text` when there is one, else `content`
+  key === (typeof (parent as any).text === 'string' ? 'text' : 'content');
 
 /**
  * `redact(text, hits)`, and (PS fork #73) the code point offsets of

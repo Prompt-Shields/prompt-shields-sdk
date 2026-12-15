@@ -13,21 +13,56 @@
  *
  * A span that lies entirely inside one edited range (its text was removed)
  * is dropped. A span that starts or ends inside an edited range is widened
- * to the whole replacement, so it never points into the middle of it. An
+ * to the whole replacement (`inside` 'widen', redaction) or dropped
+ * ('drop', restored placeholders), so it never points into the middle of
+ * it. An
  * offset that is not a non-negative integer, or past the end of the text
  * when its length is known, is dropped as well, but only when there were
  * edits: an annotation over unedited text is never changed.
  */
 
-/** Code points in `s[from, to)` (low surrogates are not counted). */
+const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
+const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
+
+/**
+ * Code points in `s[from, to)`, as Array.from counts them: a low surrogate
+ * right after a high one is part of its pair (not counted), a lone one
+ * counts as one. Additive: counting [a, b) and [b, c) gives [a, c), also
+ * when b splits a pair (the character before `from` is looked at).
+ */
 export function codePoints(s: string, from = 0, to = s.length): number {
   let n = 0;
   for (let i = from; i < to; i++) {
     const c = s.charCodeAt(i);
-    if (c < 0xdc00 || c > 0xdfff) n++;
+    if (!isLow(c) || i === 0 || !isHigh(s.charCodeAt(i - 1))) n++;
   }
   return n;
 }
+
+/**
+ * Code points of a text fed in pieces (a pair may be split between two
+ * pieces): `add` returns the code points the piece adds.
+ */
+export class CodePointCounter {
+  #lastHigh = false;
+  total = 0;
+  add(piece: string): number {
+    if (!piece) return 0;
+    let n = codePoints(piece);
+    // a leading low surrogate completing the previous piece's pair
+    if (this.#lastHigh && isLow(piece.charCodeAt(0))) n--;
+    this.#lastHigh = isHigh(piece.charCodeAt(piece.length - 1));
+    this.total += n;
+    return n;
+  }
+}
+
+/** True when `s[i]` is the low half of a pair (cutting at i splits it). */
+export const splitsPair = (s: string, i: number): boolean =>
+  i > 0 &&
+  i < s.length &&
+  isLow(s.charCodeAt(i)) &&
+  isHigh(s.charCodeAt(i - 1));
 
 export class OffsetMap {
   readonly #starts: number[] = [];
@@ -90,6 +125,12 @@ export class OffsetMap {
     return n + this.#shift[k];
   }
 
+  /** True when `n` is strictly inside an edited range. */
+  inside(n: number): boolean {
+    const k = this.#at(n);
+    return k >= 0 && n > this.#starts[k] && n < this.#ends[k];
+  }
+
   /** True when [a, b] lies within one edited range (its text is gone). */
   covers(a: number, b: number): boolean {
     const k = this.#at(a);
@@ -123,22 +164,24 @@ export function annotationSpan(a: Json): Json {
 export function movedAnnotation(
   a: Json,
   map: OffsetMap,
-  total?: number
+  total?: number,
+  inside: 'widen' | 'drop' = 'widen'
 ): Json | null {
   const span = annotationSpan(a);
   if (!span || !map.size) return a;
+  const bad = (n: number) => inside === 'drop' && map.inside(n);
   const next: Json = { ...span };
   if ('start_index' in span || 'end_index' in span) {
     const from = span.start_index;
     const to = span.end_index;
     if (!isOffset(from, total) || !isOffset(to, total) || from > to)
       return null;
-    if (map.covers(from, to)) return null;
+    if (map.covers(from, to) || bad(from) || bad(to)) return null;
     next.start_index = map.move(from, 'start');
     next.end_index = map.move(to, 'end');
   }
   if ('index' in span) {
-    if (!isOffset(span.index, total)) return null;
+    if (!isOffset(span.index, total) || bad(span.index)) return null;
     next.index = map.move(span.index, 'start');
   }
   return span === a ? next : { ...a, url_citation: next };
@@ -151,7 +194,8 @@ export function movedAnnotation(
 export function moveAnnotations(
   annotations: unknown,
   map: OffsetMap,
-  total?: number
+  total?: number,
+  inside: 'widen' | 'drop' = 'widen'
 ): boolean {
   if (!Array.isArray(annotations) || !annotations.length || !map.size)
     return false;
@@ -159,7 +203,7 @@ export function moveAnnotations(
   let w = 0;
   for (let r = 0; r < annotations.length; r++) {
     const a = annotations[r];
-    const moved = movedAnnotation(a, map, total);
+    const moved = movedAnnotation(a, map, total, inside);
     if (moved === null) {
       changed = true;
       continue;

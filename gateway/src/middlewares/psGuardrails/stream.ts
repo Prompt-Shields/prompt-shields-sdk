@@ -40,10 +40,13 @@
  * its content part's text, and the `annotations` beside a whole `text` in
  * `*.done` / `response.completed` events. A citation whose span was
  * redacted away is dropped (an `annotation.added` event for it is not
- * sent). Past MAX_EDITS redactions in one slot the record is given up and
- * that slot's citations are dropped rather than sent with wrong offsets.
+ * sent). Redactions are recorded only for texts that can carry annotations, at
+ * most MAX_STREAM_EDITS per stream; past that, the citations of the texts
+ * still being redacted are dropped rather than sent with wrong offsets. A
+ * dropped `annotation.added` event leaves a gap in `sequence_number`.
  */
 import {
+  annotatedTextKey,
   evaluate,
   Hit,
   mapOutputText,
@@ -57,6 +60,7 @@ import {
   dropSpanAnnotations,
   moveAnnotations,
   OffsetMap,
+  splitsPair,
 } from '../../utils/annotationOffsets';
 
 export interface StreamGuardOptions {
@@ -89,12 +93,32 @@ interface Slot {
   cpAt: number;
   /** Code points before cpAt. */
   cp: number;
+  /** Whether this text can carry annotations (its redactions are recorded). */
+  tracks: boolean;
   /** Where placeholders went, in code points (none yet: undefined; given up: null). */
   edits?: OffsetMap | null;
 }
 
-/** PS fork (#73): redactions recorded per slot before its citations are dropped. */
-const MAX_EDITS = 100_000;
+/**
+ * PS fork (#73): redactions recorded per stream (all slots together) before
+ * the citations of the slots still redacting are dropped.
+ */
+const MAX_STREAM_EDITS = 100_000;
+
+/**
+ * PS fork (#73): whether a slot's text can carry annotations, so its
+ * redactions are recorded: chat `delta.content` / `message.content`, a
+ * Responses `output_text.delta`, or a text with `annotations` beside it.
+ */
+const canCarryAnnotations = (
+  obj: any,
+  path: string,
+  parent: unknown,
+  key: string
+) =>
+  /(^|\.)(delta|message)\.content$/.test(path) ||
+  (path === 'delta' && obj.type === 'response.output_text.delta') ||
+  annotatedTextKey(parent, key);
 
 /** Counts the slot's code points up to absolute offset `to` (>= cpAt, retained). */
 function countTo(slot: Slot, to: number): void {
@@ -108,14 +132,16 @@ function recordEdit(
   slot: Slot,
   from: number,
   to: number,
-  replacement: string
+  replacement: string,
+  budget: { left: number }
 ): void {
-  if (slot.edits === null) return;
+  if (!slot.tracks || slot.edits === null) return;
   const edits = (slot.edits ??= new OffsetMap());
-  if (from < slot.cpAt || edits.size >= MAX_EDITS) {
+  if (from < slot.cpAt || budget.left <= 0) {
     slot.edits = null;
     return;
   }
+  budget.left--;
   countTo(slot, from);
   const start = slot.cp;
   countTo(slot, to);
@@ -139,13 +165,13 @@ const enc = new TextEncoder();
 /** Visits an SSE event's model text: a top-level text `delta`, then mapOutputText. */
 function visitEventText(
   obj: any,
-  visit: (path: string, text: string) => string
+  visit: (path: string, text: string, parent: any, key: string) => string
 ): void {
   if (
     typeof obj.delta === 'string' &&
     !(typeof obj.type === 'string' && obj.type.includes('audio'))
   ) {
-    const next = visit('delta', obj.delta);
+    const next = visit('delta', obj.delta, obj, 'delta');
     if (next !== obj.delta) obj.delta = next;
   }
   mapOutputText(obj, visit);
@@ -263,6 +289,7 @@ export function guardEventStream(
   const W = options.windowChars;
   const maxPending = options.maxPendingChars ?? Math.max(64 * W, 256 * 1024);
   const slots = new Map<string, Slot>();
+  const editBudget = { left: MAX_STREAM_EDITS };
   const queue: QueuedEvent[] = [];
   const decoder = new TextDecoder();
   let partial = '';
@@ -317,7 +344,13 @@ export function guardEventStream(
       if (s.start >= b) break;
       if (s.start > p) out += at(p, s.start);
       out += placeholder(s.category);
-      recordEdit(slot, Math.max(s.start, p), s.end, placeholder(s.category));
+      recordEdit(
+        slot,
+        Math.max(s.start, p),
+        s.end,
+        placeholder(s.category),
+        editBudget
+      );
       slot.covered = Math.max(slot.covered, s.end);
       p = Math.min(s.end, b);
       if (p >= b) return out;
@@ -340,7 +373,9 @@ export function guardEventStream(
         const s = seg.slot;
         pending -= seg.end - seg.start;
         s.emitted = Math.max(s.emitted, seg.end);
-        const keepFrom = Math.max(s.base, s.emitted - W);
+        let keepFrom = Math.max(s.base, s.emitted - W);
+        // PS fork (#73): never cut a surrogate pair (code point counts)
+        if (splitsPair(s.text, keepFrom - s.base)) keepFrom--;
         if (keepFrom > s.base) {
           countTo(s, keepFrom);
           s.text = s.text.slice(keepFrom - s.base);
@@ -389,7 +424,7 @@ export function guardEventStream(
     const touched = new Set<Slot>();
     if (obj && typeof obj === 'object') {
       ev.obj = obj;
-      visitEventText(obj, (path, text) => {
+      visitEventText(obj, (path, text, parent, field) => {
         const key = slotKey(obj, path);
         let slot = slots.get(key);
         if (!slot) {
@@ -404,6 +439,7 @@ export function guardEventStream(
             closed: false,
             cpAt: 0,
             cp: 0,
+            tracks: canCarryAnnotations(obj, path, parent, field),
           };
           slots.set(key, slot);
         }

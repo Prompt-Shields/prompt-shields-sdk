@@ -55,10 +55,14 @@ import {
 import { transformChatCompletionsToMessages } from '../../adapters/messages/responseTransform';
 import { transformResponsesToMessages } from '../../adapters/messagesViaResponses/responseTransform';
 import {
+  CodePointCounter,
+  codePoints,
   editMap,
   moveAnnotations,
   OffsetMap,
+  splitsPair,
 } from '../../utils/annotationOffsets';
+import { annotatedTextKey } from '../../middlewares/psGuardrails/scan';
 
 beforeEach(() => resetHarness());
 afterEach(() => setCentralPolicy(undefined));
@@ -1861,5 +1865,223 @@ describe('pseudonymisation of annotation titles and offsets', () => {
     const s = chunk.choices[0].delta.annotations[0].url_citation;
     expect(s.title).toBe(`Contact ${EMAIL}`);
     expect(s.url).toBe(`https://example.com/${TOKEN}`);
+  });
+});
+
+describe('pseudonymisation and redaction together: one coordinate system', () => {
+  const EMAIL = 'kari.nordmann@example.no';
+  const TOKEN = `${OPEN}EMAIL_1${CLOSE}`;
+  const policy = (guardrails: boolean) =>
+    setCentralPolicy(
+      parsePolicyBundle(
+        {
+          schema: 'ps-policy-bundle.v1',
+          tenant: {
+            version: 'default@1',
+            sections: {
+              pseudonymisation: {
+                version: 1,
+                enabled: true,
+                categories: ['email'],
+              },
+              ...(guardrails && {
+                guardrails: {
+                  version: 1,
+                  rules: [
+                    {
+                      id: 'email-out',
+                      check: 'pii',
+                      categories: ['email'],
+                      stages: ['output'],
+                      action: 'redact',
+                    },
+                  ],
+                },
+              }),
+            },
+          },
+        },
+        '"cc"'
+      )
+    );
+  const cp = (s: string) => Array.from(s).length;
+  const slice = (text: string, a: any) =>
+    Array.from(text).slice(a.start_index, a.end_index).join('');
+  const ask = [{ role: 'user', content: `Who handles ${EMAIL}?` }];
+  const content = `🚀 Ask ${TOKEN}. ${SPAN}`;
+  const annotations = () => [
+    chatAnnotation(cp(content) - cp(SPAN), cp(content)),
+    chatAnnotation(7, 9), // inside the placeholder
+  ];
+  const chunksOf = (raw: string) =>
+    raw
+      .split('\n\n')
+      .map((l) => l.replace(/^data: /, '').trim())
+      .filter((l) => l && l !== '[DONE]')
+      .map((l) => JSON.parse(l));
+
+  test.each([false, true])(
+    'chat stream: offsets follow the restored text (output redaction %s)',
+    async (redact) => {
+      policy(redact);
+      upstream(OPENAI_URL, () => chatSSE(content, annotations()));
+      const res = await post(
+        app,
+        '/v1/chat/completions',
+        chatRequest(ask, true),
+        { 'x-portkey-config': JSON.stringify(OPENAI_SEARCH) }
+      );
+      const chunks = chunksOf(await res.text());
+      const text = chunks
+        .map((c) => c.choices?.[0]?.delta?.content ?? '')
+        .join('');
+      expect(text).toBe(`🚀 Ask ${redact ? '[EMAIL]' : EMAIL}. ${SPAN}`);
+      const got = chunks.flatMap(
+        (c) => c.choices?.[0]?.delta?.annotations ?? []
+      );
+      expect(got).toHaveLength(1);
+      expect(slice(text, got[0].url_citation)).toBe(SPAN);
+    }
+  );
+
+  test.each([false, true])(
+    'chat JSON: offsets follow the restored text (output redaction %s)',
+    async (redact) => {
+      policy(redact);
+      upstream(OPENAI_URL, () => chatJSON(content, annotations()));
+      const res = await post(
+        app,
+        '/v1/chat/completions',
+        chatRequest(ask, false),
+        { 'x-portkey-config': JSON.stringify(OPENAI_SEARCH) }
+      );
+      const message = ((await res.json()) as any).choices[0].message;
+      expect(message.annotations).toHaveLength(1);
+      expect(slice(message.content, message.annotations[0].url_citation)).toBe(
+        SPAN
+      );
+    }
+  );
+
+  test('Responses stream: annotation.added follows the restored text; one inside a placeholder is not sent', async () => {
+    policy(true);
+    const base = { output_index: 0, content_index: 0, item_id: 'msg_r' };
+    const flat = annotations().map((a) => ({
+      type: 'url_citation',
+      ...a.url_citation,
+    }));
+    const events: any[] = [
+      {
+        type: 'response.output_text.delta',
+        ...base,
+        delta: content.slice(0, 9),
+      },
+      { type: 'response.output_text.delta', ...base, delta: content.slice(9) },
+      ...flat.map((annotation, i) => ({
+        type: 'response.output_text.annotation.added',
+        ...base,
+        annotation_index: i,
+        annotation,
+      })),
+      { type: 'response.output_text.done', ...base, text: content },
+    ];
+    upstream(/api\.openai\.com\/v1\/responses$/, () =>
+      sse(
+        events
+          .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+          .join('')
+      )
+    );
+    const res = await post(
+      app,
+      '/v1/responses',
+      { model: 'gpt-5', input: `Who handles ${EMAIL}?`, stream: true },
+      {
+        'x-portkey-config': JSON.stringify({
+          provider: 'openai',
+          api_key: 'sk-r',
+        }),
+      }
+    );
+    const out = parseSSE(await res.text()).map((e: any) => e.data);
+    const text = out
+      .filter((d: any) => d?.type === 'response.output_text.delta')
+      .map((d: any) => d.delta)
+      .join('');
+    expect(text).toBe(`🚀 Ask [EMAIL]. ${SPAN}`);
+    const added = out.filter(
+      (d: any) => d?.type === 'response.output_text.annotation.added'
+    );
+    expect(added).toHaveLength(1);
+    expect(slice(text, added[0].annotation)).toBe(SPAN);
+  });
+
+  test('JSON restore: file_citation index moves; past 256 annotations, offsets are dropped, not left wrong', () => {
+    const p = new Pseudonymisation();
+    p.pseudonymiseChat([{ role: 'user', content: `mail ${EMAIL}` }]);
+    const text = `Ask ${TOKEN}. ${SPAN}`;
+    const at = cp(`Ask ${TOKEN}. `);
+    const list: any[] = [{ type: 'file_citation', index: at, file_id: 'f' }];
+    const out = p.restoreAnnotated(text, list);
+    expect(Array.from(out).slice(list[0].index).join('')).toBe(SPAN);
+
+    const many: any[] = Array.from({ length: 300 }, () =>
+      chatAnnotation(at, at + cp(SPAN))
+    );
+    many.push({ type: 'other' });
+    expect(p.restoreAnnotated(text, many)).toBe(`Ask ${EMAIL}. ${SPAN}`);
+    expect(many).toEqual([{ type: 'other' }]);
+  });
+
+  test('chat JSON: titles are restored when content is null', () => {
+    const p = new Pseudonymisation();
+    p.pseudonymiseChat([{ role: 'user', content: `mail ${EMAIL}` }]);
+    const res: any = {
+      choices: [
+        {
+          message: {
+            content: null,
+            annotations: [
+              {
+                type: 'url_citation',
+                url_citation: { title: `Contact ${TOKEN}`, url: DOC_URL },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    p.restoreResponse(res);
+    expect(res.choices[0].message.annotations[0].url_citation.title).toBe(
+      `Contact ${EMAIL}`
+    );
+  });
+});
+
+describe('code point counting', () => {
+  test('a lone low surrogate counts as one, as Array.from does', () => {
+    for (const s of ['\udc00x', 'a\udc00', '\ud800', '𝒜\udc00', 'a𝒜b'])
+      expect(codePoints(s)).toBe(Array.from(s).length);
+    // additive, also across a split pair
+    const s = 'a𝒜b';
+    expect(codePoints(s, 0, 2) + codePoints(s, 2)).toBe(3);
+    const counter = new CodePointCounter();
+    counter.add('a\ud835');
+    counter.add('\udc9cb');
+    expect(counter.total).toBe(3);
+    expect(splitsPair(s, 2)).toBe(true);
+    expect(splitsPair(s, 1)).toBe(false);
+  });
+
+  test('one annotations list beside both text and content is moved once', () => {
+    expect(
+      annotatedTextKey({ text: 'x', content: 'y', annotations: [] }, 'text')
+    ).toBe(true);
+    expect(
+      annotatedTextKey({ text: 'x', content: 'y', annotations: [] }, 'content')
+    ).toBe(false);
+    expect(annotatedTextKey({ content: 'y', annotations: [] }, 'content')).toBe(
+      true
+    );
   });
 });
