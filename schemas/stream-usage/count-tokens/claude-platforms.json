@@ -1,7 +1,17 @@
 {
   "_meta": {
     "recorded": false,
-    "note": "Reconstructed from the platforms' documented request and response shapes (Vertex AI count-tokens:rawPredict for Anthropic models; Bedrock CountTokens, botocore's bedrock-runtime service model), not captured from live calls. The counts are illustrative."
+    "note": "Reconstructed from the platforms' documented request and response shapes (Vertex AI count-tokens:rawPredict for Anthropic models; Bedrock CountTokens, botocore's bedrock-runtime service model), not captured from live calls. The counts are illustrative.",
+    "shape_check": {
+      "date": "2026-12-15",
+      "docs_reached": false,
+      "docs_to_check": [
+        "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/partner-models/claude/count-tokens",
+        "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CountTokens.html"
+      ],
+      "bedrock": "Checked against AWS's published bedrock-runtime service model (botocore 1.44.22, data/bedrock-runtime/2023-09-30, operation CountTokens): POST /model/{modelId}/count-tokens; body {input: {invokeModel: {body: <base64 blob>}} | {converse: {messages, system, toolConfig, additionalModelRequestFields}}}; response {inputTokens}. Matches. The doc page above could not be fetched.",
+      "vertex": "The Google doc page above could not be fetched. Checked only against Anthropic's Vertex client (anthropic-python 2.19.0, lib/vertex/_client.py): POST .../projects/{project}/locations/{region}/publishers/anthropic/models/count-tokens:rawPredict, model kept in the body, anthropic_version vertex-2023-10-16 added. Matches. Still needs a check against Google's page."
+    }
   },
   "description": "Opt-in exact input counts for Claude streams on Vertex AI and Bedrock that end without input usage (#388/#389): the streamed call, the platform's token-counting request and response for it. Used offline by the SDK (packages/sdk/tests/test_count_tokens_platforms.py) and the gateway (gateway/src/tests/regression/streamCountTokensPlatforms.test.ts); nothing here calls a cloud platform.",
   "system": "You are a concise geography tutor.",
