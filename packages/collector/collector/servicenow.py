@@ -129,6 +129,31 @@ through the Table API. A CI or relation that is not there, or a CI of
 any other class, fails the sync and the cursor stays where it was.
 ``--no-verify`` / ``"verify": false`` skips the read-back for one run
 even when the tenant enables it.
+
+With business units on, the read-back also reads the business unit
+records IRE returned (``GET /api/now/table/<business_unit_table>`` by
+sys_id), matches them to the records sent on name (whitespace collapsed,
+case-insensitive), and checks every asset CI's ``business_unit_field``
+holds its business unit's sys_id. With risk mappings on, it reads the
+``promptshields:risk:*`` key values of every asset CI pushed
+(``GET /api/now/table/cmdb_key_value`` by ``configuration_item``) and
+checks each entry sent is there with the value sent. A missing record,
+reference or key value, or a different value, fails the sync like a
+missing CI. Keys on the CI that this run did not send (left from earlier
+runs, since nothing is deleted) are reported as ``stale_risk_keys``, not
+failed. Incremental runs read back only the assets they pushed.
+
+With ``model_class`` set, every run that sends something first checks
+the class on the instance (``GET /api/now/table/sys_db_object``, following
+``super_class`` up to ``cmdb_ci``) and fails before any write when the
+class does not exist, is not a CMDB class, or the table dictionary cannot
+be read. It also reports the CI Identifier that applies to the class (its
+own or the nearest parent's, from ``cmdb_identifier`` and
+``cmdb_identifier_entry``) as ``preflight`` in the result and
+``last_preflight`` in the state, or ``{"readable": false}`` when the
+integration user cannot read the rules; a rule without an active entry on
+``correlation_id`` is logged as a warning. ``"check_model_class": false``
+turns the preflight off. Dry runs skip it (they call nothing).
 """
 
 from __future__ import annotations
@@ -186,17 +211,25 @@ IRE_PATH = "/api/now/identifyreconcile"
 TABLE_PATH = "/api/now/table"
 CI_TABLE = "cmdb_ci"
 REL_TABLE = "cmdb_rel_ci"
+# Read only, by the model_class preflight: the table dictionary and the
+# CMDB identification rules (CI Identifier and its identifier entries).
+DB_OBJECT_TABLE = "sys_db_object"
+IDENTIFIER_TABLE = "cmdb_identifier"
+IDENTIFIER_ENTRY_TABLE = "cmdb_identifier_entry"
 # sys_ids per Table API query (keeps the URL well under 8 KB), rows per
 # page, and pages per query before the read-back gives up.
 VERIFY_CHUNK = 100
 VERIFY_PAGE = 1000
 VERIFY_MAX_PAGES = 50
 MAX_MISSING_REPORTED = 20
+# Parent classes the model_class preflight follows up sys_db_object.
+MAX_CLASS_DEPTH = 20
 # CMDB classes IRE may reclassify a CI to (a class -> every class known to
 # extend it, at any depth), for the classes this connector writes by
 # default. The read-back reports a CI found under one of these as present
 # but reclassified; a CI under any other class than the one sent fails.
-# Explicit on purpose: the connector does not read sys_db_object.
+# Explicit on purpose: the read-back does not walk sys_db_object for
+# subclasses (only the model_class preflight reads it, for that class).
 KNOWN_SUBCLASSES: dict[str, frozenset[str]] = {
     # Business service (CSDM): technical service, service offering and
     # the application service family.
@@ -246,6 +279,7 @@ RELATION_TYPE = "Depends on::Used by"
 DEFAULT_BUSINESS_UNIT_FIELD = "department"
 # Risk mappings (opt-in): related entries of the asset CI.
 RISK_TABLE = "cmdb_key_value"
+RISK_KEY_PREFIX = f"{aibom.NS}:risk:"
 MAX_BUSINESS_UNIT_NAME = 100
 MAX_KEY = 100
 RISK_LEVEL_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
@@ -325,9 +359,15 @@ class ServiceNowConnection(BaseModel):
     # the asset CI (needs risks:read on the partner key and a Related Entry
     # rule). False: risk mappings are not read or pushed.
     push_risk_mappings: bool = False
+    # With model_class set, check before the first IRE request that the
+    # class exists on the instance (sys_db_object) and report its
+    # identification rule; a missing class fails the run. False skips the
+    # check (e.g. when the integration user cannot read sys_db_object).
+    check_model_class: bool = True
     # Read every written CI and relation back through the Table API after
     # the sync and fail the run if any is missing (the integration user
-    # needs read access to cmdb_ci and cmdb_rel_ci).
+    # needs read access to cmdb_ci and cmdb_rel_ci, plus the business unit
+    # table and cmdb_key_value when those options are on).
     verify: bool = False
     batch_size: int = Field(DEFAULT_BATCH_SIZE, ge=1, le=100)
 
@@ -985,12 +1025,27 @@ class Expected:
     """What a sync wrote: the CIs sent (correlation_id -> class), the
     relations between them (parent, child correlation_id, type) and what
     IRE answered (sys_id -> class). Keyed on correlation_id, not on the
-    position of IRE's answers, so a reordered response changes nothing."""
+    position of IRE's answers, so a reordered response changes nothing.
+
+    With business units on, also the business unit records sent (name)
+    and, per asset CI, the business unit its reference field must point
+    at; with risk mappings on, the risk key values sent per asset CI (and
+    every asset CI pushed, to spot keys left from earlier runs)."""
 
     def __init__(self) -> None:
         self.cis: dict[str, str] = {}
         self.relations: dict[tuple[str, str, str], None] = {}
         self.returned: dict[str, str] = {}
+        # Business unit name key (`_bu_key`) -> name as sent, the sys_ids
+        # IRE returned for business unit records, and asset correlation_id
+        # -> business unit name key.
+        self.business_units: dict[str, str] = {}
+        self.bu_returned: set[str] = set()
+        self.asset_bu: dict[str, str] = {}
+        # Asset correlation_id -> {risk key: value} sent, and the asset CIs
+        # whose risk key values are read back.
+        self.risks: dict[str, dict[str, str]] = {}
+        self.risk_assets: set[str] = set()
 
     def add(
         self,
@@ -999,20 +1054,50 @@ class Expected:
         conn: ServiceNowConnection,
     ) -> None:
         refs: list[str | None] = []
+        bu_names: dict[str, str] = {}
         for item in payload["items"]:
             ref = (item.get("values") or {}).get("correlation_id")
-            if item.get("className") == conn.business_unit_table or not ref:
-                ref = None  # non-CMDB records (business units) are not CIs
+            if conn.business_unit_table and item.get("className") == (
+                conn.business_unit_table
+            ):
+                # Non-CMDB record: read back from its own table, by name.
+                name = str(item["values"]["name"])
+                self.business_units[_bu_key(name)] = name
+                bu_names[item.get("internal_id") or ""] = name
+                ref = None
+            elif not ref:
+                ref = None
             else:
                 self.cis[ref] = item["className"]
+                if conn.push_risk_mappings and ref.startswith(f"{NS}:asset:"):
+                    self.risk_assets.add(ref)
+                    entries = {
+                        str(r["values"]["key"]): str(r["values"]["value"])
+                        for r in item.get("related") or []
+                        if r.get("className") == RISK_TABLE
+                    }
+                    if entries:
+                        self.risks[ref] = entries
             refs.append(ref)
         for rel in payload["relations"]:
             parent, child = refs[rel["parent"]], refs[rel["child"]]
             if parent and child:
                 self.relations[(parent, child, rel["type"])] = None
+        for ref_item in payload.get("referenceItems") or []:
+            name = bu_names.get(ref_item.get("referenced") or "")
+            if name is not None and ref_item.get("referencedBy"):
+                self.asset_bu[ref_item["referencedBy"]] = _bu_key(name)
         for cls, sys_id in results:
-            if cls != conn.business_unit_table:
+            if conn.business_unit_table and cls == conn.business_unit_table:
+                self.bu_returned.add(sys_id)
+            else:
                 self.returned[sys_id] = cls
+
+
+def _bu_key(name: str) -> str:
+    """How business unit names are compared on read-back: whitespace
+    collapsed, case-insensitive (as the instance's name lookup)."""
+    return " ".join(name.split()).casefold()
 
 
 def class_status(
@@ -1040,6 +1125,19 @@ def _field(row: dict, name: str) -> str:
     if isinstance(v, dict):
         v = v.get("value")
     return v if isinstance(v, str) else ""
+
+
+def _risk_label(value: str) -> str:
+    """A risk level from a response, safe to report."""
+    return value if value in RISK_LEVEL_RANK else "?"
+
+
+_SAFE_KEY = re.compile(r"^[A-Za-z0-9_.:/ -]{1,100}$")
+
+
+def _key_label(key: str) -> str:
+    """A key value key from a response, safe to report."""
+    return key if _SAFE_KEY.match(key) else "?"
 
 
 def table_rows(body: Any, what: str) -> list[dict]:
@@ -1133,12 +1231,29 @@ class ServiceNowClient:
     async def identify_reconcile(self, payload: dict) -> dict[str, int]:
         return (await self.identify_reconcile_ids(payload))[0]
 
+    def _readable_tables(self) -> frozenset[str]:
+        """Tables the connector may read through the Table API: the CMDB
+        base tables for the read-back, the configured business unit table,
+        risk key values and, for the model_class preflight, the table
+        dictionary and identification rules. Nothing is ever written."""
+        tables = {
+            CI_TABLE,
+            REL_TABLE,
+            RISK_TABLE,
+            DB_OBJECT_TABLE,
+            IDENTIFIER_TABLE,
+            IDENTIFIER_ENTRY_TABLE,
+        }
+        if self._conn.business_unit_table:
+            tables.add(self._conn.business_unit_table)
+        return frozenset(tables)
+
     async def query_table(
         self, table: str, query: str, fields: list[str], what: str
     ) -> list[dict]:
         """Every row of ``table`` matching the encoded ``query`` (Table API
         GET, paged), with ``fields`` only. Read only."""
-        if table not in (CI_TABLE, REL_TABLE):
+        if table not in self._readable_tables():
             raise ConnectorError("servicenow: refusing to read an unexpected table")
         rows: list[dict] = []
         for page in range(VERIFY_MAX_PAGES):
@@ -1161,6 +1276,124 @@ class ServiceNowClient:
                 return rows
         raise ConnectorError(f"servicenow: {what} returned too many rows")
 
+    async def check_model_class(self) -> dict:
+        """Preflight for ``model_class``: the class must exist on the
+        instance (``sys_db_object``) and extend ``cmdb_ci``, or the run
+        fails before anything is sent. Also reports the identification
+        rule IRE would use for it (the class's own, else the nearest
+        parent's), when the integration user may read the rules. Reads
+        only; the class name in the queries is a validated table name."""
+        cls = self._conn.model_class
+        assert cls is not None
+        chain: list[str] = []
+        name: str | None = cls
+        try:
+            while name and len(chain) < MAX_CLASS_DEPTH:
+                rows = await self.query_table(
+                    DB_OBJECT_TABLE,
+                    f"name={name}",
+                    ["name", "super_class.name"],
+                    "model_class lookup",
+                )
+                row = next((r for r in rows if _field(r, "name") == name), None)
+                if row is None:
+                    break
+                chain.append(name)
+                parent = _field(row, "super_class.name")
+                name = parent if _TABLE.match(parent) and parent not in chain else None
+        except ConnectorError as exc:
+            raise ConnectorError(
+                f"servicenow: cannot check that model_class {cls} exists "
+                f"({str(exc).removeprefix('servicenow: ')}); give the "
+                "integration user read access to sys_db_object, or set "
+                '"check_model_class": false'
+            )
+        if not chain:
+            raise ConnectorError(
+                f"servicenow: model_class {cls} does not exist on the instance "
+                "(no sys_db_object entry); install the application that "
+                "provides it (AI Control Tower for cmdb_ci_ai_model_deployment) "
+                "or set model_class to a class the instance has"
+            )
+        if CI_TABLE not in chain:
+            raise ConnectorError(
+                f"servicenow: model_class {cls} is not a CMDB class "
+                f"(it does not extend {CI_TABLE})"
+            )
+        out: dict[str, Any] = {
+            "class": cls,
+            "exists": True,
+            "extends": chain[1:],
+            "identification_rule": await self._identification_rule(chain),
+        }
+        rule = out["identification_rule"]
+        if rule.get("readable") and not rule.get("on_correlation_id"):
+            logger.warning(
+                "servicenow preflight: no active identifier entry on "
+                "correlation_id for model_class %s",
+                cls,
+            )
+        return out
+
+    async def _identification_rule(self, chain: list[str]) -> dict:
+        """The CI Identifier that applies to ``chain[0]`` (its own, else
+        the nearest class up ``chain`` with one) and its identifier
+        entries; ``{"readable": False}`` when the rule tables cannot be
+        read. Only booleans, numbers and field names are reported."""
+        try:
+            rules = await self.query_table(
+                IDENTIFIER_TABLE,
+                "applies_toIN" + ",".join(chain),
+                ["sys_id", "applies_to", "active", "independent"],
+                "identification rule lookup",
+            )
+            by_class: dict[str, dict] = {}
+            for r in rules:
+                applies = _field(r, "applies_to")
+                if applies in chain and _SYS_ID.match(_field(r, "sys_id")):
+                    by_class.setdefault(applies, r)
+            applies = next((c for c in chain if c in by_class), None)
+            if applies is None:
+                return {"readable": True, "found": False, "on_correlation_id": False}
+            rule = by_class[applies]
+            entries = await self.query_table(
+                IDENTIFIER_ENTRY_TABLE,
+                f"identifier={_field(rule, 'sys_id')}",
+                ["attributes", "priority", "active"],
+                "identifier entry lookup",
+            )
+        except ConnectorError as exc:
+            logger.info("servicenow preflight: identification rule not read: %s", exc)
+            return {"readable": False}
+        shown = []
+        for e in entries:
+            attrs = [
+                a.strip()
+                for a in _field(e, "attributes").split(",")
+                if _TABLE.match(a.strip())
+            ]
+            priority = _field(e, "priority")
+            shown.append(
+                {
+                    "attributes": attrs,
+                    "priority": int(priority) if priority.isdigit() else None,
+                    "active": _field(e, "active") == "true",
+                }
+            )
+        shown.sort(key=lambda e: (e["priority"] is None, e["priority"] or 0))
+        return {
+            "readable": True,
+            "found": True,
+            "applies_to": applies,
+            "inherited": applies != chain[0],
+            "active": _field(rule, "active") == "true",
+            "independent": _field(rule, "independent") == "true",
+            "entries": shown[:MAX_MISSING_REPORTED],
+            "on_correlation_id": any(
+                e["active"] and "correlation_id" in e["attributes"] for e in shown
+            ),
+        }
+
     async def verify(self, expected: Expected) -> dict:
         """Read the expected CIs and relations back; counts and (capped)
         missing identifiers. Every sys_id IRE returned is read from
@@ -1174,14 +1407,17 @@ class ServiceNowClient:
         missing: list[str] = []
         reclassified: list[str] = []
         by_ref: dict[str, set[tuple[str, str]]] = {}
+        # sys_id -> value of the business unit reference field.
+        bu_field = self._conn.business_unit_field
+        references: dict[str, str] = {}
+        fields = ["sys_id", "sys_class_name", "correlation_id"]
+        if expected.asset_bu:
+            fields.append(bu_field)
         ids = list(expected.returned)
         for i in range(0, len(ids), VERIFY_CHUNK):
             chunk = ids[i : i + VERIFY_CHUNK]
             rows = await self.query_table(
-                CI_TABLE,
-                "sys_idIN" + ",".join(chunk),
-                ["sys_id", "sys_class_name", "correlation_id"],
-                "CI lookup",
+                CI_TABLE, "sys_idIN" + ",".join(chunk), fields, "CI lookup"
             )
             for r in rows:
                 sys_id = _field(r, "sys_id")
@@ -1189,6 +1425,8 @@ class ServiceNowClient:
                     by_ref.setdefault(_field(r, "correlation_id"), set()).add(
                         (sys_id, _field(r, "sys_class_name"))
                     )
+                    if expected.asset_bu:
+                        references[sys_id] = _field(r, bu_field)
         found_ci: dict[str, str] = {}
         for ref, sent in expected.cis.items():
             hits = by_ref.get(ref, set())
@@ -1239,6 +1477,26 @@ class ServiceNowClient:
             if (found_ci.get(p), found_ci.get(c), t) not in found_rels
         ]
         checked = len(expected.cis) + len(rels)
+        extra: dict[str, Any] = {}
+        if expected.business_units:
+            bu_missing, n = await self._verify_business_units(
+                expected, found_ci, references
+            )
+            missing += bu_missing
+            checked += n
+            extra["business_units_checked"] = len(expected.business_units)
+            extra["business_unit_references_checked"] = n - len(
+                expected.business_units
+            )
+        if expected.risk_assets:
+            risk_missing, n, stale = await self._verify_risks(expected, found_ci)
+            missing += risk_missing
+            checked += n
+            extra["risk_entries_checked"] = n
+            # Keys from earlier runs the connector never deletes: reported,
+            # not a failure.
+            extra["stale_risk_keys_count"] = len(stale)
+            extra["stale_risk_keys"] = stale[:MAX_MISSING_REPORTED]
         if reclassified:
             logger.info(
                 "servicenow read-back: %d CIs reclassified by IRE", len(reclassified)
@@ -1252,7 +1510,100 @@ class ServiceNowClient:
             "reclassified": reclassified[:MAX_MISSING_REPORTED],
             "cis_checked": len(expected.cis),
             "relations_checked": len(rels),
+            **extra,
         }
+
+    async def _verify_business_units(
+        self,
+        expected: Expected,
+        found_ci: dict[str, str],
+        references: dict[str, str],
+    ) -> tuple[list[str], int]:
+        """Read the business unit records IRE returned from
+        ``business_unit_table`` (by sys_id) and match them to the records
+        sent on name; then check each asset CI's ``business_unit_field``
+        points at its business unit's record. Missing entries and the
+        number of checks (records plus references)."""
+        table = self._conn.business_unit_table
+        assert table is not None
+        missing: list[str] = []
+        by_name: dict[str, set[str]] = {}
+        ids = sorted(expected.bu_returned)
+        for i in range(0, len(ids), VERIFY_CHUNK):
+            rows = await self.query_table(
+                table,
+                "sys_idIN" + ",".join(ids[i : i + VERIFY_CHUNK]),
+                ["sys_id", "name"],
+                "business unit lookup",
+            )
+            for r in rows:
+                sys_id = _field(r, "sys_id")
+                if sys_id in expected.bu_returned:
+                    by_name.setdefault(_bu_key(_field(r, "name")), set()).add(sys_id)
+        found_bu: dict[str, str] = {}
+        for key, name in expected.business_units.items():
+            ref = business_unit_ref(name)
+            hits = by_name.get(key, set())
+            if not hits:
+                missing.append(ref)
+            elif len(hits) > 1:
+                missing.append(f"{ref} (duplicate records)")
+            else:
+                found_bu[key] = next(iter(hits))
+        field = self._conn.business_unit_field
+        for asset, key in expected.asset_bu.items():
+            # A reference is found when the asset CI and the business unit
+            # record were both found and the CI's field holds its sys_id.
+            sys_id, bu = found_ci.get(asset), found_bu.get(key)
+            if sys_id is None or bu is None or references.get(sys_id) != bu:
+                name = business_unit_ref(expected.business_units[key])
+                missing.append(f"{asset} {field} -> {name}")
+        return missing, len(expected.business_units) + len(expected.asset_bu)
+
+    async def _verify_risks(
+        self, expected: Expected, found_ci: dict[str, str]
+    ) -> tuple[list[str], int, list[str]]:
+        """Read the ``promptshields:risk:*`` key values of every asset CI
+        pushed (``cmdb_key_value`` by ``configuration_item``) and compare
+        them with what was sent. Missing or different entries, the number
+        of entries checked, and keys found that this run did not send
+        (left from earlier runs: the connector never deletes)."""
+        by_ci: dict[str, dict[str, set[str]]] = {}
+        wanted = {found_ci[a]: a for a in expected.risk_assets if a in found_ci}
+        ids = sorted(wanted)
+        for i in range(0, len(ids), VERIFY_CHUNK):
+            rows = await self.query_table(
+                RISK_TABLE,
+                f"configuration_itemIN{','.join(ids[i : i + VERIFY_CHUNK])}"
+                f"^keySTARTSWITH{RISK_KEY_PREFIX}",
+                ["configuration_item", "key", "value"],
+                "risk key value lookup",
+            )
+            for r in rows:
+                ci = _field(r, "configuration_item")
+                if ci in wanted:
+                    by_ci.setdefault(ci, {}).setdefault(_field(r, "key"), set()).add(
+                        _field(r, "value")
+                    )
+        missing: list[str] = []
+        stale: list[str] = []
+        checked = 0
+        for asset in sorted(expected.risk_assets):
+            sent = expected.risks.get(asset, {})
+            checked += len(sent)
+            sys_id = found_ci.get(asset)
+            got = by_ci.get(sys_id, {}) if sys_id else {}
+            for key, value in sorted(sent.items()):
+                values = got.get(key)
+                if not values:
+                    missing.append(f"{asset} {key}")
+                elif values != {value}:
+                    shown = ",".join(sorted(_risk_label(v) for v in values))
+                    missing.append(f"{asset} {key} (value {shown}, sent {value})")
+            stale += [
+                f"{asset} {_key_label(k)}" for k in sorted(got) if k not in sent
+            ]
+        return missing, checked, stale
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1318,6 +1669,7 @@ async def sync_servicenow(
     }
     verify = conn.verify if verify is None else verify
     verification: dict | None = None
+    preflight: dict | None = None
     try:
         async with PartnerApiClient(
             conn.partner_api,
@@ -1356,6 +1708,10 @@ async def sync_servicenow(
             async with ServiceNowClient(
                 conn, transport=servicenow_transport, resolver=resolver, sleep=sleep
             ) as sn:
+                if conn.model_class is not None and conn.check_model_class:
+                    # Before any write: a class the instance lacks fails
+                    # the run with a clear message, not per-item IRE errors.
+                    preflight = {"model_class": await sn.check_model_class()}
                 for payload in payloads:
                     ops, results = await sn.identify_reconcile_ids(payload)
                     for op, n in ops.items():
@@ -1419,6 +1775,8 @@ async def sync_servicenow(
     )
     if verification is not None:
         state["last_verification"] = verification
+    if preflight is not None:
+        state["last_preflight"] = preflight
     await save_sync_state(db, tenant_id, CONNECTOR, state)
     logger.info("servicenow sync: tenant=%s %s", tenant_id, counts)
     return {
@@ -1426,6 +1784,7 @@ async def sync_servicenow(
         "status": "ok",
         "cursor": state["cursor"],
         **counts,
+        **({"preflight": preflight} if preflight is not None else {}),
         **({"verification": verification} if verification is not None else {}),
     }
 
@@ -1506,6 +1865,7 @@ async def status_endpoint(tenant_id: UUID, request: Request) -> dict:
         "business_unit_table": conn.business_unit_table if conn else None,
         "business_unit_field": conn.business_unit_field if conn else None,
         "push_risk_mappings": conn.push_risk_mappings if conn else None,
+        "check_model_class": conn.check_model_class if conn else None,
         "verify": conn.verify if conn else None,
         "data_source": conn.data_source if conn else None,
         "config_error": config_error,
