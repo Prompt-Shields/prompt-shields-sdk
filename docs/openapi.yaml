@@ -5365,7 +5365,9 @@ components:
             Free-form settings. `retention_days` must be an integer between 1
             and 36500; `spend_anomaly` must be a `SpendAnomalySettings`
             object; `ingest_rate_limits` must be an `IngestRateLimitSettings`
-            object; `api_key` is refused.
+            object; `budget_spend_basis` must be `attributed` (the default)
+            or `allocated` (budget alerts and digests on spend after the
+            shared-cost allocation rules); `api_key` is refused.
         issue_api_key:
           type: boolean
           default: true
@@ -5401,7 +5403,7 @@ components:
           description: >-
             Merged into the stored settings; a key set to null is removed.
             Validated as on create (`retention_days`, `spend_anomaly`,
-            `ingest_rate_limits`).
+            `ingest_rate_limits`, `budget_spend_basis`).
         disabled:
           type: boolean
           description: >-
