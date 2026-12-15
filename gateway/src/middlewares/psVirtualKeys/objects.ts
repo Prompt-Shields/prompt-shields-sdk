@@ -42,6 +42,9 @@
  *   A caller-chosen storage name for an upload (the id on Bedrock and
  *   Vertex AI) is refused (400), so ids cannot be claimed before upload;
  *   so is an `audio/*` body outside `/v1/audio/*`.
+ * - A Bedrock or Vertex AI batch writes to a folder of its own
+ *   (pinBatchOutput); of a Vertex AI batch's output, only the prediction
+ *   file Vertex AI writes there is recorded (./vertexBatchOutput.ts).
  * - Routes that cannot be isolated are refused (403): provider admin APIs
  *   (`organization(s)`), `realtime/*` (sessions and client secrets mint
  *   provider credentials that work without the gateway), every path
@@ -88,6 +91,11 @@ import {
   vertexOpenApiPath,
   vertexProjectsPath,
 } from './objectShapes';
+import {
+  gcsBatch,
+  pinnedVertexBatchOutputs,
+  pinVertexBatch,
+} from './vertexBatchOutput';
 
 export const OBJECT_SCOPE_POOL = 'pool';
 export const UNRECORDED_HEADER = 'x-ps-virtual-key-object';
@@ -351,7 +359,23 @@ const GEMINI_FILE_URI = /^https:\/\/generativelanguage\.googleapis\.com\//i;
  */
 const STORAGE_REF =
   /^(?:(?:s3|gs):\/\/|(?:s3|gs)%3a%2f%2f|https:\/\/generativelanguage\.googleapis\.com\/[^?#]*\/files\/)/i;
-export const isStorageRef = (v: string) => STORAGE_REF.test(v.trim());
+/** As sent, or once decoded up to three times (`%67s://`, `gs:%2F%2F`,
+ * `gs%253A...`): a handler that decodes the value would read a URI. */
+export function isStorageRef(v: string): boolean {
+  let s = v.trim();
+  for (let i = 0; i < 4; i++) {
+    if (STORAGE_REF.test(s)) return true;
+    let d: string;
+    try {
+      d = decodeURIComponent(s).trim();
+    } catch {
+      return false;
+    }
+    if (d === s) return false;
+    s = d;
+  }
+  return false;
+}
 
 /**
  * The object id that owns a fine-tuned model, or undefined for a model
@@ -487,6 +511,14 @@ function isolationOf(c: Context): Isolation | undefined {
   };
 }
 
+/** Whether object isolation applies to this call, with a key-scoped key. */
+export function keyScopedIsolation(c: Context): boolean {
+  // Provider handlers are also called without a gateway context (tests).
+  if (typeof (c as any)?.get !== 'function') return false;
+  const iso = isolationOf(c);
+  return !!iso && !iso.pool;
+}
+
 const refusedRequest = (c: Context, message: string, code: string) =>
   c.json(errorBody(message, 'invalid_request_error', code), 400);
 
@@ -616,7 +648,11 @@ function derived(type: string, o: any): ObjectRecord[] {
     if (typeof id === 'string' && id && !isPrefixId(id))
       out.push({ object_id: id, object_type: t });
   };
-  if (type === 'batch') {
+  if (type === 'batch' && gcsBatch(o)) {
+    // A Vertex AI batch: only a prediction file in the directory Vertex AI
+    // made under the batch's own folder (./vertexBatchOutput.ts).
+    pinnedVertexBatchOutputs(o).forEach((id) => add(id, 'file'));
+  } else if (type === 'batch') {
     add(o.output_file_id, 'file');
     // A Bedrock batch's pinned per-job folder: its exact output files.
     if (typeof o.output_file_id === 'string' && isPrefixId(o.output_file_id))
@@ -1108,10 +1144,12 @@ export function uploadNameDenied(
 }
 
 /**
- * A Bedrock batch created by a `key`-scoped key writes its output under a
- * folder of its own (`<input folder><uuid>/`) instead of the input file's
- * folder, which every upload to the bucket shares. A caller-chosen output
- * location is refused (400). Returns the body to send, or a Response.
+ * A Bedrock or Vertex AI batch created by a `key`-scoped key writes its
+ * output under a folder of its own (`<input folder><uuid>/`) instead of the
+ * input file's folder, which every upload to the bucket shares. A
+ * caller-chosen output location is refused (400), and so are Vertex AI
+ * `provider_options` that could name another one (./vertexBatchOutput.ts).
+ * Returns the body to send, or a Response.
  */
 export function pinBatchOutput(
   c: Context,
@@ -1119,11 +1157,19 @@ export function pinBatchOutput(
   providerOption: Record<string, any>,
   requestBody: unknown
 ): unknown | Response {
-  if (fn !== 'createBatch' || providerOption.provider !== 'bedrock')
+  const provider = providerOption.provider;
+  if (
+    fn !== 'createBatch' ||
+    (provider !== 'bedrock' && provider !== 'vertex-ai')
+  )
     return requestBody;
   const iso = isolationOf(c);
   if (!iso || iso.pool) return requestBody;
   const body = (requestBody ?? {}) as Record<string, any>;
+  if (provider === 'vertex-ai') {
+    const pin = pinVertexBatch(body, providerOption.overrideParams);
+    return pin.ok ? pin.body : refusedRequest(c, pin.message, pin.code);
+  }
   if (
     body.output_data_config !== undefined ||
     providerOption.overrideParams?.output_data_config !== undefined
