@@ -75,6 +75,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from db.models import Tenant
@@ -82,7 +83,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from collector import audit_trail, retention, tenant_keys
+from collector import audit_trail, payload_logging, retention, tenant_keys
 from collector import virtual_keys as vk
 from collector.admin_auth import AdminPrincipal, created_by, require_admin
 from collector.audit import record_read
@@ -236,8 +237,8 @@ def _not_found() -> HTTPException:
     return _problem(404, "Not Found", "No virtual key with this id")
 
 
-async def _one(db, tenant_id: UUID, key_id: UUID):
-    row = await vk.find(db, tenant_id, key_id)
+async def _one(db, tenant_id: UUID, key_id: UUID, *, for_update: bool = False):
+    row = await vk.find(db, tenant_id, key_id, for_update=for_update)
     if row is None:
         raise _not_found()
     return row
@@ -427,7 +428,10 @@ async def put_object_retention(
     details: dict = {"retention_days": body.retention_days}
 
     async def work():
-        tenant = await _tenant(db, tenant_id)
+        # Row lock and fresh read (as PUT /legal-hold and /payload-logging
+        # do): the whole settings document is written back, so an unlocked
+        # read could undo a concurrent legal hold or payload logging change.
+        tenant = await payload_logging._tenant_for_update(db, tenant_id)
         new_settings = dict(tenant.settings or {})
         if body.retention_days is None:
             new_settings.pop(retention.OBJECT_RETENTION_SETTING_KEY, None)
@@ -473,7 +477,9 @@ async def update_virtual_key(
     fields = body.model_fields_set
 
     async def work():
-        row = await _one(db, tenant_id, key_id)
+        # Locked: a pool change must not race a bulk object move
+        # (vk.reassign_objects takes the same lock on its target).
+        row = await _one(db, tenant_id, key_id, for_update=True)
         try:
             if "name" in fields:
                 if body.name is None:
@@ -570,7 +576,7 @@ async def delete_virtual_key(
     key_id: UUID,
     request: Request,
     reassign_objects_to: UUID | None = None,
-    match: str = vk.MATCH_CREDENTIAL,
+    match: Literal["credential", "provider"] = vk.MATCH_CREDENTIAL,
     principal: AdminPrincipal = _ADMIN,
 ):
     """By default the key's object records are kept: its objects stay

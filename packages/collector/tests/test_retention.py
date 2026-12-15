@@ -450,6 +450,15 @@ class TestVirtualKeyObjectRetention:
         with pytest.raises(ValueError):
             retention.object_retention_days_for({})
 
+    def test_bad_default_is_refused_at_startup(self, monkeypatch):
+        from collector.config import Settings
+
+        monkeypatch.setenv("PS_VIRTUAL_KEY_OBJECT_RETENTION_DAYS_DEFAULT", "-1")
+        with pytest.raises(ValueError):
+            Settings()
+        monkeypatch.setenv("PS_VIRTUAL_KEY_OBJECT_RETENTION_DAYS_DEFAULT", "400")
+        assert Settings().virtual_key_object_retention_days_default == 400
+
     async def test_off_by_default(self, session_factory, monkeypatch):
         monkeypatch.setattr(settings, "virtual_key_object_retention_days_default", 0)
         async with session_factory() as db:

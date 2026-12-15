@@ -324,6 +324,66 @@ async def test_delete_with_reassign_moves_the_objects_or_keeps_the_key(env):  # 
     )
 
 
+async def test_reassign_ignores_disabled_target_credentials_and_bad_match(env):  # noqa: F811
+    from datetime import UTC, datetime
+
+    from db.models import InferenceCredential
+    from sqlalchemy import update
+
+    c, tok, f, ingest, creds = env["c"], env["tok"], env["f"], env["resolver"], env["creds"]
+    old = await _issue(env, name="old", credential_ids=[creds["o1"]])
+    await _record_with_cred(c, ingest, old["id"], "file-o1", creds["o1"])
+    new = await _issue(env, name="new", credential_ids=[creds["o1"]])
+    async with f() as s:
+        await s.execute(
+            update(InferenceCredential)
+            .where(InferenceCredential.id == uuid.UUID(creds["o1"]))
+            .values(disabled_at=datetime.now(UTC))
+        )
+        await s.commit()
+    # The target's only openai credential is disabled: it cannot serve them.
+    resp = await c.post(
+        f"{BASE}/{old['id']}/objects/reassign", headers=H(tok), json={"to_virtual_key_id": new["id"]}
+    )
+    assert resp.status_code == 409
+    assert (await _lookup(c, ingest, ["file-o1"]))["owners"] == {"file-o1": old["id"]}
+    resp = await c.delete(f"{BASE}/{old['id']}?reassign_objects_to={new['id']}&match=any", headers=H(tok))
+    assert resp.status_code == 422
+    assert (await c.get(f"{BASE}/{old['id']}", headers=H(tok))).status_code == 200
+
+
+async def test_object_retention_put_waits_for_a_concurrent_settings_change(env):  # noqa: F811
+    """PUT /object-retention locks the tenant row: a legal hold written by a
+    concurrent transaction is kept, not overwritten with a stale copy."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    c, tok, f, engine = env["c"], env["tok"], env["f"], env["engine"]
+    async with engine.connect() as conn:
+        trans = await conn.begin()
+        await conn.execute(text("SELECT 1 FROM tenants WHERE id = :t FOR UPDATE"), {"t": env["tid"]})
+        put = asyncio.create_task(
+            c.put(f"{BASE}/object-retention", headers=H(tok), json={"retention_days": 30})
+        )
+        await asyncio.sleep(0.5)
+        assert not put.done()  # blocked on the row lock
+        await conn.execute(
+            text(
+                "UPDATE tenants SET settings = coalesce(settings, '{}'::jsonb) || "
+                "'{\"legal_hold\": {\"since\": \"2026-12-15T00:00:00Z\"}}'::jsonb WHERE id = :t"
+            ),
+            {"t": env["tid"]},
+        )
+        await trans.commit()
+        resp = await put
+    assert resp.status_code == 200, resp.text
+    async with f() as s:
+        tenant = await s.get(Tenant, env["tid"])
+        assert tenant.settings["legal_hold"] == {"since": "2026-12-15T00:00:00Z"}
+        assert tenant.settings["virtual_key_object_retention_days"] == 30
+
+
 async def test_object_retention_setting(env, monkeypatch):  # noqa: F811
     from collector import retention
     from collector.config import settings

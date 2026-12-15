@@ -358,6 +358,17 @@ class Settings(BaseSettings):
         parse_source_thresholds(value)
         return value
 
+    @field_validator("virtual_key_object_retention_days_default")
+    @classmethod
+    def _object_retention_days(cls, value: int) -> int:
+        # Checked at startup so a bad value cannot fail every tenant's purge.
+        if value != 0 and not 1 <= value <= 36500:
+            raise ValueError(
+                "PS_VIRTUAL_KEY_OBJECT_RETENTION_DAYS_DEFAULT must be 0 (keep forever) "
+                "or between 1 and 36500"
+            )
+        return value
+
     @field_validator("webhook_timeout_seconds")
     @classmethod
     def _webhook_timeout_within_lease(cls, value: float) -> float:

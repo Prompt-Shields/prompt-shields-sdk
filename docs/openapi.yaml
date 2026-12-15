@@ -14368,7 +14368,7 @@ paths:
         '204':
           description: Deleted
         '400':
-          description: Invalid match, or the target is the key being deleted
+          description: The target is the key being deleted
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -14377,6 +14377,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: The target key is not active or its pool cannot reach every object
+        '422':
+          description: match is not credential or provider
 
   /api/v1/admin/virtual-keys/{key_id}/revoke:
     parameters:

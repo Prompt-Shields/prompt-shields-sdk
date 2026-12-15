@@ -384,12 +384,17 @@ def serialize(
     }
 
 
-async def find(db: AsyncSession, tenant_id: UUID, key_id: UUID) -> VirtualKey | None:
-    return (
-        await db.execute(
-            select(VirtualKey).where(VirtualKey.tenant_id == tenant_id, VirtualKey.id == key_id)
-        )
-    ).scalar_one_or_none()
+async def find(
+    db: AsyncSession, tenant_id: UUID, key_id: UUID, *, for_update: bool = False
+) -> VirtualKey | None:
+    """The tenant's key. ``for_update`` locks its row first: every change to
+    a key's pool (PATCH) and every bulk object move (``reassign_objects``)
+    takes this lock, so a move's reachability check cannot race a pool
+    change."""
+    q = select(VirtualKey).where(VirtualKey.tenant_id == tenant_id, VirtualKey.id == key_id)
+    if for_update:
+        q = q.with_for_update().execution_options(populate_existing=True)
+    return (await db.execute(q)).scalar_one_or_none()
 
 
 async def list_keys(db: AsyncSession, tenant_id: UUID) -> list[VirtualKey]:
@@ -984,59 +989,57 @@ async def reassign_objects(
         raise ValueError(f"match must be one of {', '.join(MATCHES)}")
     if from_key_id == to_key_id:
         raise ValueError("the target key must differ from the source key")
-    # Lock the target so its pool cannot change between the check and the
-    # move (PATCH writes the key row too).
-    target = (
-        await db.execute(
-            select(VirtualKey)
-            .where(VirtualKey.tenant_id == tenant_id, VirtualKey.id == to_key_id)
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
+    # Lock the target: PATCH takes the same lock before it changes a pool,
+    # so the pool read below holds until this transaction ends.
+    target = await find(db, tenant_id, to_key_id, for_update=True)
     if target is None:
         raise LookupError(str(to_key_id))
+    now = now or _utcnow()
     if status(target, now) != ACTIVE:
         raise ReassignRefused(f"the target key is {status(target, now)}")
-    creds = await pool(db, tenant_id, to_key_id)
+    # Only credentials the gateway would serve (not disabled, not expired).
+    creds = [
+        c
+        for c in await pool(db, tenant_id, to_key_id)
+        if c.disabled_at is None and (c.expires_at is None or c.expires_at > now)
+    ]
     cred_ids = {c.id for c in creds}
     providers = {(c.provider or "").lower() for c in creds}
-    rows = (
-        await db.execute(
-            select(VirtualKeyObject.credential_id, VirtualKeyObject.provider, func.count())
-            .where(
-                VirtualKeyObject.tenant_id == tenant_id,
-                VirtualKeyObject.virtual_key_id == from_key_id,
+    # Move and check in one statement (UPDATE ... RETURNING), inside a
+    # savepoint: rows recorded for the source while this runs are either
+    # moved and checked here or left with the source; never moved unchecked.
+    # Raising inside the block rolls the savepoint (and only it) back.
+    async with db.begin_nested():
+        moved = (
+            await db.execute(
+                update(VirtualKeyObject)
+                .where(
+                    VirtualKeyObject.tenant_id == tenant_id,
+                    VirtualKeyObject.virtual_key_id == from_key_id,
+                )
+                .values(virtual_key_id=to_key_id)
+                .returning(VirtualKeyObject.credential_id, VirtualKeyObject.provider)
+                .execution_options(synchronize_session=False)
             )
-            .group_by(VirtualKeyObject.credential_id, VirtualKeyObject.provider)
-        )
-    ).all()
-    unreachable = 0
-    for cred_id, provider, n in rows:
-        if match == MATCH_CREDENTIAL and cred_id is not None:
-            ok = cred_id in cred_ids
-        elif provider is not None:
-            ok = provider.lower() in providers
-        else:
-            # Recorded with neither (an admin assignment without provider).
-            ok = True
-        if not ok:
-            unreachable += n
-    if unreachable:
-        hint = " (or set match to provider)" if match == MATCH_CREDENTIAL else ""
-        raise ReassignRefused(
-            f"{unreachable} object(s) were made with credentials the target key's "
-            f"pool does not hold{hint}"
-        )
-    result = await db.execute(
-        update(VirtualKeyObject)
-        .where(
-            VirtualKeyObject.tenant_id == tenant_id,
-            VirtualKeyObject.virtual_key_id == from_key_id,
-        )
-        .values(virtual_key_id=to_key_id)
-        .execution_options(synchronize_session=False)
-    )
-    return result.rowcount or 0
+        ).all()
+        unreachable = 0
+        for cred_id, provider in moved:
+            if match == MATCH_CREDENTIAL and cred_id is not None:
+                ok = cred_id in cred_ids
+            elif provider is not None:
+                ok = provider.lower() in providers
+            else:
+                # Recorded with neither (an admin assignment without provider).
+                ok = True
+            if not ok:
+                unreachable += 1
+        if unreachable:
+            hint = " (or set match to provider)" if match == MATCH_CREDENTIAL else ""
+            raise ReassignRefused(
+                f"{unreachable} object(s) were made with credentials the target key's "
+                f"pool does not hold or does not serve{hint}"
+            )
+    return len(moved)
 
 
 def serialize_object(row: VirtualKeyObject) -> dict:
