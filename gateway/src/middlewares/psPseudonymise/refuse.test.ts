@@ -112,16 +112,36 @@ const pdf = {
 describe('unseen content in the middleware', () => {
   beforeEach(() => _resetSecurityEventsForTests());
 
-  test.each(CASES.filter(([, c]) => c.expected?.reason === 'unseen_content'))(
+  test.each(CASES.filter(([, c]) => c.expected !== null))(
     'refused before any upstream call: %s',
     async (_name, c) => {
       const { app, seen } = makeApp(ON);
-      const res = await post(app, PATHS[c.surface], { model: 'm', ...c.body });
+      const headers: Record<string, string> = {};
+      if (c.overrides)
+        headers['x-portkey-config'] = JSON.stringify({
+          targets: c.overrides.map((o: any) => ({ override_params: o })),
+        });
+      const res = await post(
+        app,
+        PATHS[c.surface],
+        { model: 'm', ...c.body },
+        headers
+      );
       expect(res.status).toBe(400);
       const err = ((await res.json()) as any).error;
       expect(err.code).toBe('pseudonymisation_unsupported');
       expect(err.message).toContain(c.expected.what);
       expect(seen.called).toBe(false);
+    }
+  );
+
+  test.each(CASES.filter(([, c]) => c.expected === null))(
+    'sent: %s',
+    async (_name, c) => {
+      const { app, seen } = makeApp(ON);
+      const res = await post(app, PATHS[c.surface], { model: 'm', ...c.body });
+      expect(res.status).toBe(200);
+      expect(seen.called).toBe(true);
     }
   );
 
@@ -195,6 +215,36 @@ describe('gateway configs that cannot be checked', () => {
     });
     expect(res.status).toBe(400);
     expect(seen.called).toBe(false);
+  });
+
+  // The handler camelCases config keys (src/utils.ts): any spelling that
+  // becomes overrideParams is merged over the body, so it is checked too.
+  test.each([
+    ['override_Params', { messages: [{ role: 'user', content: EMAIL }] }],
+    ['overrideParams', { messages: [{ role: 'user', content: EMAIL }] }],
+    ['override_Params', { tools: [{ type: 'web_search_preview' }] }],
+    ['override_Params', { previous_response_id: 'resp_1' }],
+    ['overrideParams', { cached_content: 'projects/p/cachedContents/c' }],
+  ])('%s spelling is refused: %j', async (key, op) => {
+    const header = JSON.stringify({
+      targets: [{ provider: 'openai', [key]: op }],
+    });
+    expect(configOverrideParams(header).length).toBeGreaterThan(0);
+    const { app, seen } = makeApp(ON);
+    const res = await post(app, '/v1/chat/completions', body, {
+      'x-portkey-config': header,
+    });
+    expect(res.status).toBe(400);
+    expect(seen.called).toBe(false);
+  });
+
+  test('the camelCased reading of override_Params is checked too', () => {
+    const header = JSON.stringify({
+      override_Params: { web_search_options: {}, user_id: 'u' },
+    });
+    const found = configOverrideParams(header);
+    expect(found).toContainEqual({ web_search_options: {}, user_id: 'u' });
+    expect(found).toContainEqual({ webSearchOptions: {}, userId: 'u' });
   });
 
   test('inline configs, blank headers and no config pass', async () => {

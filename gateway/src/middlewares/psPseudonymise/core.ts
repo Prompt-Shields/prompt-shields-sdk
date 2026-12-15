@@ -782,11 +782,60 @@ const UNSEEN_PART_TYPES = new Set([
 ]);
 // Anthropic document sources the walk reads (others are base64, url, file).
 const SEEN_DOCUMENT_SOURCES = new Set(['text', 'content']);
+// Document source types named in a refusal (any other is "unsupported":
+// the caller's string is never echoed).
+const NAMED_DOCUMENT_SOURCES = new Set(['base64', 'url', 'file']);
+// Image parts: providers send one whose media type is not an image (a PDF
+// as a data: URL, a gs:// URL, mime_type application/pdf ...) as a
+// document, so only a part shown to be an image is sent.
+const IMAGE_PART_TYPES = new Set(['image_url', 'input_image', 'image']);
+// Case-insensitive by explicit ASCII classes (no /i), so the SDK's Python
+// regexes match exactly the same strings.
+const IMAGE_EXTENSION =
+  /\.(?:[pP][nN][gG]|[jJ][pP][eE]?[gG]|[gG][iI][fF]|[wW][eE][bB][pP]|[bB][mM][pP]|[tT][iI][fF][fF]?|[hH][eE][iI][cC]|[hH][eE][iI][fF]|[aA][vV][iI][fF])$/;
+const IMAGE_TYPE = /^[iI][mM][aA][gG][eE]\//;
+const DATA_URL = /^[dD][aA][tT][aA]:/;
+const HTTP_URL = /^[hH][tT][tT][pP][sS]?:\/\/[^/?#]*/;
+
+const isImageType = (mime: unknown): boolean =>
+  typeof mime === 'string' && IMAGE_TYPE.test(mime);
+
+/**
+ * True when `url` (with an optional declared media type) is shown to be an
+ * image: a data: URL with an image/* type, or an http(s) URL whose path
+ * ends in an image extension; a declared type, when given, must be
+ * image/* too. gs:// and other URLs, and URLs without an image extension,
+ * are not. Kept identical to the SDK's `_url_is_image`.
+ */
+function urlIsImage(url: unknown, declared?: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  if (declared != null && !isImageType(declared)) return false;
+  if (DATA_URL.test(url)) return isImageType(url.slice(5).split(/[;,]/)[0]);
+  const host = HTTP_URL.exec(url);
+  if (!host) return false;
+  return IMAGE_EXTENSION.test(url.slice(host[0].length).split(/[?#]/)[0]);
+}
+
+/** True when an image part is shown to be an image (see urlIsImage). */
+function isImagePart(part: Record<string, any>): boolean {
+  if (part.type === 'image_url') {
+    const v = part.image_url;
+    return isObj(v) ? urlIsImage(v.url, v.mime_type) : urlIsImage(v);
+  }
+  if (part.type === 'input_image')
+    return part.file_id == null && urlIsImage(part.image_url);
+  const source = part.source; // Anthropic image
+  if (!isObj(source)) return false;
+  if (source.type === 'base64') return isImageType(source.media_type);
+  if (source.type === 'url') return urlIsImage(source.url, source.media_type);
+  return false;
+}
 
 /**
  * The first part in `content` (a part list) whose text the gateway cannot
- * see, described for a refusal message, or undefined. Images are not
- * counted (a default the owner may change: docs/guides/pseudonymisation).
+ * see, described for a refusal message, or undefined. Image parts count
+ * only when they are not shown to be images (isImagePart); real images are
+ * sent (a default the owner may change: docs/guides/pseudonymisation).
  * Nested tool_result / search_result content and `content` document
  * sources are checked too; nesting deeper than MAX_DEPTH counts as unseen.
  * Kept identical to the SDK's `_unseen_part` (refuse.v1.json).
@@ -799,11 +848,21 @@ function unseenPart(content: Json, depth: number): string | undefined {
     const type = part.type;
     if (typeof type === 'string' && UNSEEN_PART_TYPES.has(type))
       return `a part of type ${type}`;
+    if (
+      typeof type === 'string' &&
+      IMAGE_PART_TYPES.has(type) &&
+      !isImagePart(part)
+    )
+      return `a part of type ${type} not shown to be an image`;
     if (type === 'document') {
       const source = part.source;
       const kind = isObj(source) ? source.type : undefined;
       if (typeof kind !== 'string' || !SEEN_DOCUMENT_SOURCES.has(kind))
-        return `a document with a ${typeof kind === 'string' ? kind : 'missing'} source`;
+        return kind === undefined || kind === null
+          ? 'a document with a missing source'
+          : typeof kind === 'string' && NAMED_DOCUMENT_SOURCES.has(kind)
+            ? `a document with a ${kind} source`
+            : 'a document with an unsupported source';
       if (kind === 'content') {
         const found = unseenPart(source.content, depth + 1);
         if (found) return found;
@@ -821,6 +880,20 @@ function unseenPart(content: Json, depth: number): string | undefined {
 }
 
 /**
+ * A provider-specific request field with prompt text the walk does not
+ * read: Cohere RAG `documents` and Vertex AI `cached_content` /
+ * `cachedContent` (content held by the provider). Checked on the body and
+ * on each config override. Kept identical to the SDK's `_unwalked_field`.
+ */
+export function unwalkedField(o: Json): string | undefined {
+  if (!isObj(o)) return undefined;
+  if (o.documents != null) return 'a documents field';
+  for (const name of ['cached_content', 'cachedContent'])
+    if (o[name] != null) return `a ${name} field`;
+  return undefined;
+}
+
+/**
  * The first piece of content in a request `body` that the gateway cannot
  * see (a file id, URL or base64 document, file or audio part, or an
  * assistant `audio` reference held by the provider), described for a
@@ -834,6 +907,8 @@ export function unseenContent(
   body: Json
 ): string | undefined {
   if (!isObj(body)) return undefined;
+  const field = unwalkedField(body);
+  if (field) return field;
   if (surface === 'chat' || surface === 'messages') {
     for (const field of [body.system, body.prediction?.content]) {
       const found = unseenPart(field, 0);

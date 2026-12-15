@@ -101,6 +101,13 @@ def _client(**kwargs):
     ({"messages": [{"role": "user", "content": [{"type": "text", "text": EMAIL}, FILE]}]},
      "unseen_content"),
     ({"messages": [{"role": "user", "content": [PDF]}]}, "unseen_content"),
+    ({"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:application/pdf;base64,JVBERi0="}}]}]},
+     "unseen_content"),
+    ({"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "gs://bucket/a.png"}}]}]}, "unseen_content"),
+    ({"messages": [{"role": "user", "content": EMAIL}], "documents": [{"text": EMAIL}]},
+     "unseen_content"),
     ({"messages": [{"role": "user", "content": EMAIL}], "web_search_options": {}},
      "provider_side_tools"),
     ({"messages": [{"role": "user", "content": EMAIL}],
@@ -121,6 +128,10 @@ def test_client_refuses_before_sending(extra, reason):
     ({"system": EMAIL}, "config_override"),
     ({"tools": [{"type": "web_search_preview"}]}, "provider_side_tools"),
     ({"web_search_options": {}}, "provider_side_tools"),
+    ({"previous_response_id": "resp_1"}, "provider_state"),
+    ({"conversation": "conv_1"}, "provider_state"),
+    ({"documents": [{"text": EMAIL}]}, "unseen_content"),
+    ({"cached_content": "projects/p/cachedContents/c"}, "unseen_content"),
 ])
 def test_client_checks_extra_body(extra_body, reason):
     client = _client()

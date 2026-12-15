@@ -329,10 +329,10 @@ refuse the same request bodies, for the same reasons, in the same order:
 
 | Reason | Refused | Why |
 |---|---|---|
-| `provider_state` | Responses `previous_response_id` or `conversation` | Earlier turns are held by the provider, with placeholders minted by an earlier call |
+| `provider_state` | Responses `previous_response_id` or `conversation`; on any surface, the same fields in the gateway config's `override_params` or the SDK's `extra_body` | Earlier turns are held by the provider, with placeholders minted by an earlier call |
 | `provider_side_tools` | Anthropic `mcp_servers` and server tools, Responses hosted tools, Chat `web_search_options` (in the body or, at the gateway, in `override_params`) | What they fetch or compute reaches the model without passing through |
 | `token_input` | Completions and embeddings sent as token ids | The text they spell cannot be seen |
-| `unseen_content` | Chat `file` and `input_audio` parts, an assistant message's `audio` reference; Anthropic `document` blocks with a `base64`, `url` or `file` source (also inside `tool_result`, `content` documents and `system`), `container_upload` blocks; Responses `input_file` and `input_audio` parts (also in tool outputs and `prompt.variables`) and `item_reference` items; part lists nested more than 64 deep | The provider reads the file, URL or base64 data itself |
+| `unseen_content` | Chat `file` and `input_audio` parts, an assistant message's `audio` reference; Anthropic `document` blocks with a `base64`, `url` or `file` source (also inside `tool_result`, `content` documents and `system`), `container_upload` blocks; Responses `input_file` and `input_audio` parts (also in tool outputs and `prompt.variables`) and `item_reference` items; image parts not shown to be images (below); part lists nested more than 64 deep; Cohere `documents` and Vertex AI `cached_content` / `cachedContent`, in the body or in overrides | The provider reads the file, URL, base64 data or cached content itself, or the field is not walked |
 
 `schemas/pseudonymisation/refuse.v1.json` holds shared cases that the SDK
 and the gateway both run. `unsupported_reason(request, surface="chat")` in
@@ -349,15 +349,31 @@ the request unreplaced. They also check it for provider-side tools.
 `pseudonymise()` and `Pseudonymisation()` refuse nothing: they pseudonymise
 the messages you give them.
 
-**Images are not refused.** Chat `image_url`, Anthropic `image` blocks (any
-source) and Responses `input_image` parts are sent as they are, with the
-text around them pseudonymised. Text inside an image is not seen. It is not
-replaced, and placeholder-shaped text in it is not reserved. This default
-keeps vision calls working, and the owner may change it. Embeddings image
-and video inputs are sent as they are too.
+**Images are sent when they are shown to be images.** Providers treat an
+image part whose media type is not an image as a document: a PDF as a
+`data:application/pdf` URL, a `gs://` URL, or a URL with
+`mime_type: application/pdf` goes to Gemini, Vertex AI, Bedrock or Anthropic
+as a PDF. So Chat `image_url`, Responses `input_image` and Anthropic `image`
+parts, including those inside tool results and Responses tool outputs, are
+sent only when:
 
-Unknown part types are not refused. A new provider part type that refers to
-a file would be sent as it is until it is added here.
+- a `data:` URL has an `image/*` type;
+- an `http(s)` URL's path ends in an image extension (`.png`, `.jpg`,
+  `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tif`, `.tiff`, `.heic`, `.heif`, `.avif`);
+- an Anthropic base64 source has an `image/*` `media_type`;
+- and a declared `mime_type` / `media_type`, when given, is `image/*` too.
+
+Anything else is refused (`unseen_content`): `gs://` URLs, URLs without an
+image extension, and images by file id (`input_image.file_id`, Anthropic
+`file` sources), whose media type cannot be seen. Real images are sent with
+the text around them pseudonymised. Text inside an image is not seen: it is
+not replaced, and placeholder-shaped text in it is not reserved. This
+default keeps vision calls working, and the owner may change it to refuse
+every image. Embeddings image and video inputs are sent as they are.
+
+Unknown part types and unknown top-level fields are not refused. A new
+provider part type or field that carries a file or text would be sent as
+it is until it is added here.
 
 ## Passthrough mode: what is and is not protected
 
@@ -479,7 +495,7 @@ are numbered per call, so they do not identify a person across calls.
   numbered from 1 in each call, so such content could contain one that
   matches a placeholder this call minted, and the model's echo of it would
   be restored to the caller's value. In refuse mode the SDK and the gateway
-  refuse those calls, except images
+  refuse those calls, except real images
   ([What refuse mode refuses](#what-refuse-mode-refuses)); in passthrough
   mode they are sent.
 - **The answer is restored for whoever reads it.** Restored output can hold

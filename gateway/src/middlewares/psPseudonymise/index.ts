@@ -74,7 +74,9 @@ import {
   Surface,
   hasTokenInput,
   unseenContent,
+  unwalkedField,
 } from './core';
+import { convertKeysToCamelCase } from '../../utils';
 import { restoreSSE } from './stream';
 
 /** Response header: how many distinct values were replaced (a count only). */
@@ -166,6 +168,10 @@ const PROMPT_FIELDS = [
   'suffix',
 ];
 
+// The handler's key conversion (src/utils.ts convertKeysToCamelCase).
+const toCamelCase = (key: string) =>
+  key.replace(/(_\w)/g, (m) => m[1].toUpperCase());
+
 // Deeper than this, a config is not walked (and is refused in refuse mode).
 const MAX_CONFIG_DEPTH = 32;
 
@@ -184,9 +190,15 @@ function walkConfig(config: unknown): {
       continue;
     }
     if (!Array.isArray(node)) {
-      for (const key of ['override_params', 'overrideParams']) {
-        const op = (node as Record<string, any>)[key];
-        if (isObj(op)) found.push(op);
+      for (const [key, op] of Object.entries(node)) {
+        // The handler camelCases config keys (src/utils.ts), so
+        // `override_Params` also becomes overrideParams, and, not being the
+        // preserved `override_params`, has its own keys camelCased too.
+        // Both readings are checked and reserved.
+        if (!isObj(op)) continue;
+        if (key === 'override_params') found.push(op);
+        else if (toCamelCase(key) === 'overrideParams')
+          found.push(op, convertKeysToCamelCase(op));
       }
     }
     for (const v of Object.values(node)) stack.push([v, depth + 1]);
@@ -277,6 +289,13 @@ export function providerSideTool(body: unknown): string | undefined {
   return undefined;
 }
 
+/** True when `o` continues provider-held state (Responses). */
+const hasProviderState = (o: Record<string, any>) =>
+  isObj(o) &&
+  (o.previous_response_id != null ||
+    o.previousResponseId != null ||
+    o.conversation != null);
+
 /** Why a request body cannot be pseudonymised in refuse mode. */
 export interface BodyRefusal {
   reason: PseudonymisationRefusal;
@@ -297,9 +316,11 @@ export function bodyRefusal(
   overrides: Record<string, any>[] = []
 ): BodyRefusal | undefined {
   if (!isObj(body)) return undefined;
+  // An override continues provider state on any surface (it is merged in
+  // after pseudonymisation); the body only on Responses.
   if (
-    surface === 'responses' &&
-    (body.previous_response_id != null || body.conversation != null)
+    (surface === 'responses' && hasProviderState(body)) ||
+    overrides.some(hasProviderState)
   )
     return {
       reason: 'provider_state',
@@ -319,7 +340,9 @@ export function bodyRefusal(
       reason: 'token_input',
       message: 'a token-id prompt or input cannot be pseudonymised; send text',
     };
-  const unseen = unseenContent(surface, body);
+  const unseen =
+    unseenContent(surface, body) ??
+    overrides.map(unwalkedField).find((f) => f !== undefined);
   if (unseen)
     return {
       reason: 'unseen_content',

@@ -40,6 +40,254 @@
    "expected": null
   },
   {
+   "name": "chat: a PDF data URL sent as image_url",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:application/pdf;base64,JVBERi0="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: a gs:// URL sent as image_url",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "gs://bucket/a.png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: an image_url with mime_type application/pdf",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/a.png",
+         "mime_type": "application/pdf"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: an image_url without an image extension",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/a.pdf?x=.png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: an image_url with a host only",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: image data URLs and image URLs with a query are not refused",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw=="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "HTTPS://example.com/a/B.JPEG?size=2#f",
+         "mime_type": "image/jpeg"
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": "https://example.com/c.webp"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "chat: an image_url without a URL",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {}
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: previous_response_id in override_params",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "overrides": [
+    {
+     "previous_response_id": "resp_1"
+    }
+   ],
+   "expected": {
+    "reason": "provider_state",
+    "what": "previous_response_id or conversation"
+   }
+  },
+  {
+   "name": "chat: a Cohere documents field",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "documents": [
+     {
+      "text": "kari@example.no"
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a documents field"
+   }
+  },
+  {
+   "name": "chat: a Vertex AI cached_content field",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "cached_content": "projects/p/cachedContents/c"
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a cached_content field"
+   }
+  },
+  {
+   "name": "chat: cachedContent in override_params",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "overrides": [
+    {
+     "cachedContent": "projects/p/cachedContents/c"
+    }
+   ],
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a cachedContent field"
+   }
+  },
+  {
    "name": "chat: a file part by id",
    "surface": "chat",
    "body": {
@@ -358,7 +606,7 @@
    "expected": null
   },
   {
-   "name": "messages: images by base64, URL or file id are not refused",
+   "name": "messages: images by base64 or image URL are not refused",
    "surface": "messages",
    "body": {
     "messages": [
@@ -379,7 +627,21 @@
          "type": "url",
          "url": "https://example.com/a.png"
         }
-       },
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "messages: an image by file id (media type unknown)",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
        {
         "type": "image",
         "source": {
@@ -391,7 +653,136 @@
      }
     ]
    },
-   "expected": null
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image not shown to be an image"
+   }
+  },
+  {
+   "name": "messages: a PDF sent as an image",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image",
+        "source": {
+         "type": "base64",
+         "media_type": "application/pdf",
+         "data": "JVBERi0="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image not shown to be an image"
+   }
+  },
+  {
+   "name": "messages: an image URL without an image extension",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image",
+        "source": {
+         "type": "url",
+         "url": "https://example.com/report"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image not shown to be an image"
+   }
+  },
+  {
+   "name": "messages: a PDF image inside a tool_result",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": [
+         {
+          "type": "image",
+          "source": {
+           "type": "base64",
+           "media_type": "application/pdf",
+           "data": "JVBERi0="
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image not shown to be an image"
+   }
+  },
+  {
+   "name": "messages: a document source type is never echoed",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "document",
+        "source": {
+         "type": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a document with an unsupported source"
+   }
+  },
+  {
+   "name": "messages: a non-string document source type",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "document",
+        "source": {
+         "type": 7
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a document with an unsupported source"
+   }
   },
   {
    "name": "messages: a URL document inside a tool_result",
@@ -1071,7 +1462,7 @@
    }
   },
   {
-   "name": "responses: an input_image by file id is not refused",
+   "name": "responses: an input_image by file id (media type unknown)",
    "surface": "responses",
    "body": {
     "input": [
@@ -1086,7 +1477,88 @@
      }
     ]
    },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type input_image not shown to be an image"
+   }
+  },
+  {
+   "name": "responses: an input_image with an image URL is not refused",
+   "surface": "responses",
+   "body": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_image",
+        "image_url": "https://example.com/a.png",
+        "detail": "auto"
+       }
+      ]
+     }
+    ]
+   },
    "expected": null
+  },
+  {
+   "name": "responses: a PDF data URL sent as input_image",
+   "surface": "responses",
+   "body": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_image",
+        "image_url": "data:application/pdf;base64,JVBERi0="
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type input_image not shown to be an image"
+   }
+  },
+  {
+   "name": "responses: a PDF input_image in a function_call_output",
+   "surface": "responses",
+   "body": {
+    "input": [
+     {
+      "type": "function_call_output",
+      "call_id": "c1",
+      "output": [
+       {
+        "type": "input_image",
+        "image_url": "gs://bucket/a.pdf"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type input_image not shown to be an image"
+   }
+  },
+  {
+   "name": "responses: conversation in override_params",
+   "surface": "responses",
+   "body": {
+    "input": "hi"
+   },
+   "overrides": [
+    {
+     "conversation": "conv_1"
+    }
+   ],
+   "expected": {
+    "reason": "provider_state",
+    "what": "previous_response_id or conversation"
+   }
   },
   {
    "name": "responses: an input_file in a function_call_output",

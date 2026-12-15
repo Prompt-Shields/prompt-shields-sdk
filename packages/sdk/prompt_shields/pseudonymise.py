@@ -514,6 +514,83 @@ _UNSEEN_PART_TYPES = frozenset({
     "file", "input_file", "input_audio", "container_upload", "item_reference",
 })
 _SEEN_DOCUMENT_SOURCES = frozenset({"text", "content"})
+#: Document source types named in a refusal; any other is "unsupported" (the
+#: caller's string is never echoed).
+_NAMED_DOCUMENT_SOURCES = frozenset({"base64", "url", "file"})
+#: Image parts: providers send one whose media type is not an image (a PDF as
+#: a data: URL, a gs:// URL, mime_type application/pdf ...) as a document, so
+#: only a part shown to be an image is sent (the gateway's IMAGE_PART_TYPES).
+_IMAGE_PART_TYPES = frozenset({"image_url", "input_image", "image"})
+# Explicit ASCII classes, not re.I, to match exactly what the gateway's
+# JavaScript regexes match.
+_IMAGE_EXTENSION = re.compile(
+    r"\.(?:[pP][nN][gG]|[jJ][pP][eE]?[gG]|[gG][iI][fF]|[wW][eE][bB][pP]|[bB][mM][pP]"
+    r"|[tT][iI][fF][fF]?|[hH][eE][iI][cC]|[hH][eE][iI][fF]|[aA][vV][iI][fF])\Z"
+)
+_IMAGE_TYPE = re.compile(r"[iI][mM][aA][gG][eE]/")
+_DATA_URL = re.compile(r"[dD][aA][tT][aA]:")
+_HTTP_URL = re.compile(r"[hH][tT][tT][pP][sS]?://[^/?#]*")
+
+
+def _is_image_type(mime: Any) -> bool:
+    return isinstance(mime, str) and _IMAGE_TYPE.match(mime) is not None
+
+
+def _url_is_image(url: Any, declared: Any = None) -> bool:
+    """True when ``url`` (with an optional declared media type) is shown to be
+    an image; the gateway's ``urlIsImage``."""
+    if not isinstance(url, str):
+        return False
+    if declared is not None and not _is_image_type(declared):
+        return False
+    if _DATA_URL.match(url):
+        return _is_image_type(re.split(r"[;,]", url[5:])[0])
+    host = _HTTP_URL.match(url)
+    if host is None:
+        return False
+    return _IMAGE_EXTENSION.search(re.split(r"[?#]", url[host.end():])[0]) is not None
+
+
+def _is_image_part(part: Mapping) -> bool:
+    kind = part.get("type")
+    if kind == "image_url":
+        value = part.get("image_url")
+        inner = _mapping(value)
+        if inner is not None:
+            return _url_is_image(inner.get("url"), inner.get("mime_type"))
+        return _url_is_image(value)
+    if kind == "input_image":
+        return part.get("file_id") is None and _url_is_image(part.get("image_url"))
+    source = _mapping(part.get("source"))  # Anthropic image
+    if source is None:
+        return False
+    if source.get("type") == "base64":
+        return _is_image_type(source.get("media_type"))
+    if source.get("type") == "url":
+        return _url_is_image(source.get("url"), source.get("media_type"))
+    return False
+
+
+def _unwalked_field(value: Any) -> str | None:
+    """Cohere RAG ``documents`` and Vertex AI ``cached_content`` /
+    ``cachedContent``: prompt text the walk does not read (the gateway's
+    ``unwalkedField``)."""
+    o = _mapping(value)
+    if o is None:
+        return None
+    if o.get("documents") is not None:
+        return "a documents field"
+    for name in ("cached_content", "cachedContent"):
+        if o.get(name) is not None:
+            return f"a {name} field"
+    return None
+
+
+def _has_provider_state(value: Any) -> bool:
+    o = _mapping(value)
+    return o is not None and any(
+        o.get(name) is not None
+        for name in ("previous_response_id", "previousResponseId", "conversation"))
 #: Part lists nested deeper than this count as unseen (the gateway's MAX_DEPTH).
 _MAX_DEPTH = 64
 
@@ -558,7 +635,8 @@ def _has_token_input(surface: str, body: Mapping) -> bool:
 
 def _unseen_part(content: Any, depth: int) -> str | None:
     """The first part in a part list whose text cannot be seen, described,
-    or None. Images are not counted. Kept identical to the gateway's
+    or None. Image parts count only when not shown to be images
+    (``_is_image_part``). Kept identical to the gateway's
     ``unseenPart`` (core.ts)."""
     if not isinstance(content, (list, tuple)):
         return None
@@ -571,11 +649,17 @@ def _unseen_part(content: Any, depth: int) -> str | None:
         kind = part.get("type")
         if isinstance(kind, str) and kind in _UNSEEN_PART_TYPES:
             return f"a part of type {kind}"
+        if isinstance(kind, str) and kind in _IMAGE_PART_TYPES and not _is_image_part(part):
+            return f"a part of type {kind} not shown to be an image"
         if kind == "document":
             source = _mapping(part.get("source"))
             src = source.get("type") if source is not None else None
             if not isinstance(src, str) or src not in _SEEN_DOCUMENT_SOURCES:
-                return f"a document with a {src if isinstance(src, str) else 'missing'} source"
+                if src is None:
+                    return "a document with a missing source"
+                if isinstance(src, str) and src in _NAMED_DOCUMENT_SOURCES:
+                    return f"a document with a {src} source"
+                return "a document with an unsupported source"
             if src == "content":
                 found = _unseen_part(source.get("content"), depth + 1)
                 if found:
@@ -588,6 +672,9 @@ def _unseen_part(content: Any, depth: int) -> str | None:
 
 
 def _unseen_content(surface: str, body: Mapping) -> str | None:
+    field = _unwalked_field(body)
+    if field is not None:
+        return field
     if surface in ("chat", "messages"):
         prediction = _mapping(body.get("prediction"))
         for field in (body.get("system"),
@@ -643,8 +730,11 @@ _UNSUPPORTED_MESSAGES = {
 
 def _unsupported(body: Mapping, surface: str, overrides: Iterable[Any]) -> tuple[str, str] | None:
     """``(reason, what)``: the gateway's ``bodyRefusal`` reasons, in its order."""
-    if surface == "responses" and (body.get("previous_response_id") is not None
-                                   or body.get("conversation") is not None):
+    overrides = [o for o in overrides if _mapping(o) is not None]
+    # An override continues provider state on any surface (it is merged in
+    # after pseudonymisation); the body only on Responses.
+    if ((surface == "responses" and _has_provider_state(body))
+            or any(_has_provider_state(o) for o in overrides)):
         return "provider_state", "previous_response_id or conversation"
     for source in (body, *overrides):
         tool = _provider_side_tool(source)
@@ -653,6 +743,8 @@ def _unsupported(body: Mapping, surface: str, overrides: Iterable[Any]) -> tuple
     if _has_token_input(surface, body):
         return "token_input", "a token-id prompt or input"
     unseen = _unseen_content(surface, body)
+    if unseen is None:
+        unseen = next((f for f in map(_unwalked_field, overrides) if f is not None), None)
     if unseen is not None:
         return "unseen_content", unseen
     return None
@@ -677,7 +769,11 @@ def unsupported_reason(request: Any, *, surface: str = "chat",
       parts, Anthropic ``container_upload`` blocks, Responses
       ``item_reference`` items and assistant ``audio`` references, whose
       text the provider reads but the SDK never sees, and
-      part lists nested more than 64 deep. Images are not counted.
+      part lists nested more than 64 deep, image parts not shown to be images
+      (an ``image/*`` data URL or media type, or an http(s) URL with an image
+      extension), and Cohere ``documents`` / Vertex AI ``cached_content``.
+      Provider state, unwalked fields and provider-side tools are checked on
+      ``overrides`` too.
     """
     if surface not in SURFACES:
         raise ValueError(f"surface must be one of {SURFACES}, got {surface!r}")
