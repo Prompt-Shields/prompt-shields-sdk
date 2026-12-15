@@ -51,8 +51,9 @@ Caching. The setting and each key's ``(tags, allow_caller_tags)`` are cached
 per process for ``PS_VIRTUAL_KEY_TAG_RESTAMP_CACHE_SECONDS`` (default 30,
 the gateways' own resolution cache; 0 disables), unknown ids included, so a
 batch costs at most one query for the keys it names that are not cached.
-Keys are cached per tenant, at most ``MAX_CACHED_KEYS_PER_TENANT`` each and
-``MAX_CACHED_TENANTS`` tenants; past either, the least recently used entry
+Keys are cached per tenant, at most ``MAX_CACHED_KEYS_PER_TENANT`` each,
+``MAX_CACHED_TENANTS`` tenants and ``MAX_CACHED_KEYS`` keys in all; past
+any of them, the least recently used entry
 is dropped (one at a time), so one tenant cannot flush another's cache.
 """
 
@@ -85,6 +86,9 @@ FAILED = "virtual_key_id:restamp_failed"
 MAX_LOOKUP_IDS = 1000
 MAX_CACHED_TENANTS = 10_000
 MAX_CACHED_KEYS_PER_TENANT = 1000
+# Keys cached in all, across tenants: past it, the least recently used
+# tenant's least recently used key goes first.
+MAX_CACHED_KEYS = 50_000
 
 logger = logging.getLogger("collector.virtual_key_tag_restamp")
 
@@ -135,6 +139,8 @@ _setting_cache: OrderedDict[UUID, tuple[float, bool]] = OrderedDict()
 _key_cache: OrderedDict[UUID, OrderedDict[UUID, tuple[float, PinnedTags | None]]] = (
     OrderedDict()
 )
+# Entries in all the tenants' key caches (kept in step by every change).
+_key_count = 0
 
 
 def settings_errors(value: Any) -> list[str]:
@@ -151,12 +157,14 @@ def enabled_from(tenant_settings: Mapping[str, Any] | None) -> bool:
 
 def invalidate(tenant_id: UUID | None = None) -> None:
     """Drop this process's cached setting and keys for one tenant, or all."""
+    global _key_count
     if tenant_id is None:
         _setting_cache.clear()
         _key_cache.clear()
+        _key_count = 0
         return
     _setting_cache.pop(tenant_id, None)
-    _key_cache.pop(tenant_id, None)
+    _key_count -= len(_key_cache.pop(tenant_id, None) or ())
 
 
 def _ttl() -> int:
@@ -184,14 +192,42 @@ def _put(cache: OrderedDict, key, value, now: float, cap: int) -> None:
 
 
 def _tenant_keys(tenant_id: UUID) -> OrderedDict:
+    global _key_count
     keys = _key_cache.get(tenant_id)
     if keys is None:
         keys = _key_cache[tenant_id] = OrderedDict()
         while len(_key_cache) > MAX_CACHED_TENANTS:
-            _key_cache.popitem(last=False)
+            _key_count -= len(_key_cache.popitem(last=False)[1])
     else:
         _key_cache.move_to_end(tenant_id)
     return keys
+
+
+def _put_key(
+    tenant_id: UUID, keys: OrderedDict, key_id: UUID, value, now: float
+) -> None:
+    """Cache one key for its tenant within the per-tenant and global caps,
+    dropping least recently used entries one at a time."""
+    global _key_count
+    ttl = _ttl()
+    if ttl <= 0:
+        return
+    if key_id not in keys:
+        _key_count += 1
+    keys[key_id] = (now + ttl, value)
+    keys.move_to_end(key_id)
+    while len(keys) > MAX_CACHED_KEYS_PER_TENANT:
+        keys.popitem(last=False)
+        _key_count -= 1
+    while _key_count > MAX_CACHED_KEYS and _key_cache:
+        oldest_tenant, oldest = next(iter(_key_cache.items()))
+        if oldest:
+            oldest.popitem(last=False)
+            _key_count -= 1
+        if not oldest and oldest_tenant != tenant_id:
+            del _key_cache[oldest_tenant]
+        elif not oldest:
+            break
 
 
 async def _read(db, stmt):
@@ -244,7 +280,7 @@ async def _pinned(
         }
         for key_id in missing:
             out[key_id] = found.get(key_id)
-            _put(cached, key_id, out[key_id], now, MAX_CACHED_KEYS_PER_TENANT)
+            _put_key(tenant_id, cached, key_id, out[key_id], now)
     return out
 
 

@@ -277,3 +277,39 @@ def test_virtual_key_id_is_lenient_and_reported_when_invalid():
     for bad in ("vk-1", 7, "x" * 100, {"id": str(KEY)}):
         assert IngestEvent(vendor="x", virtual_key_id=bad).virtual_key_id is None
     assert "virtual_key_id" in REPORTED_FIELDS
+
+
+def _total():
+    return sum(len(k) for k in rs._key_cache.values())
+
+
+async def test_key_cache_has_a_global_cap(monkeypatch):
+    monkeypatch.setattr(rs, "MAX_CACHED_KEYS", 3)
+    monkeypatch.setattr(rs, "MAX_CACHED_KEYS_PER_TENANT", 10)
+    a1, a2, b1, b2, c1 = (uuid.uuid4() for _ in range(5))
+    ta, tb, tc = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    db = FakeDB(True, {})
+    await rs.restamp(db, ta, [ev(a1), ev(a2)], trusted=True)
+    await rs.restamp(db, tb, [ev(b1), ev(b2)], trusted=True)
+    # Past 3 in all, the least recently used tenant's oldest key went.
+    assert list(rs._key_cache[ta]) == [a2]
+    assert list(rs._key_cache[tb]) == [b1, b2]
+    assert rs._key_count == _total() == 3
+    await rs.restamp(db, tc, [ev(c1)], trusted=True)
+    # Tenant A emptied and dropped; B and C fill the cap.
+    assert ta not in rs._key_cache
+    assert rs._key_count == _total() == 3
+    rs.invalidate(tb)
+    assert rs._key_count == _total() == 1
+    rs.invalidate()
+    assert rs._key_count == 0 and rs._key_cache == {}
+
+
+async def test_global_count_follows_tenant_eviction(monkeypatch):
+    monkeypatch.setattr(rs, "MAX_CACHED_TENANTS", 1)
+    db = FakeDB(True, {})
+    await rs.restamp(
+        db, uuid.uuid4(), [ev(uuid.uuid4()), ev(uuid.uuid4())], trusted=True
+    )
+    await rs.restamp(db, uuid.uuid4(), [ev(uuid.uuid4())], trusted=True)
+    assert len(rs._key_cache) == 1 and rs._key_count == _total() == 1
