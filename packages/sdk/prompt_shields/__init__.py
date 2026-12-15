@@ -111,7 +111,9 @@ from prompt_shields.pricing import estimate_cost, estimate_unit_cost
 from prompt_shields.pseudonymise import (
     Pseudonymisation,
     PseudonymisationError,
+    PseudonymisationRefused,
     pseudonymise,
+    unsupported_reason,
 )
 from prompt_shields.route_policy import PolicyViolation
 from prompt_shields.router import (
@@ -159,6 +161,7 @@ __all__ = [
     "PolicyViolation",
     "Pseudonymisation",
     "PseudonymisationError",
+    "PseudonymisationRefused",
     "Quality",
     "RedisBudgetStore",
     "RouteHint",
@@ -190,4 +193,5 @@ __all__ = [
     "shutdown_otlp",
     "suppress_instrumentation",
     "uninstrument",
+    "unsupported_reason",
 ]

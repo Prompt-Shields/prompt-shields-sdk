@@ -19,8 +19,12 @@
  * Responses calls that continue provider-side state
  * (`previous_response_id`, `conversation`: the provider would hold
  * placeholders minted by an earlier request, so a placeholder could be
- * restored to another request's value). `passthrough` sends those as they
- * are (Responses calls with provider state are pseudonymised anyway).
+ * restored to another request's value), plus provider-side tools, content
+ * the gateway cannot see (file-id, URL and base64 documents and files,
+ * audio; images are sent) and gateway configs it cannot check (saved config
+ * ids): see bodyRefusal and configUnresolved in ./index.ts. `passthrough`
+ * sends those as they are (Responses calls with provider state are
+ * pseudonymised anyway).
  */
 import { ENTITY_CATEGORIES } from '../router/pii';
 
