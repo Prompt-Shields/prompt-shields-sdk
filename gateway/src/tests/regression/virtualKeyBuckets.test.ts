@@ -602,7 +602,12 @@ describe('batch output and fine-tunes (pinned with object isolation on or off)',
     post(
       app,
       '/v1/fine_tuning/jobs',
-      { model: 'base-model', suffix: 'tuned', ...body },
+      {
+        // A foundation model id: not a custom-model reference (#464).
+        model: 'amazon.titan-text-lite-v1',
+        suffix: 'tuned',
+        ...body,
+      },
       as(KEY_A, headers)
     );
 
