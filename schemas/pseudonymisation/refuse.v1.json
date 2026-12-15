@@ -1,0 +1,2074 @@
+{
+ "description": "Shared vectors for the requests pseudonymisation refuses in refuse mode (#36). Generated from unsupported_reason in packages/sdk/prompt_shields/pseudonymise.py; the SDK (packages/sdk/tests/test_pseudonymise_refuse.py) and the gateway (bodyRefusal, gateway/src/middlewares/psPseudonymise/refuse.test.ts) must both give every expected reason, and a message that contains expected.what. expected null: not refused.",
+ "version": 1,
+ "cases": [
+  {
+   "name": "chat: plain text",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Mail kari@example.no"
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "chat: an image is not refused (default)",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "what is this?"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/a.png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "chat: a PDF data URL sent as image_url",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:application/pdf;base64,JVBERi0="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: a gs:// URL sent as image_url",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "gs://bucket/a.png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: an image_url with mime_type application/pdf",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/a.png",
+         "mime_type": "application/pdf"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: an image_url without an image extension",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/a.pdf?x=.png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: an image_url with a host only",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: image data URLs and image URLs with a query are not refused",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/png;base64,iVBORw=="
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "HTTPS://example.com/a/B.JPEG?size=2#f",
+         "mime_type": "Image/JPEG"
+        }
+       },
+       {
+        "type": "image_url",
+        "image_url": "https://example.com/c.webp"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "chat: data:image/pdf (Bedrock: a pdf document)",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/pdf;base64,JVBERi0="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: data:image/txt",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/txt;base64,a2FyaQ=="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: a declared mime_type image/csv",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/a.png",
+         "mime_type": "image/csv"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: a raster data URL type in upper case is an image",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:IMAGE/PNG;base64,iVBORw=="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "chat: an image URL whose query names another extension",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/doc.png?x=.pdf"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: an image URL whose fragment names another extension",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/doc.png#.pdf"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: an image URL with a query and a declared raster type",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://cdn.example.com/a.png?w=200",
+         "mime_type": "image/png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "chat: a Gemini googleSearch function tool",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "googleSearch",
+       "parameters": {}
+      }
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "a googleSearch tool"
+   }
+  },
+  {
+   "name": "chat: a Gemini google_search_retrieval function tool in override_params",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "overrides": [
+    {
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "google_search_retrieval"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "a google_search_retrieval tool"
+   }
+  },
+  {
+   "name": "messages: an Anthropic-shaped tool named computer_use",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     {
+      "name": "computer_use",
+      "input_schema": {
+       "type": "object"
+      }
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "a computer_use tool"
+   }
+  },
+  {
+   "name": "responses: a flat function tool named googleMaps",
+   "surface": "responses",
+   "body": {
+    "input": "hi",
+    "tools": [
+     {
+      "type": "function",
+      "name": "googleMaps",
+      "parameters": {}
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "a googleMaps tool"
+   }
+  },
+  {
+   "name": "chat: a tool type is never echoed whole",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     {
+      "type": "web_searchxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "a web_search tool"
+   }
+  },
+  {
+   "name": "chat: an OpenRouter :online model",
+   "surface": "chat",
+   "body": {
+    "model": "openai/gpt-4o:online",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "an :online model"
+   }
+  },
+  {
+   "name": "chat: an :online model in override_params",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "overrides": [
+    {
+     "model": "anthropic/claude-sonnet-4:online"
+    }
+   ],
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "an :online model"
+   }
+  },
+  {
+   "name": "chat: an :online model in an OpenRouter models list",
+   "surface": "chat",
+   "body": {
+    "model": "openai/gpt-4o",
+    "models": [
+     "mistralai/mistral-small",
+     "openai/gpt-4o:online"
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "an :online model"
+   }
+  },
+  {
+   "name": "chat: an :online model in a models list in override_params",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "overrides": [
+    {
+     "models": [
+      "openai/gpt-4o:online"
+     ]
+    }
+   ],
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "an :online model"
+   }
+  },
+  {
+   "name": "chat: a models list without :online",
+   "surface": "chat",
+   "body": {
+    "model": "openai/gpt-4o",
+    "models": [
+     "mistralai/mistral-small",
+     7
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "chat: an image_url without a URL",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {}
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: previous_response_id in override_params",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "overrides": [
+    {
+     "previous_response_id": "resp_1"
+    }
+   ],
+   "expected": {
+    "reason": "provider_state",
+    "what": "previous_response_id or conversation"
+   }
+  },
+  {
+   "name": "chat: a Cohere documents field",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "documents": [
+     {
+      "text": "kari@example.no"
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a documents field"
+   }
+  },
+  {
+   "name": "chat: a Vertex AI cached_content field",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "cached_content": "projects/p/cachedContents/c"
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a cached_content field"
+   }
+  },
+  {
+   "name": "chat: cachedContent in override_params",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "overrides": [
+    {
+     "cachedContent": "projects/p/cachedContents/c"
+    }
+   ],
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a cachedContent field"
+   }
+  },
+  {
+   "name": "chat: a file part by id",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "file",
+        "file": {
+         "file_id": "file-abc"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type file"
+   }
+  },
+  {
+   "name": "chat: a base64 file part (PDF)",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "file",
+        "file": {
+         "filename": "a.pdf",
+         "file_data": "data:application/pdf;base64,JVBERi0="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type file"
+   }
+  },
+  {
+   "name": "chat: an input_audio part",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_audio",
+        "input_audio": {
+         "data": "UklGRg==",
+         "format": "wav"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type input_audio"
+   }
+  },
+  {
+   "name": "chat: an assistant audio reference",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     },
+     {
+      "role": "assistant",
+      "audio": {
+       "id": "audio_abc"
+      }
+     },
+     {
+      "role": "user",
+      "content": "again"
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "an assistant audio reference"
+   }
+  },
+  {
+   "name": "chat: web_search_options comes first",
+   "surface": "chat",
+   "body": {
+    "web_search_options": {},
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "file",
+        "file": {
+         "file_id": "file-abc"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "web_search_options"
+   }
+  },
+  {
+   "name": "chat: a provider-side tool in override_params",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "overrides": [
+    {
+     "tools": [
+      {
+       "type": "web_search_preview"
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "a web_search tool"
+   }
+  },
+  {
+   "name": "chat: a function tool is not refused",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "f",
+       "parameters": {}
+      }
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "messages: a base64 document (PDF)",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "document",
+        "source": {
+         "type": "base64",
+         "media_type": "application/pdf",
+         "data": "JVBERi0="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a document with a base64 source"
+   }
+  },
+  {
+   "name": "messages: a URL document",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "document",
+        "source": {
+         "type": "url",
+         "url": "https://example.com/a.pdf"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a document with a url source"
+   }
+  },
+  {
+   "name": "messages: a file-id document",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "document",
+        "source": {
+         "type": "file",
+         "file_id": "file_abc"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a document with a file source"
+   }
+  },
+  {
+   "name": "messages: a document without a source",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "document",
+        "title": "x"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a document with a missing source"
+   }
+  },
+  {
+   "name": "messages: a text document is pseudonymised, not refused",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "document",
+        "source": {
+         "type": "text",
+         "media_type": "text/plain",
+         "data": "kari@example.no"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "messages: a content document with an image",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "document",
+        "source": {
+         "type": "content",
+         "content": [
+          {
+           "type": "text",
+           "text": "a"
+          },
+          {
+           "type": "image",
+           "source": {
+            "type": "base64",
+            "media_type": "image/png",
+            "data": "iVBORw=="
+           }
+          }
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "messages: images by base64 or image URL are not refused",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image",
+        "source": {
+         "type": "base64",
+         "media_type": "image/png",
+         "data": "iVBORw=="
+        }
+       },
+       {
+        "type": "image",
+        "source": {
+         "type": "url",
+         "url": "https://example.com/a.png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "messages: an image by file id (media type unknown)",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image",
+        "source": {
+         "type": "file",
+         "file_id": "file_abc"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image not shown to be an image"
+   }
+  },
+  {
+   "name": "messages: a PDF sent as an image",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image",
+        "source": {
+         "type": "base64",
+         "media_type": "application/pdf",
+         "data": "JVBERi0="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image not shown to be an image"
+   }
+  },
+  {
+   "name": "messages: an image URL without an image extension",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image",
+        "source": {
+         "type": "url",
+         "url": "https://example.com/report"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image not shown to be an image"
+   }
+  },
+  {
+   "name": "messages: a PDF image inside a tool_result",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": [
+         {
+          "type": "image",
+          "source": {
+           "type": "base64",
+           "media_type": "application/pdf",
+           "data": "JVBERi0="
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image not shown to be an image"
+   }
+  },
+  {
+   "name": "messages: a document source type is never echoed",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "document",
+        "source": {
+         "type": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a document with an unsupported source"
+   }
+  },
+  {
+   "name": "messages: a non-string document source type",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "document",
+        "source": {
+         "type": 7
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a document with an unsupported source"
+   }
+  },
+  {
+   "name": "messages: a URL document inside a tool_result",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": [
+         {
+          "type": "text",
+          "text": "see"
+         },
+         {
+          "type": "document",
+          "source": {
+           "type": "url",
+           "url": "https://example.com/a.pdf"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a document with a url source"
+   }
+  },
+  {
+   "name": "messages: a container_upload block",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "container_upload",
+        "file_id": "file_abc"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type container_upload"
+   }
+  },
+  {
+   "name": "messages: a base64 document in system",
+   "surface": "messages",
+   "body": {
+    "system": [
+     {
+      "type": "document",
+      "source": {
+       "type": "base64",
+       "media_type": "application/pdf",
+       "data": "JVBERi0="
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a document with a base64 source"
+   }
+  },
+  {
+   "name": "messages: mcp_servers comes before an unseen document",
+   "surface": "messages",
+   "body": {
+    "mcp_servers": [
+     {
+      "type": "url",
+      "url": "https://mcp.example.com",
+      "name": "x"
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "document",
+        "source": {
+         "type": "url",
+         "url": "https://example.com/a.pdf"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "mcp_servers"
+   }
+  },
+  {
+   "name": "messages: content nested too deeply",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "t",
+          "content": [
+           {
+            "type": "tool_result",
+            "tool_use_id": "t",
+            "content": [
+             {
+              "type": "tool_result",
+              "tool_use_id": "t",
+              "content": [
+               {
+                "type": "tool_result",
+                "tool_use_id": "t",
+                "content": [
+                 {
+                  "type": "tool_result",
+                  "tool_use_id": "t",
+                  "content": [
+                   {
+                    "type": "tool_result",
+                    "tool_use_id": "t",
+                    "content": [
+                     {
+                      "type": "tool_result",
+                      "tool_use_id": "t",
+                      "content": [
+                       {
+                        "type": "tool_result",
+                        "tool_use_id": "t",
+                        "content": [
+                         {
+                          "type": "tool_result",
+                          "tool_use_id": "t",
+                          "content": [
+                           {
+                            "type": "tool_result",
+                            "tool_use_id": "t",
+                            "content": [
+                             {
+                              "type": "tool_result",
+                              "tool_use_id": "t",
+                              "content": [
+                               {
+                                "type": "tool_result",
+                                "tool_use_id": "t",
+                                "content": [
+                                 {
+                                  "type": "tool_result",
+                                  "tool_use_id": "t",
+                                  "content": [
+                                   {
+                                    "type": "tool_result",
+                                    "tool_use_id": "t",
+                                    "content": [
+                                     {
+                                      "type": "tool_result",
+                                      "tool_use_id": "t",
+                                      "content": [
+                                       {
+                                        "type": "tool_result",
+                                        "tool_use_id": "t",
+                                        "content": [
+                                         {
+                                          "type": "tool_result",
+                                          "tool_use_id": "t",
+                                          "content": [
+                                           {
+                                            "type": "tool_result",
+                                            "tool_use_id": "t",
+                                            "content": [
+                                             {
+                                              "type": "tool_result",
+                                              "tool_use_id": "t",
+                                              "content": [
+                                               {
+                                                "type": "tool_result",
+                                                "tool_use_id": "t",
+                                                "content": [
+                                                 {
+                                                  "type": "tool_result",
+                                                  "tool_use_id": "t",
+                                                  "content": [
+                                                   {
+                                                    "type": "tool_result",
+                                                    "tool_use_id": "t",
+                                                    "content": [
+                                                     {
+                                                      "type": "tool_result",
+                                                      "tool_use_id": "t",
+                                                      "content": [
+                                                       {
+                                                        "type": "tool_result",
+                                                        "tool_use_id": "t",
+                                                        "content": [
+                                                         {
+                                                          "type": "tool_result",
+                                                          "tool_use_id": "t",
+                                                          "content": [
+                                                           {
+                                                            "type": "tool_result",
+                                                            "tool_use_id": "t",
+                                                            "content": [
+                                                             {
+                                                              "type": "tool_result",
+                                                              "tool_use_id": "t",
+                                                              "content": [
+                                                               {
+                                                                "type": "tool_result",
+                                                                "tool_use_id": "t",
+                                                                "content": [
+                                                                 {
+                                                                  "type": "tool_result",
+                                                                  "tool_use_id": "t",
+                                                                  "content": [
+                                                                   {
+                                                                    "type": "tool_result",
+                                                                    "tool_use_id": "t",
+                                                                    "content": [
+                                                                     {
+                                                                      "type": "tool_result",
+                                                                      "tool_use_id": "t",
+                                                                      "content": [
+                                                                       {
+                                                                        "type": "tool_result",
+                                                                        "tool_use_id": "t",
+                                                                        "content": [
+                                                                         {
+                                                                          "type": "tool_result",
+                                                                          "tool_use_id": "t",
+                                                                          "content": [
+                                                                           {
+                                                                            "type": "tool_result",
+                                                                            "tool_use_id": "t",
+                                                                            "content": [
+                                                                             {
+                                                                              "type": "tool_result",
+                                                                              "tool_use_id": "t",
+                                                                              "content": [
+                                                                               {
+                                                                                "type": "tool_result",
+                                                                                "tool_use_id": "t",
+                                                                                "content": [
+                                                                                 {
+                                                                                  "type": "tool_result",
+                                                                                  "tool_use_id": "t",
+                                                                                  "content": [
+                                                                                   {
+                                                                                    "type": "tool_result",
+                                                                                    "tool_use_id": "t",
+                                                                                    "content": [
+                                                                                     {
+                                                                                      "type": "tool_result",
+                                                                                      "tool_use_id": "t",
+                                                                                      "content": [
+                                                                                       {
+                                                                                        "type": "tool_result",
+                                                                                        "tool_use_id": "t",
+                                                                                        "content": [
+                                                                                         {
+                                                                                          "type": "tool_result",
+                                                                                          "tool_use_id": "t",
+                                                                                          "content": [
+                                                                                           {
+                                                                                            "type": "tool_result",
+                                                                                            "tool_use_id": "t",
+                                                                                            "content": [
+                                                                                             {
+                                                                                              "type": "tool_result",
+                                                                                              "tool_use_id": "t",
+                                                                                              "content": [
+                                                                                               {
+                                                                                                "type": "tool_result",
+                                                                                                "tool_use_id": "t",
+                                                                                                "content": [
+                                                                                                 {
+                                                                                                  "type": "tool_result",
+                                                                                                  "tool_use_id": "t",
+                                                                                                  "content": [
+                                                                                                   {
+                                                                                                    "type": "tool_result",
+                                                                                                    "tool_use_id": "t",
+                                                                                                    "content": [
+                                                                                                     {
+                                                                                                      "type": "tool_result",
+                                                                                                      "tool_use_id": "t",
+                                                                                                      "content": [
+                                                                                                       {
+                                                                                                        "type": "tool_result",
+                                                                                                        "tool_use_id": "t",
+                                                                                                        "content": [
+                                                                                                         {
+                                                                                                          "type": "tool_result",
+                                                                                                          "tool_use_id": "t",
+                                                                                                          "content": [
+                                                                                                           {
+                                                                                                            "type": "tool_result",
+                                                                                                            "tool_use_id": "t",
+                                                                                                            "content": [
+                                                                                                             {
+                                                                                                              "type": "tool_result",
+                                                                                                              "tool_use_id": "t",
+                                                                                                              "content": [
+                                                                                                               {
+                                                                                                                "type": "tool_result",
+                                                                                                                "tool_use_id": "t",
+                                                                                                                "content": [
+                                                                                                                 {
+                                                                                                                  "type": "tool_result",
+                                                                                                                  "tool_use_id": "t",
+                                                                                                                  "content": [
+                                                                                                                   {
+                                                                                                                    "type": "tool_result",
+                                                                                                                    "tool_use_id": "t",
+                                                                                                                    "content": [
+                                                                                                                     {
+                                                                                                                      "type": "tool_result",
+                                                                                                                      "tool_use_id": "t",
+                                                                                                                      "content": [
+                                                                                                                       {
+                                                                                                                        "type": "tool_result",
+                                                                                                                        "tool_use_id": "t",
+                                                                                                                        "content": [
+                                                                                                                         {
+                                                                                                                          "type": "tool_result",
+                                                                                                                          "tool_use_id": "t",
+                                                                                                                          "content": [
+                                                                                                                           {
+                                                                                                                            "type": "tool_result",
+                                                                                                                            "tool_use_id": "t",
+                                                                                                                            "content": [
+                                                                                                                             {
+                                                                                                                              "type": "tool_result",
+                                                                                                                              "tool_use_id": "t",
+                                                                                                                              "content": [
+                                                                                                                               {
+                                                                                                                                "type": "tool_result",
+                                                                                                                                "tool_use_id": "t",
+                                                                                                                                "content": [
+                                                                                                                                 {
+                                                                                                                                  "type": "tool_result",
+                                                                                                                                  "tool_use_id": "t",
+                                                                                                                                  "content": [
+                                                                                                                                   {
+                                                                                                                                    "type": "tool_result",
+                                                                                                                                    "tool_use_id": "t",
+                                                                                                                                    "content": [
+                                                                                                                                     {
+                                                                                                                                      "type": "tool_result",
+                                                                                                                                      "tool_use_id": "t",
+                                                                                                                                      "content": [
+                                                                                                                                       {
+                                                                                                                                        "type": "tool_result",
+                                                                                                                                        "tool_use_id": "t",
+                                                                                                                                        "content": [
+                                                                                                                                         {
+                                                                                                                                          "type": "tool_result",
+                                                                                                                                          "tool_use_id": "t",
+                                                                                                                                          "content": [
+                                                                                                                                           {
+                                                                                                                                            "type": "tool_result",
+                                                                                                                                            "tool_use_id": "t",
+                                                                                                                                            "content": [
+                                                                                                                                             {
+                                                                                                                                              "type": "tool_result",
+                                                                                                                                              "tool_use_id": "t",
+                                                                                                                                              "content": [
+                                                                                                                                               {
+                                                                                                                                                "type": "tool_result",
+                                                                                                                                                "tool_use_id": "t",
+                                                                                                                                                "content": [
+                                                                                                                                                 {
+                                                                                                                                                  "type": "tool_result",
+                                                                                                                                                  "tool_use_id": "t",
+                                                                                                                                                  "content": [
+                                                                                                                                                   {
+                                                                                                                                                    "type": "text",
+                                                                                                                                                    "text": "deep"
+                                                                                                                                                   }
+                                                                                                                                                  ]
+                                                                                                                                                 }
+                                                                                                                                                ]
+                                                                                                                                               }
+                                                                                                                                              ]
+                                                                                                                                             }
+                                                                                                                                            ]
+                                                                                                                                           }
+                                                                                                                                          ]
+                                                                                                                                         }
+                                                                                                                                        ]
+                                                                                                                                       }
+                                                                                                                                      ]
+                                                                                                                                     }
+                                                                                                                                    ]
+                                                                                                                                   }
+                                                                                                                                  ]
+                                                                                                                                 }
+                                                                                                                                ]
+                                                                                                                               }
+                                                                                                                              ]
+                                                                                                                             }
+                                                                                                                            ]
+                                                                                                                           }
+                                                                                                                          ]
+                                                                                                                         }
+                                                                                                                        ]
+                                                                                                                       }
+                                                                                                                      ]
+                                                                                                                     }
+                                                                                                                    ]
+                                                                                                                   }
+                                                                                                                  ]
+                                                                                                                 }
+                                                                                                                ]
+                                                                                                               }
+                                                                                                              ]
+                                                                                                             }
+                                                                                                            ]
+                                                                                                           }
+                                                                                                          ]
+                                                                                                         }
+                                                                                                        ]
+                                                                                                       }
+                                                                                                      ]
+                                                                                                     }
+                                                                                                    ]
+                                                                                                   }
+                                                                                                  ]
+                                                                                                 }
+                                                                                                ]
+                                                                                               }
+                                                                                              ]
+                                                                                             }
+                                                                                            ]
+                                                                                           }
+                                                                                          ]
+                                                                                         }
+                                                                                        ]
+                                                                                       }
+                                                                                      ]
+                                                                                     }
+                                                                                    ]
+                                                                                   }
+                                                                                  ]
+                                                                                 }
+                                                                                ]
+                                                                               }
+                                                                              ]
+                                                                             }
+                                                                            ]
+                                                                           }
+                                                                          ]
+                                                                         }
+                                                                        ]
+                                                                       }
+                                                                      ]
+                                                                     }
+                                                                    ]
+                                                                   }
+                                                                  ]
+                                                                 }
+                                                                ]
+                                                               }
+                                                              ]
+                                                             }
+                                                            ]
+                                                           }
+                                                          ]
+                                                         }
+                                                        ]
+                                                       }
+                                                      ]
+                                                     }
+                                                    ]
+                                                   }
+                                                  ]
+                                                 }
+                                                ]
+                                               }
+                                              ]
+                                             }
+                                            ]
+                                           }
+                                          ]
+                                         }
+                                        ]
+                                       }
+                                      ]
+                                     }
+                                    ]
+                                   }
+                                  ]
+                                 }
+                                ]
+                               }
+                              ]
+                             }
+                            ]
+                           }
+                          ]
+                         }
+                        ]
+                       }
+                      ]
+                     }
+                    ]
+                   }
+                  ]
+                 }
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "content nested more than 64 deep"
+   }
+  },
+  {
+   "name": "messages: nesting within the limit",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "t",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "t",
+          "content": [
+           {
+            "type": "tool_result",
+            "tool_use_id": "t",
+            "content": [
+             {
+              "type": "tool_result",
+              "tool_use_id": "t",
+              "content": [
+               {
+                "type": "tool_result",
+                "tool_use_id": "t",
+                "content": [
+                 {
+                  "type": "tool_result",
+                  "tool_use_id": "t",
+                  "content": [
+                   {
+                    "type": "tool_result",
+                    "tool_use_id": "t",
+                    "content": [
+                     {
+                      "type": "tool_result",
+                      "tool_use_id": "t",
+                      "content": [
+                       {
+                        "type": "tool_result",
+                        "tool_use_id": "t",
+                        "content": [
+                         {
+                          "type": "tool_result",
+                          "tool_use_id": "t",
+                          "content": [
+                           {
+                            "type": "text",
+                            "text": "deep"
+                           }
+                          ]
+                         }
+                        ]
+                       }
+                      ]
+                     }
+                    ]
+                   }
+                  ]
+                 }
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "responses: an input_file by id",
+   "surface": "responses",
+   "body": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "summarise"
+       },
+       {
+        "type": "input_file",
+        "file_id": "file-abc"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type input_file"
+   }
+  },
+  {
+   "name": "responses: an input_file by URL",
+   "surface": "responses",
+   "body": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_file",
+        "file_url": "https://example.com/a.pdf"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type input_file"
+   }
+  },
+  {
+   "name": "responses: an input_image by file id (media type unknown)",
+   "surface": "responses",
+   "body": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_image",
+        "file_id": "file-abc"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type input_image not shown to be an image"
+   }
+  },
+  {
+   "name": "responses: an input_image with an image URL is not refused",
+   "surface": "responses",
+   "body": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_image",
+        "image_url": "https://example.com/a.png",
+        "detail": "auto"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "responses: a PDF data URL sent as input_image",
+   "surface": "responses",
+   "body": {
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_image",
+        "image_url": "data:application/pdf;base64,JVBERi0="
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type input_image not shown to be an image"
+   }
+  },
+  {
+   "name": "responses: a PDF input_image in a function_call_output",
+   "surface": "responses",
+   "body": {
+    "input": [
+     {
+      "type": "function_call_output",
+      "call_id": "c1",
+      "output": [
+       {
+        "type": "input_image",
+        "image_url": "gs://bucket/a.pdf"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type input_image not shown to be an image"
+   }
+  },
+  {
+   "name": "responses: conversation in override_params",
+   "surface": "responses",
+   "body": {
+    "input": "hi"
+   },
+   "overrides": [
+    {
+     "conversation": "conv_1"
+    }
+   ],
+   "expected": {
+    "reason": "provider_state",
+    "what": "previous_response_id or conversation"
+   }
+  },
+  {
+   "name": "responses: an input_file in a function_call_output",
+   "surface": "responses",
+   "body": {
+    "input": [
+     {
+      "type": "function_call_output",
+      "call_id": "c1",
+      "output": [
+       {
+        "type": "input_file",
+        "file_data": "data:application/pdf;base64,JVBERi0="
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type input_file"
+   }
+  },
+  {
+   "name": "responses: an input_file in prompt variables",
+   "surface": "responses",
+   "body": {
+    "prompt": {
+     "id": "pmpt_1",
+     "variables": {
+      "doc": {
+       "type": "input_file",
+       "file_id": "file-abc"
+      },
+      "name": "Kari"
+     }
+    },
+    "input": "hi"
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type input_file"
+   }
+  },
+  {
+   "name": "responses: previous_response_id comes first",
+   "surface": "responses",
+   "body": {
+    "previous_response_id": "resp_1",
+    "input": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "input_file",
+        "file_id": "file-abc"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_state",
+    "what": "previous_response_id or conversation"
+   }
+  },
+  {
+   "name": "responses: an item_reference (an item stored at the provider)",
+   "surface": "responses",
+   "body": {
+    "input": [
+     {
+      "role": "user",
+      "content": "hi"
+     },
+     {
+      "type": "item_reference",
+      "id": "msg_abc"
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type item_reference"
+   }
+  },
+  {
+   "name": "responses: plain text input",
+   "surface": "responses",
+   "body": {
+    "input": "Mail kari@example.no",
+    "instructions": "be brief"
+   },
+   "expected": null
+  },
+  {
+   "name": "completions: token ids",
+   "surface": "completions",
+   "body": {
+    "prompt": [
+     1,
+     2,
+     3
+    ]
+   },
+   "expected": {
+    "reason": "token_input",
+    "what": "a token-id prompt or input"
+   }
+  },
+  {
+   "name": "completions: text",
+   "surface": "completions",
+   "body": {
+    "prompt": [
+     "a",
+     "b"
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "embeddings: multimodal image input is not refused",
+   "surface": "embeddings",
+   "body": {
+    "input": [
+     {
+      "text": "a"
+     },
+     {
+      "image": {
+       "url": "https://example.com/a.png"
+      }
+     }
+    ]
+   },
+   "expected": null
+  }
+ ]
+}

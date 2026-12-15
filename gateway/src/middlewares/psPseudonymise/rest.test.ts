@@ -434,6 +434,27 @@ describe('metrics and security events', () => {
       { [PSEUDONYMISE_REQUEST_HEADER]: 'maybe' },
       'invalid_header',
     ],
+    [
+      '/v1/messages',
+      {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'document', source: { type: 'file', file_id: 'f' } },
+            ],
+          },
+        ],
+      },
+      {},
+      'unseen_content',
+    ],
+    [
+      '/v1/chat/completions',
+      { messages: [] },
+      { 'x-portkey-config': 'pc-saved-config' },
+      'config_unresolved',
+    ],
   ])(
     'a refusal of %s: counted and a payload.rejected event (%s)',
     async (path, body, headers, reason) => {
