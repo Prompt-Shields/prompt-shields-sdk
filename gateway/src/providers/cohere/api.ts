@@ -1,4 +1,5 @@
 import { ProviderAPIConfig } from '../types';
+import { requestPath } from '../../utils/requestPath';
 
 const CohereAPIConfig: ProviderAPIConfig = {
   getBaseURL: () => 'https://api.cohere.ai',
@@ -26,17 +27,17 @@ const CohereAPIConfig: ProviderAPIConfig = {
       case 'listFiles':
         return '/v1/datasets';
       case 'retrieveFile':
-        return `/v1/datasets/${gatewayRequestURL.split('/').pop()}`;
+        return `/v1/datasets/${requestPath(gatewayRequestURL).split('/').pop()}`;
       case 'deleteFile':
-        return `/v1/datasets/${gatewayRequestURL.split('/').pop()}`;
+        return `/v1/datasets/${requestPath(gatewayRequestURL).split('/').pop()}`;
       case 'createBatch':
         return '/v1/embed-jobs';
       case 'listBatches':
         return '/v1/embed-jobs';
       case 'retrieveBatch':
-        return `/v1/embed-jobs/${gatewayRequestURL.split('/').pop()}`;
+        return `/v1/embed-jobs/${requestPath(gatewayRequestURL).split('/').pop()}`;
       case 'cancelBatch':
-        return `/v1/embed-jobs/${gatewayRequestURL.split('batches/').pop()}`;
+        return `/v1/embed-jobs/${requestPath(gatewayRequestURL).split('batches/').pop()}`;
       default:
         return '';
     }

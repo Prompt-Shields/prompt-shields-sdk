@@ -675,9 +675,14 @@ The gateway has a TypeScript port of the rule-based detector
 kept identical by shared vectors (`schemas/pii-extended/vectors.v1.json`). The
 gateway does not call it yet. The spaCy backend is SDK only.
 
-Recall per category and locale is in `benchmarks/pii/README.md`. Use these
-categories for detection and telemetry only. They must not be used to block
-requests until security signs off their thresholds.
+Recall per category and locale is in `benchmarks/pii/README.md`, and the
+committed report for both detectors on every dataset is
+`benchmarks/pii/report.md` (written by `benchmarks/pii/report.py`; the
+datasets are described in `benchmarks/pii/DATASHEET.md`). CI fails when a
+recall drops below `benchmarks/pii/thresholds.json`, but those thresholds are
+a proposal that still needs security sign-off. Use these categories for
+detection and telemetry only. They must not be used to block requests until
+security signs off their thresholds.
 
 ## Cost Estimation
 
