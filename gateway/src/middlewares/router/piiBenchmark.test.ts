@@ -13,6 +13,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { detectPiiCategories } from './pii';
+import { detectPiiCategoriesExtended } from './piiExtended';
 
 const DIR = path.resolve(__dirname, '../../../../benchmarks/pii');
 
@@ -33,9 +34,10 @@ const records: Example[] = fs
   .split('\n')
   .filter((l) => l.trim())
   .map((l) => JSON.parse(l));
-const thresholds: { min_recall: Record<string, number> } = JSON.parse(
-  fs.readFileSync(path.join(DIR, 'thresholds.json'), 'utf8')
-);
+const thresholds: {
+  min_recall: Record<string, number>;
+  checksum: { min_recall: Record<string, number> };
+} = JSON.parse(fs.readFileSync(path.join(DIR, 'thresholds.json'), 'utf8'));
 
 function score(): Record<string, Counts> {
   const counts: Record<string, Counts> = {};
@@ -110,4 +112,70 @@ describe('PII benchmark (gateway detector)', () => {
       );
     });
   }
+});
+
+/**
+ * The checksum set (dataset.checksum.v1.jsonl): valid vs. invalid Nordic
+ * personal identity numbers and IBANs, scored on national_id and iban only,
+ * against thresholds.checksum (shared with packages/sdk/tests/
+ * test_pii_benchmark_report.py). Every broken checksum must be rejected, as
+ * the SDK rejects it.
+ */
+interface ChecksumExample extends Example {
+  kind: string;
+  check: string;
+}
+const CHECKSUM_CATEGORIES = ['iban', 'national_id'];
+const checksumRecords: ChecksumExample[] = fs
+  .readFileSync(path.join(DIR, 'dataset.checksum.v1.jsonl'), 'utf8')
+  .split('\n')
+  .filter((l) => l.trim())
+  .map((l) => JSON.parse(l));
+
+describe.each([
+  ['default', detectPiiCategories],
+  ['opt-in', (t: string) => detectPiiCategoriesExtended(t)],
+] as const)('PII checksum set (gateway %s detector)', (_name, detect) => {
+  const counts: Record<string, Counts> = {};
+  const bump = (key: string, field: keyof Counts) => {
+    counts[key] ??= { tp: 0, fp: 0, fn: 0 };
+    counts[key][field]++;
+  };
+  const falsePositives: string[] = [];
+  for (const rec of checksumRecords) {
+    const scored = (cats: Iterable<string>) =>
+      new Set([...cats].filter((c) => CHECKSUM_CATEGORIES.includes(c)));
+    const expected = scored(rec.labels);
+    const predicted = scored(detect(rec.text));
+    for (const cat of new Set([...expected, ...predicted])) {
+      const field: keyof Counts =
+        expected.has(cat) && predicted.has(cat)
+          ? 'tp'
+          : predicted.has(cat)
+            ? 'fp'
+            : 'fn';
+      bump(cat, field);
+      bump(`${cat}@${rec.locale}`, field);
+      if (field === 'fp') falsePositives.push(rec.id);
+    }
+  }
+
+  test('covers the four Nordic locales', () => {
+    expect(new Set(checksumRecords.map((r) => r.locale))).toEqual(
+      new Set(['se', 'no', 'dk', 'fi'])
+    );
+  });
+
+  test.each(Object.entries(thresholds.checksum.min_recall))(
+    'recall gate: %s >= %d',
+    (key, minimum) => {
+      const r = recall(counts[key]);
+      expect(r).not.toBeNull();
+      expect(r! + 1e-9).toBeGreaterThanOrEqual(minimum);
+    }
+  );
+
+  test('rejects every broken checksum', () => {
+    expect(falsePositives).toEqual([]);
+  });
 });
