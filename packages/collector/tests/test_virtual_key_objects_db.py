@@ -5,8 +5,9 @@ Covers: the key's ``object_scope`` (issue, patch, audit, resolution), the
 gateway routes (record: first writer wins, ids validated, a key of another
 tenant refused; lookup), the resolution scope they need, the admin routes
 (list, assign, reassign with an audit row naming the previous owner),
-deleting a key forgetting its objects, and tenant isolation with row-level
-security enforced.
+deleting a key keeping its objects (083), bulk reassignment (pool checks,
+audit, on delete), the object retention setting, and tenant isolation
+with row-level security enforced (cross-tenant moves refused).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import pytest
 from collector import rls
-from db.models import AuditEvent, VirtualKeyObject
+from db.models import AuditEvent, Tenant, VirtualKeyObject
 from sqlalchemy import func, select
 
 from tests.test_virtual_keys_db import (
@@ -178,14 +179,185 @@ async def test_admin_list_assign_and_reassign(env):  # noqa: F811
     ).status_code == 404
 
 
-async def test_deleting_a_key_forgets_its_objects(env):  # noqa: F811
+async def test_deleting_a_key_keeps_its_objects_fail_closed(env):  # noqa: F811
     c, tok, f, ingest = env["c"], env["tok"], env["f"], env["resolver"]
-    a = await _issue(env)
-    await _record(c, ingest, a["id"], ["file-a1"])
+    a = await _issue(env, name="team-a")
+    b = await _issue(env, name="team-b")
+    await _record(c, ingest, a["id"], ["file-a1", "file-a2"])
     assert (await c.delete(f"{BASE}/{a['id']}", headers=H(tok))).status_code == 204
-    assert (await _lookup(c, ingest, ["file-a1"]))["owners"] == {}
+    # The deleted key still owns them: no other key-scoped key reaches them
+    # and the gateway cannot record them for another key.
+    assert (await _lookup(c, ingest, ["file-a1"]))["owners"] == {"file-a1": a["id"]}
+    out = await _record(c, ingest, b["id"], ["file-a1"])
+    assert out["owners"] == {"file-a1": a["id"]}
+    # An admin assignment without reassign is refused, as for a live owner.
+    resp = await c.post(
+        f"{BASE}/{b['id']}/objects", headers=H(tok), json={"object_id": "file-a1", "object_type": "file"}
+    )
+    assert resp.status_code == 409
+    # The deleted key's records can still be listed.
+    listed = (await c.get(f"{BASE}/{a['id']}/objects", headers=H(tok))).json()["data"]
+    assert sorted(o["object_id"] for o in listed) == ["file-a1", "file-a2"]
+    assert (await c.get(f"{BASE}/{uuid.uuid4()}/objects", headers=H(tok))).status_code == 404
     async with f() as s:
-        assert (await s.execute(select(func.count()).select_from(VirtualKeyObject))).scalar_one() == 0
+        assert (await s.execute(select(func.count()).select_from(VirtualKeyObject))).scalar_one() == 2
+        row = (
+            await s.execute(select(AuditEvent).where(AuditEvent.action == "virtual_key.delete"))
+        ).scalar_one()
+    assert row.details == {"objects_kept": 2}
+    # ...and moved after the deletion.
+    resp = await c.post(
+        f"{BASE}/{a['id']}/objects/reassign", headers=H(tok), json={"to_virtual_key_id": b["id"]}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"from_virtual_key_id": a["id"], "to_virtual_key_id": b["id"], "reassigned": 2}
+    assert (await _lookup(c, ingest, ["file-a1", "file-a2"]))["owners"] == {
+        "file-a1": b["id"],
+        "file-a2": b["id"],
+    }
+
+
+async def _record_with_cred(c, ingest, key_id, object_id, cred_id, provider="openai"):
+    resp = await c.post(
+        OBJECTS,
+        headers=H(ingest),
+        json={
+            "virtual_key_id": key_id,
+            "objects": [
+                {"object_id": object_id, "object_type": "file", "provider": provider, "credential_id": cred_id}
+            ],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+
+
+async def test_bulk_reassign_checks_the_target_pool_and_is_audited(env):  # noqa: F811
+    c, tok, f, ingest, creds = env["c"], env["tok"], env["f"], env["resolver"], env["creds"]
+    old = await _issue(env, name="old", credential_ids=[creds["o1"], creds["a1"]])
+    await _record_with_cred(c, ingest, old["id"], "file-o1", creds["o1"])
+    await _record_with_cred(c, ingest, old["id"], "msgbatch_1", creds["a1"], provider="anthropic")
+    await _record(c, ingest, old["id"], ["file-provider-only"])  # provider openai, no credential
+    url = f"{BASE}/{old['id']}/objects/reassign"
+
+    # A target whose pool lacks o1 and every anthropic credential: refused,
+    # nothing moves (all or nothing).
+    narrow = await _issue(env, name="narrow", credential_ids=[creds["o2"]])
+    resp = await c.post(url, headers=H(tok), json={"to_virtual_key_id": narrow["id"]})
+    assert resp.status_code == 409 and "2 object(s)" in resp.json()["detail"]["detail"]
+    # match=provider: openai objects would do, the anthropic one still not.
+    resp = await c.post(url, headers=H(tok), json={"to_virtual_key_id": narrow["id"], "match": "provider"})
+    assert resp.status_code == 409 and "1 object(s)" in resp.json()["detail"]["detail"]
+    assert set((await _lookup(c, ingest, ["file-o1", "msgbatch_1"]))["owners"].values()) == {old["id"]}
+
+    # Bad input.
+    resp = await c.post(url, headers=H(tok), json={"to_virtual_key_id": old["id"]})
+    assert resp.status_code == 400
+    resp = await c.post(url, headers=H(tok), json={"to_virtual_key_id": narrow["id"], "match": "any"})
+    assert resp.status_code == 400
+    resp = await c.post(url, headers=H(tok), json={"to_virtual_key_id": str(uuid.uuid4())})
+    assert resp.status_code == 404
+    resp = await c.post(
+        f"{BASE}/{uuid.uuid4()}/objects/reassign", headers=H(tok), json={"to_virtual_key_id": narrow["id"]}
+    )
+    assert resp.status_code == 404
+    # A revoked target: refused.
+    gone = await _issue(env, name="gone", credential_ids=[creds["o1"], creds["a1"]])
+    assert (await c.post(f"{BASE}/{gone['id']}/revoke", headers=H(tok))).status_code == 200
+    resp = await c.post(url, headers=H(tok), json={"to_virtual_key_id": gone["id"]})
+    assert resp.status_code == 409 and "revoked" in resp.json()["detail"]["detail"]
+
+    # The rotated key (same pool): all three move.
+    new = await _issue(env, name="new", credential_ids=[creds["a1"], creds["o1"]])
+    resp = await c.post(url, headers=H(tok), json={"to_virtual_key_id": new["id"]})
+    assert resp.status_code == 200 and resp.json()["reassigned"] == 3
+    owners = (await _lookup(c, ingest, ["file-o1", "msgbatch_1", "file-provider-only"]))["owners"]
+    assert set(owners.values()) == {new["id"]}
+    # Nothing left: a second run moves nothing.
+    resp = await c.post(url, headers=H(tok), json={"to_virtual_key_id": new["id"]})
+    assert resp.status_code == 200 and resp.json()["reassigned"] == 0
+
+    async with f() as s:
+        rows = [
+            (r.outcome, r.status_code, r.details)
+            for r in (
+                await s.execute(
+                    select(AuditEvent)
+                    .where(AuditEvent.action == "virtual_key.objects_reassign")
+                    .order_by(AuditEvent.seq)
+                )
+            ).scalars()
+        ]
+    assert [(o, st) for o, st, _ in rows][:2] == [("failure", 409), ("failure", 409)]
+    assert rows[-2] == (
+        "success",
+        200,
+        {"to_virtual_key_id": new["id"], "match": "credential", "objects_reassigned": 3},
+    )
+
+
+async def test_delete_with_reassign_moves_the_objects_or_keeps_the_key(env):  # noqa: F811
+    c, tok, f, ingest, creds = env["c"], env["tok"], env["f"], env["resolver"], env["creds"]
+    old = await _issue(env, name="old", credential_ids=[creds["o1"]])
+    await _record_with_cred(c, ingest, old["id"], "file-o1", creds["o1"])
+    narrow = await _issue(env, name="narrow", credential_ids=[creds["a1"]])
+    # A target that cannot reach them: the delete is refused and the key stays.
+    resp = await c.delete(f"{BASE}/{old['id']}?reassign_objects_to={narrow['id']}", headers=H(tok))
+    assert resp.status_code == 409
+    assert (await c.get(f"{BASE}/{old['id']}", headers=H(tok))).status_code == 200
+    new = await _issue(env, name="new", credential_ids=[creds["o1"]])
+    resp = await c.delete(f"{BASE}/{old['id']}?reassign_objects_to={new['id']}", headers=H(tok))
+    assert resp.status_code == 204
+    assert (await _lookup(c, ingest, ["file-o1"]))["owners"] == {"file-o1": new["id"]}
+    async with f() as s:
+        rows = [
+            (r.outcome, r.details)
+            for r in (
+                await s.execute(
+                    select(AuditEvent).where(AuditEvent.action == "virtual_key.delete").order_by(AuditEvent.seq)
+                )
+            ).scalars()
+        ]
+    assert rows[0][0] == "failure"
+    assert rows[1] == (
+        "success",
+        {"reassign_objects_to": new["id"], "match": "credential", "objects_reassigned": 1, "objects_kept": 0},
+    )
+
+
+async def test_object_retention_setting(env, monkeypatch):  # noqa: F811
+    from collector import retention
+    from collector.config import settings
+
+    monkeypatch.setattr(settings, "virtual_key_object_retention_days_default", 0)
+    c, tok, f = env["c"], env["tok"], env["f"]
+    url = f"{BASE}/object-retention"
+    assert (await c.get(url, headers=H(tok))).json() == {
+        "retention_days": None,
+        "effective_retention_days": None,
+    }
+    resp = await c.put(url, headers=H(tok), json={"retention_days": 90})
+    assert resp.status_code == 200 and resp.json() == {"retention_days": 90, "effective_retention_days": 90}
+    for bad in ({"retention_days": -1}, {"retention_days": 36501}, {"retention_days": "9"}, {"x": 1}):
+        assert (await c.put(url, headers=H(tok), json=bad)).status_code == 422
+    resp = await c.put(url, headers=H(tok), json={"retention_days": 0})
+    assert resp.json() == {"retention_days": 0, "effective_retention_days": None}
+    resp = await c.put(url, headers=H(tok), json={"retention_days": None})
+    assert resp.json() == {"retention_days": None, "effective_retention_days": None}
+    async with f() as s:
+        tenant = await s.get(Tenant, env["tid"])
+        assert retention.OBJECT_RETENTION_SETTING_KEY not in (tenant.settings or {})
+        rows = (
+            await s.execute(
+                select(AuditEvent.details)
+                .where(AuditEvent.action == "virtual_key.object_retention_set")
+                .order_by(AuditEvent.seq)
+            )
+        ).scalars().all()
+    assert [r["retention_days"] for r in rows] == [90, 0, None]
+    # Read-only tokens can read but not set.
+    ro = await _token(c, env["tid"], scopes=["admin:read"])
+    assert (await c.get(url, headers=H(ro))).status_code == 200
+    assert (await c.put(url, headers=H(ro), json={"retention_days": 5})).status_code == 403
 
 
 async def test_tenants_cannot_see_or_claim_each_others_objects_under_rls(env):  # noqa: F811
@@ -208,10 +380,38 @@ async def test_tenants_cannot_see_or_claim_each_others_objects_under_rls(env):  
         assert out["owners"] == {"file-a1": b_key["id"]}
         assert (await _lookup(c, ingest, ["file-a1"]))["owners"] == {"file-a1": a["id"]}
         assert (await c.get(f"{BASE}/{a['id']}/objects", headers=H(tok_b))).status_code == 404
+        # Cross-tenant bulk moves: tenant B cannot move A's objects to its
+        # key, nor its own objects to A's key; A's admin cannot take B's.
+        tok_a = env["tok"]
+        resp = await c.post(
+            f"{BASE}/{a['id']}/objects/reassign", headers=H(tok_b), json={"to_virtual_key_id": b_key["id"]}
+        )
+        assert resp.status_code == 404
+        resp = await c.post(
+            f"{BASE}/{b_key['id']}/objects/reassign", headers=H(tok_b), json={"to_virtual_key_id": a["id"]}
+        )
+        assert resp.status_code == 404
+        resp = await c.post(
+            f"{BASE}/{b_key['id']}/objects/reassign", headers=H(tok_a), json={"to_virtual_key_id": a["id"]}
+        )
+        assert resp.status_code == 404
+        resp = await c.delete(f"{BASE}/{b_key['id']}?reassign_objects_to={a['id']}", headers=H(tok_b))
+        assert resp.status_code == 404
+        assert (await _lookup(c, ingest, ["file-a1"]))["owners"] == {"file-a1": a["id"]}
+        assert (await _lookup(c, resolver_b, ["file-a1"]))["owners"] == {"file-a1": b_key["id"]}
     finally:
         async with engine.begin() as conn:
             await rls.disable(conn)
     assert KEY_B  # tenant B's ingest key exists (from the shared helpers)
+
+
+def test_migration_083_drops_the_cascade():
+    path = Path(__file__).resolve().parents[2] / "db" / "alembic" / "versions" / "083_virtual_key_object_lifecycle.py"
+    spec = importlib.util.spec_from_file_location("migration_083", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.revision == "083"
+    assert not VirtualKeyObject.__table__.c.virtual_key_id.foreign_keys
 
 
 def test_migration_081_and_rls_registration():

@@ -32,6 +32,7 @@ from db.models import (
     SpendAlert,
     TelemetryClientStats,
     Tenant,
+    VirtualKeyObject,
 )
 from httpx import ASGITransport, AsyncClient
 from pgvector.sqlalchemy import Vector
@@ -404,6 +405,110 @@ class TestPurge:
             a = await make_tenant(db, "a")
             with pytest.raises(ValueError):
                 await retention.purge_tenant_events(db, a, now=NOW, batch_size=0)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Virtual key object records (#343): opt-in retention
+# ──────────────────────────────────────────────────────────────────────
+
+
+async def add_objects(db, tenant_id, *ages_days: int, key_id=None) -> uuid.UUID:
+    # No foreign key to virtual_keys (migration 083): a deleted key's rows
+    # stay, so a random key id stands in for one here.
+    key_id = key_id or uuid.uuid4()
+    for i, age in enumerate(ages_days):
+        db.add(
+            VirtualKeyObject(
+                tenant_id=tenant_id,
+                virtual_key_id=key_id,
+                object_id=f"file-{key_id.hex[:6]}-{i}",
+                object_type="file",
+                provider="openai",
+                created_at=NOW - timedelta(days=age),
+            )
+        )
+    await db.commit()
+    return key_id
+
+
+class TestVirtualKeyObjectRetention:
+    def test_days_for(self, monkeypatch):
+        monkeypatch.setattr(settings, "virtual_key_object_retention_days_default", 0)
+        key = retention.OBJECT_RETENTION_SETTING_KEY
+        assert retention.object_retention_days_for({}) is None
+        assert retention.object_retention_days_for(None) is None
+        assert retention.object_retention_days_for({key: 90}) == 90
+        assert retention.object_retention_days_for({key: 0}) is None
+        for bad in (-1, True, "30", 30.5, 10**9, [30]):
+            assert retention.object_retention_days_for({key: bad}) is None
+        monkeypatch.setattr(settings, "virtual_key_object_retention_days_default", 400)
+        assert retention.object_retention_days_for({}) == 400
+        # The tenant's 0 (keep forever) wins over a deployment default.
+        assert retention.object_retention_days_for({key: 0}) is None
+        assert retention.object_retention_days_for({key: "bad"}) == 400
+        monkeypatch.setattr(settings, "virtual_key_object_retention_days_default", -3)
+        with pytest.raises(ValueError):
+            retention.object_retention_days_for({})
+
+    async def test_off_by_default(self, session_factory, monkeypatch):
+        monkeypatch.setattr(settings, "virtual_key_object_retention_days_default", 0)
+        async with session_factory() as db:
+            a = await make_tenant(db, "a", retention_days=1)
+            await add_objects(db, a, 1, 5000)
+            result = await retention.purge_tenant_events(db, a, now=NOW)
+            assert result.virtual_key_object_retention_days is None
+            assert result.virtual_key_objects_deleted == 0
+            assert await count(db, VirtualKeyObject, a) == 2
+
+    async def test_per_tenant_cutoff_only_and_audited(self, session_factory, monkeypatch):
+        monkeypatch.setattr(settings, "virtual_key_object_retention_days_default", 0)
+        key = retention.OBJECT_RETENTION_SETTING_KEY
+        async with session_factory() as db:
+            a = await make_tenant(db, "a", **{key: 30})
+            b = await make_tenant(db, "b")
+            await add_objects(db, a, 1, 29, 31, 400)
+            await add_objects(db, b, 1, 31, 400)
+
+            dry = await retention.purge_tenant_events(db, a, now=NOW, dry_run=True)
+            assert dry.virtual_key_objects_deleted == 2
+            assert await count(db, VirtualKeyObject, a) == 4
+
+            results = await retention.purge_expired_events(db, now=NOW, batch_size=1)
+            by_tenant = {r.tenant_id: r for r in results}
+            assert by_tenant[str(a)].virtual_key_objects_deleted == 2
+            assert by_tenant[str(a)].virtual_key_object_retention_days == 30
+            assert by_tenant[str(b)].virtual_key_objects_deleted == 0
+            assert await count(db, VirtualKeyObject, a) == 2
+            assert await count(db, VirtualKeyObject, b) == 3
+            log = (
+                await db.execute(
+                    select(RetentionAuditLog).where(RetentionAuditLog.tenant_id == a)
+                )
+            ).scalar_one()
+            assert log.details["virtual_key_objects"] == 2
+            # Run again: nothing more.
+            again = await retention.purge_tenant_events(db, a, now=NOW)
+            assert again.virtual_key_objects_deleted == 0
+
+    async def test_legal_hold_keeps_records(self, session_factory):
+        key = retention.OBJECT_RETENTION_SETTING_KEY
+        async with session_factory() as db:
+            a = await make_tenant(db, "a", legal_hold={"since": "2026-10-01T00:00:00Z"}, **{key: 1})
+            await add_objects(db, a, 10)
+            result = await retention.purge_tenant_events(db, a, now=NOW)
+            assert result.legal_hold and result.virtual_key_objects_deleted == 0
+            assert await count(db, VirtualKeyObject, a) == 1
+
+    async def test_operator_settings_validate_the_key(self):
+        from collector import operator_admin
+        from fastapi import HTTPException
+
+        key = retention.OBJECT_RETENTION_SETTING_KEY
+        for ok in (0, 1, 365, None):
+            operator_admin._check_settings({key: ok})
+        for bad in (-1, True, "30", 36501):
+            with pytest.raises(HTTPException):
+                operator_admin._check_settings({key: bad})
 
 
 # ──────────────────────────────────────────────────────────────────────

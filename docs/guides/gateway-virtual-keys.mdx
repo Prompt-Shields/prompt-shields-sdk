@@ -87,7 +87,8 @@ on a key.
 `PATCH /virtual-keys/{id}` changes the name, pool, models, strategy,
 `object_scope`, expiry, limits, budget and tags (gateways pick up the change within their
 30-second cache; spend already counted this period is kept, and the audit
-row records the new limits and tags); `POST /virtual-keys/{id}/revoke` revokes; `DELETE` deletes. A team
+row records the new limits and tags); `POST /virtual-keys/{id}/revoke` revokes; `DELETE` deletes (the
+key's provider object records are kept, see [Moving objects](#files-batches-and-other-provider-objects)). A team
 or project cannot be deleted while a virtual key is bound to it. Disabling
 or deleting a principal also revokes the virtual keys its tokens issued.
 Every change is on the audit trail (`virtual_key.*`).
@@ -370,8 +371,51 @@ as its own. Issue one only to operators.
 key's objects; `POST` with `{"object_id", "object_type", "provider"}`
 assigns one to the key (201), and `"reassign": true` takes it from another
 key (otherwise 409). Both need `admin:virtual-keys` and are audited
-(`virtual_key.object_assign`). Deleting a key deletes its records: its
-objects then answer only to `pool` keys.
+(`virtual_key.object_assign`).
+
+**Rotating or deleting a key.** `POST
+/api/v1/admin/virtual-keys/{id}/objects/reassign` with
+`{"to_virtual_key_id": "<new key>"}` moves every object of key `{id}` to
+another key at once: issue the new key, move the objects, then revoke or
+delete the old one. The target must be an active key of the same tenant
+whose pool holds the credentials that made the objects (`"match":
+"credential"`, the default; an object recorded with only a provider needs a
+credential of that provider), or, with `"match": "provider"`, at least
+credentials of the objects' providers (a pool rebuilt on new credentials for
+the same accounts). It is all or nothing: if the target cannot reach every
+object nothing moves and the answer is 409 with the count. Audited as
+`virtual_key.objects_reassign` with the count. Objects the old key creates
+after the move stay its own, and each gateway replica may keep the old
+owner for up to 15 seconds: revoke the old key, then run the move again
+(the source may be revoked or deleted; the target may not).
+
+Deleting a key **keeps its records** (since migration `083`): its objects
+still belong to the deleted key, so every other `key`-scoped key keeps
+getting 404, the gateway cannot record them for another key, and an
+assignment needs `"reassign": true`. This is the fail-closed default; `pool`
+keys reach them as before. `GET .../{id}/objects` and `POST
+.../{id}/objects/reassign` still work for the deleted key's id, so the
+objects can be moved later. To move them as part of the delete, pass
+`DELETE /api/v1/admin/virtual-keys/{id}?reassign_objects_to=<key id>`
+(optionally `&match=provider`): if the move is refused the key is not
+deleted. The `virtual_key.delete` audit row records `objects_kept` and
+`objects_reassigned`. Moving objects to a key of another tenant is
+impossible: both keys are looked up in the caller's tenant only (and row
+level security holds when enforced), so a foreign id answers 404.
+
+**Retention.** Object records are kept forever by default. A tenant admin
+can set `PUT /api/v1/admin/virtual-keys/object-retention`
+`{"retention_days": 400}` (`0` keeps forever, `null` falls back to the
+operator's `PS_VIRTUAL_KEY_OBJECT_RETENTION_DAYS_DEFAULT`, default `0`);
+`GET` shows the tenant's setting and the effective one. The retention purge
+(`python -m collector.retention purge`, the Helm `retentionPurge` CronJob)
+then deletes records made longer ago, also those of deleted keys, and
+reports `virtual_key_objects_deleted`. A purged record makes its object one
+of unknown owner: **its owner gets 404 too** and only `pool` keys reach
+it, so pick a period longer than the provider keeps the objects (files and
+batches you still use, vector stores). The gateway does not report objects
+deleted at the provider, so their records stay until the retention period
+or an erasure removes them. Legal hold pauses this purge like the others.
 
 **Failures fail closed.**
 

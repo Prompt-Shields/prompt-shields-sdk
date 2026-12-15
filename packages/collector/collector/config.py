@@ -254,6 +254,11 @@ class Settings(BaseSettings):
     # or rewrap is picked up at once; status (disabled, expired) is checked
     # on every resolve. 0 disables the cache.
     virtual_key_credential_cache_seconds: int = 300
+    # Virtual key object ownership records (#343): days the retention purge
+    # keeps them for tenants without settings["virtual_key_object_retention_days"].
+    # 0 (default) keeps them forever. Once a record is purged its owner loses
+    # access too: only pool-scoped keys reach an object of unknown owner.
+    virtual_key_object_retention_days_default: int = 0
     # Dev/test only: allow http:// targets; private destinations (RFC 1918,
     # ULA, CGNAT; never loopback, link-local or cloud metadata); loopback
     # destinations (127.0.0.0/8, ::1) for a receiver on the same host.

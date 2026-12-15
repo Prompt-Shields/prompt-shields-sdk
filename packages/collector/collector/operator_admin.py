@@ -324,6 +324,16 @@ def _check_settings(values: dict) -> None:
                 f"settings.retention_days must be an integer between "
                 f"{retention.MIN_RETENTION_DAYS} and {retention.MAX_RETENTION_DAYS}",
             )
+    if retention.OBJECT_RETENTION_SETTING_KEY in values:
+        days = values[retention.OBJECT_RETENTION_SETTING_KEY]
+        if days is not None and retention.valid_object_retention_days(days) is None:
+            raise _problem(
+                400,
+                "Bad Request",
+                f"settings.{retention.OBJECT_RETENTION_SETTING_KEY} must be 0 (keep forever) "
+                f"or an integer between {retention.MIN_RETENTION_DAYS} and "
+                f"{retention.MAX_RETENTION_DAYS}",
+            )
     raw_ids = values.get(user_identity.STORE_RAW_KEY)
     if raw_ids is not None and not isinstance(raw_ids, bool):
         raise _problem(

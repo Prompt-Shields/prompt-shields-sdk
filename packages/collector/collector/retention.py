@@ -18,6 +18,16 @@ Retention
     run (the purge finishes and is audited, then raises). A tenant on legal
     hold (``settings["legal_hold"]``, collector.payload_policy) is skipped
     by every purge until the hold is lifted.
+    Virtual key object ownership (``virtual_key_objects``, #343) is kept
+    forever unless the tenant sets
+    ``settings["virtual_key_object_retention_days"]`` (or the operator sets
+    ``PS_VIRTUAL_KEY_OBJECT_RETENTION_DAYS_DEFAULT``; 0, the default, keeps
+    them): records made more than that many days ago are then purged with
+    the rest. A purged record makes its object one of unknown owner, which
+    only ``pool``-scoped keys reach (its owner gets 404 too), so pick a
+    period longer than the provider keeps the objects. The gateway does not
+    report objects deleted at the provider, so records are not purged on
+    deletion.
     :func:`purge_expired_events` deletes older events in batches, committing
     after each batch so no lock is held for long. Running it twice deletes
     nothing the second time.
@@ -122,6 +132,9 @@ logger = logging.getLogger(__name__)
 RETENTION_SETTING_KEY = "retention_days"
 MIN_RETENTION_DAYS = 1
 MAX_RETENTION_DAYS = 36500
+# Virtual key object ownership records (#343): days kept; absent falls back
+# to PS_VIRTUAL_KEY_OBJECT_RETENTION_DAYS_DEFAULT; 0 keeps them forever.
+OBJECT_RETENTION_SETTING_KEY = "virtual_key_object_retention_days"
 
 # retention_audit_log action -> audit trail action (collector.audit_trail).
 TRAIL_ACTIONS: dict[str, str] = {
@@ -220,6 +233,9 @@ class PurgeResult:
     # A tenant on legal hold (#352) is skipped: nothing is deleted.
     legal_hold: bool = False
     trace_spans_deleted: int = 0
+    # None: the tenant keeps virtual key object records forever (default).
+    virtual_key_object_retention_days: int | None = None
+    virtual_key_objects_deleted: int = 0
 
 
 @dataclass
@@ -289,6 +305,31 @@ def retention_cutoff(
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
     return now - timedelta(days=retention_days_for(tenant))
+
+
+def valid_object_retention_days(value: Any) -> int | None:
+    """0 (keep forever) or MIN_RETENTION_DAYS..MAX_RETENTION_DAYS; None
+    when ``value`` is neither."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value == 0 or MIN_RETENTION_DAYS <= value <= MAX_RETENTION_DAYS else None
+
+
+def object_retention_days_for(tenant: Tenant | Mapping[str, Any] | None) -> int | None:
+    """Days a tenant keeps virtual key object records, or None to keep them
+    forever. An absent or invalid tenant setting falls back to
+    PS_VIRTUAL_KEY_OBJECT_RETENTION_DAYS_DEFAULT (0: forever)."""
+    tenant_settings = tenant.settings if isinstance(tenant, Tenant) else tenant
+    days = valid_object_retention_days((tenant_settings or {}).get(OBJECT_RETENTION_SETTING_KEY))
+    if days is None:
+        days = valid_object_retention_days(settings.virtual_key_object_retention_days_default)
+        if days is None:
+            raise ValueError(
+                "PS_VIRTUAL_KEY_OBJECT_RETENTION_DAYS_DEFAULT must be 0 or between "
+                f"{MIN_RETENTION_DAYS} and {MAX_RETENTION_DAYS}, got "
+                f"{settings.virtual_key_object_retention_days_default!r}"
+            )
+    return days or None
 
 
 def rollup_retention_days(tenant: Tenant | Mapping[str, Any] | None) -> int:
@@ -458,6 +499,7 @@ async def purge_tenant_events(
     days = retention_days_for(tenant_settings)
     cutoff = retention_cutoff(tenant_settings, now)
     payload_days = payload_policy.retention_days_for(tenant_settings)
+    object_days = object_retention_days_for(tenant_settings)
     if payload_policy.on_legal_hold(tenant_settings):
         # Legal hold (#352) pauses every purge for the tenant.
         logger.info("retention purge skipped: tenant=%s is on legal hold", tenant_id)
@@ -469,6 +511,7 @@ async def purge_tenant_events(
             dry_run=dry_run,
             payload_retention_days=payload_days,
             legal_hold=True,
+            virtual_key_object_retention_days=object_days,
         )
     table = AIUsageEvent.__table__
     conditions = [table.c.tenant_id == tenant_id, table.c.timestamp < cutoff]
@@ -517,6 +560,16 @@ async def purge_tenant_events(
         cp.c.received_at < payload_policy.payload_cutoff(tenant_settings, now or _utcnow()),
     ]
 
+    # Virtual key object records (#343): only when the tenant opted in.
+    vko = VirtualKeyObject.__table__
+    vko_conditions = None
+    if object_days is not None:
+        vko_conditions = [
+            vko.c.tenant_id == tenant_id,
+            vko.c.created_at < (now or _utcnow()) - timedelta(days=object_days),
+        ]
+
+    vko_deleted = 0
     if dry_run:
         deleted = await _count(db, table, conditions)
         mcp_deleted = await _count(db, mcp, mcp_conditions)
@@ -527,6 +580,8 @@ async def purge_tenant_events(
         ts_deleted = await _count(db, ts, ts_conditions)
         rollups_deleted = sum([await _count(db, t, c) for t, c in rollups])
         payloads_deleted = await _count(db, cp, cp_conditions)
+        if vko_conditions is not None:
+            vko_deleted = await _count(db, vko, vko_conditions)
     else:
         deleted = await _delete_in_batches(db, table, conditions, size)
         mcp_deleted = await _delete_in_batches(db, mcp, mcp_conditions, size)
@@ -536,6 +591,8 @@ async def purge_tenant_events(
         se_deleted = await _delete_in_batches(db, se, se_conditions, size)
         ts_deleted = await _delete_in_batches(db, ts, ts_conditions, size)
         rollups_deleted = sum([await _delete_in_batches(db, t, c, size) for t, c in rollups])
+        if vko_conditions is not None:
+            vko_deleted = await _delete_in_batches(db, vko, vko_conditions, size)
         storage_error: Exception | None = None
         try:
             payloads_deleted = await payload_storage.delete_rows(db, cp_conditions, size)
@@ -558,6 +615,7 @@ async def purge_tenant_events(
             or ts_deleted
             or rollups_deleted
             or payloads_deleted
+            or vko_deleted
         ):
             details = {AIUsageEvent.__tablename__: deleted}
             if mcp_deleted:
@@ -576,6 +634,8 @@ async def purge_tenant_events(
                 details["usage_rollups"] = rollups_deleted
             if payloads_deleted:
                 details[CallPayload.__tablename__] = payloads_deleted
+            if vko_deleted:
+                details[VirtualKeyObject.__tablename__] = vko_deleted
             await _audit(
                 db,
                 tenant_id=tenant_id,
@@ -586,11 +646,12 @@ async def purge_tenant_events(
             )
             logger.info(
                 "retention purge tenant=%s cutoff=%s events_deleted=%d "
-                "mcp_tool_usage_deleted=%d",
+                "mcp_tool_usage_deleted=%d virtual_key_objects_deleted=%d",
                 tenant_id,
                 cutoff.isoformat(),
                 deleted,
                 mcp_deleted,
+                vko_deleted,
             )
         if storage_error is not None:
             raise storage_error
@@ -609,6 +670,8 @@ async def purge_tenant_events(
         payloads_deleted=payloads_deleted,
         payload_retention_days=payload_days,
         trace_spans_deleted=ts_deleted,
+        virtual_key_object_retention_days=object_days,
+        virtual_key_objects_deleted=vko_deleted,
     )
 
 
