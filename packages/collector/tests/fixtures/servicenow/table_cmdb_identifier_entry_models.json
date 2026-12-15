@@ -1,0 +1,15 @@
+{
+  "_fixture": "Hand-built in the documented Table API / IRE response shape; NOT recorded from a live ServiceNow instance (no PDI was available). Class hierarchy, identification rule and sys_ids are illustrative.",
+  "result": [
+    {
+      "attributes": "correlation_id",
+      "priority": "100",
+      "active": "true"
+    },
+    {
+      "attributes": "name,model_id",
+      "priority": "200",
+      "active": "false"
+    }
+  ]
+}
