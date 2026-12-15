@@ -209,6 +209,7 @@ async def test_budget_section_warn_then_exceeded_once_each(env):
         "unit": "usd",
         "limit": 100.0,
         "spent": 85.0,
+        "basis": "attributed",
         "mode": "block",
         "rolled_up_at": "2026-11-20T12:00:00Z",
     }
@@ -503,6 +504,10 @@ async def test_monthly_digest(env):
     teams = {x["name"]: x["cost_cents"] for x in data["groups"]["team"]["data"]}
     assert teams == {"platform": 1000, "data": 500}
     assert {x["key"] for x in data["groups"]["tag:env"]["data"]} == {"prod", "dev"}
+    # Default basis: attributed, labelled, no allocation details.
+    assert data["basis"] == "attributed" and run["spend_basis"] == "attributed"
+    assert {g["basis"] for g in data["groups"].values()} == {"attributed"}
+    assert not any("allocation" in g for g in data["groups"].values())
 
     again = await _run(env, now=nov1_late + timedelta(hours=1))
     assert again["digest"] == "already sent"
