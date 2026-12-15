@@ -284,6 +284,11 @@ const BedrockAPIConfig: BedrockAPIConfigInterface = {
       return `/model-invocation-job/${batchId}/stop`;
     }
     const { model, stream } = gatewayRequestBody;
+    // PS fork (#343): a model that is not a string (an array) would be
+    // coerced back to its item by decodeURIComponent below, after every
+    // check read it as no model at all.
+    if (model !== undefined && model !== null && typeof model !== 'string')
+      throw new GatewayError('model must be a string', 400);
     const { provider } = getProviderAndModel(
       gatewayRequestBody,
       providerOptions

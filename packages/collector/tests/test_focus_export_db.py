@@ -286,7 +286,10 @@ async def test_stalled_client_cannot_hold_the_export_transaction(seeded_db, monk
 
     seed = await _seed(seeded_db)
     monkeypatch.setattr(focus_export, "STREAM_BATCH", 1)
-    monkeypatch.setattr(focus_export, "STREAM_IDLE_TIMEOUT", "300ms")
+    # The timeout covers every gap between statements, the reads before
+    # the cursor opens included: long enough that a slow runner does not
+    # hit it before the first row, short next to the stall below.
+    monkeypatch.setattr(focus_export, "STREAM_IDLE_TIMEOUT", "1s")
     stream = focus_export.stream_export(
         seeded_db, tenant_id=seed["tenant_a"], tenant_name="Tenant A",
         start=seed["day"] - timedelta(days=1), end=datetime.now(UTC),
@@ -294,7 +297,7 @@ async def test_stalled_client_cannot_hold_the_export_transaction(seeded_db, monk
     )
     try:
         assert await anext(stream)  # first row; the transaction is open
-        await asyncio.sleep(1.5)  # the client stops reading
+        await asyncio.sleep(4)  # the client stops reading
         with pytest.raises(Exception):  # noqa: B017 - the backend ended the session
             async for _ in stream:
                 pass

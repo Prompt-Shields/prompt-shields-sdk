@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import logging
 import re
 import time
@@ -49,7 +50,9 @@ from uuid import UUID
 import httpx
 from db.models import Tenant
 from pydantic import BaseModel, SecretStr, field_validator
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.util import identity_key
 
 from collector import egress
 
@@ -595,7 +598,38 @@ async def save_sync_state(
     db: AsyncSession, tenant_id: UUID, connector: str, state: dict[str, Any]
 ) -> None:
     """Replace the connector's state and commit. ``state`` must be JSON
-    serialisable and must never contain credentials."""
+    serialisable and must never contain credentials.
+
+    Only ``settings["connectors"][connector]`` is written, in one atomic
+    UPDATE on PostgreSQL: a sync runs for minutes, and writing back the
+    whole settings document it read at the start would undo whatever an
+    admin changed meanwhile (a legal hold, payload logging, retention)."""
+    if isinstance(db, AsyncSession) and db.get_bind().dialect.name == "postgresql":
+        await db.execute(
+            text(
+                "UPDATE tenants SET settings = jsonb_set("
+                "(CASE WHEN jsonb_typeof(settings) = 'object' "
+                "THEN settings ELSE '{}'::jsonb END), ARRAY[CAST(:key AS text)], "
+                "(CASE WHEN jsonb_typeof(settings -> CAST(:key AS text)) = 'object' "
+                "THEN settings -> CAST(:key AS text) ELSE '{}'::jsonb END) "
+                "|| jsonb_build_object(CAST(:connector AS text), CAST(:state AS jsonb))) "
+                "WHERE id = :tenant"
+            ),
+            {
+                "key": SETTINGS_KEY,
+                "connector": connector,
+                "state": json.dumps(state),
+                "tenant": tenant_id,
+            },
+        )
+        # A Tenant this session already holds is stale now.
+        cached = db.sync_session.identity_map.get(identity_key(Tenant, tenant_id))
+        if cached is not None:
+            db.expire(cached)
+        await db.commit()
+        return
+    # Other backends (SQLite and the unit tests' session fakes, which
+    # serialize writers anyway): read-modify-write.
     tenant = await db.get(Tenant, tenant_id)
     if tenant is None:
         return

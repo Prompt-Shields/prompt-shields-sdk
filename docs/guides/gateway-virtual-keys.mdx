@@ -87,7 +87,8 @@ on a key.
 `PATCH /virtual-keys/{id}` changes the name, pool, models, strategy,
 `object_scope`, expiry, limits, budget and tags (gateways pick up the change within their
 30-second cache; spend already counted this period is kept, and the audit
-row records the new limits and tags); `POST /virtual-keys/{id}/revoke` revokes; `DELETE` deletes. A team
+row records the new limits and tags); `POST /virtual-keys/{id}/revoke` revokes; `DELETE` deletes (the
+key's provider object records are kept, see [Moving objects](#files-batches-and-other-provider-objects)). A team
 or project cannot be deleted while a virtual key is bound to it. Disabling
 or deleting a principal also revokes the virtual keys its tokens issued.
 Every change is on the audit trail (`virtual_key.*`).
@@ -310,16 +311,65 @@ The gateway keeps them private to the key that created them (unless
   key's before the gateway reads it; then the references on every line of
   an OpenAI or Azure OpenAI batch input file are checked too (502
   `virtual_key_batch_input_unverified` if it cannot be read).
-- **Fine-tuned models.** Only the key whose fine-tuning job produced a
-  model (OpenAI `ft:...`, its `:ckpt-step-N` checkpoints, Azure OpenAI
-  `<base>.ft-<id>`) may run it, train on it or delete it, in a call, a
-  config override, a batch line or a grader (404 otherwise). The model is
-  recorded when an answer about the job names it (retrieving or listing
-  the job after it finished); until then it answers only to `pool` keys.
-  Detection is by name: a fine-tune behind an Azure OpenAI deployment with
-  a custom name, a Bedrock custom or provisioned model ARN, or a Vertex AI
-  tuned endpoint is not recognised and is governed by `allowed_models`
-  only.
+- **Fine-tuned and custom models.** Only the key that owns a custom model
+  may run it, train on it or delete it, in a call, a config override, a
+  batch line, a grader, a Bedrock `modelId` or a pass-through
+  `/v1/proxy/model/{modelId}/invoke` path (404 otherwise). Recognised by
+  shape, case-insensitively and URL-decoded:
+  - OpenAI `ft:...` and its `:ckpt-step-N` checkpoints, Azure OpenAI
+    `<base>.ft-<id>` (a checkpoint belongs to its fine-tuned model);
+  - any AWS ARN other than a Bedrock `foundation-model/<id>`, a system
+    `inference-profile/<region>.<id>` or a `default-prompt-router/`:
+    `custom-model/`, `provisioned-model/`, `imported-model/`,
+    `custom-model-deployment/`, `application-inference-profile/` and
+    `prompt-router/` (made in the account; the gateway does not look up
+    which models they route to), a SageMaker endpoint (Bedrock
+    Marketplace), ... An ARN anywhere else in a pass-through path is
+    refused the same way;
+  - on Bedrock, also any model that is not a foundation model id
+    (`[<region>.]<vendor>.<model>[:<version>]`, for the vendors Bedrock
+    lists): a bare provisioned or imported model id or a custom model name
+    (which cannot hold a `.`). A model from a vendor the gateway does not
+    list yet answers 404 until it is added (or use a `pool` key);
+  - Vertex AI endpoints (`endpoints.<id>` on the unified routes,
+    `projects/.../endpoints/<id>`; compared as `vertex:endpoints/<id>`,
+    without project or region) and Vertex AI model names other than a
+    publisher model (`projects/.../models/<id>`).
+
+  A model key (`model`, `modelId`, `foundationModel`, ...) whose value is
+  not a string (an array, an object) is refused (400
+  `virtual_key_object_refs_unverified`), and so is a Bedrock
+  `foundationModel` (in the body, or a config's `foundation_model`) that
+  names another foundation model than `model`. Cross-region prefixes are
+  those the Bedrock provider strips (`us.`, `us-gov.`, `eu.`, `apac.`,
+  `au.`, `ca.`, `jp.`, `in.`, `global.`).
+  The reference is compared as sent (or URL-decoded once): another region,
+  account, partition, letter case or a double encoding of an owned ARN is
+  not owned and answers 404. A model is recorded as the key's when an
+  answer about a fine-tuning job it created names it (`fine_tuned_model`:
+  OpenAI `ft:...`, Azure `.ft-`, the Bedrock custom model ARN or name, the
+  Vertex AI tuned model; and on Vertex AI the new `fine_tuned_endpoint`),
+  and when the job's checkpoint list
+  (`GET /v1/fine_tuning/jobs/{id}/checkpoints`) is read: each `ftckpt_...`
+  checkpoint and its `fine_tuned_model_checkpoint`, which the
+  `/v1/fine_tuning/checkpoints/{model}/permissions` routes then answer for.
+  Bedrock provisioned throughput, custom model deployments and imported
+  models, and Vertex AI endpoints deployed outside the gateway, are never
+  created through it: assign them to the key that may use them
+  (`POST /api/v1/admin/virtual-keys/{id}/objects` with the exact ARN, or
+  `vertex:endpoints/<id>`, as `object_id`, type `model`), or use a `pool`
+  key.
+
+  **Azure OpenAI deployments.** A fine-tune deployed under a custom name
+  (`my-support-bot`) cannot be told from a base-model deployment by its
+  name, and the gateway does not guess. Restrict them with the key's
+  `allowed_models`, which is matched against the Azure deployment id: give
+  keys that must not reach a fine-tune an allowlist of the deployments
+  they may use (an allowlist, so a new deployment is not reachable until
+  listed). For strict separation, deploy fine-tunes on their own Azure
+  resource and put its credential only in the pools of the keys that own
+  them. A deployment named after the model (`<base>.ft-<id>`) is checked
+  like any fine-tune.
 - **Upload names.** The provider picks a random storage name for an
   uploaded file. A caller-chosen name (`x-portkey-aws-s3-object-key`,
   `x-portkey-provider-file-name`, or the same in a config) is refused (400
@@ -359,7 +409,8 @@ The gateway keeps them private to the key that created them (unless
   `publishers/{publisher}/models/{model}` with `:generateContent`,
   `:streamGenerateContent`, `:countTokens`, `:rawPredict`,
   `:streamRawPredict` (Claude on Vertex AI) or `:predict` (embeddings), and
-  the OpenAI-compatible `endpoints/openapi/chat/completions`. Their bodies
+  the OpenAI-compatible `endpoints/openapi/chat/completions` (also under
+  `v1beta1`, where Vertex AI serves Meta models). Their bodies
   are checked for references like any other call, and on these calls a
   storage URI under `parameters` (Imagen `parameters.storageUri`, ...) is
   a reference too. The OpenAI-compatible endpoint runs only a publisher
@@ -401,8 +452,51 @@ as its own. Issue one only to operators.
 key's objects; `POST` with `{"object_id", "object_type", "provider"}`
 assigns one to the key (201), and `"reassign": true` takes it from another
 key (otherwise 409). Both need `admin:virtual-keys` and are audited
-(`virtual_key.object_assign`). Deleting a key deletes its records: its
-objects then answer only to `pool` keys.
+(`virtual_key.object_assign`).
+
+**Rotating or deleting a key.** `POST
+/api/v1/admin/virtual-keys/{id}/objects/reassign` with
+`{"to_virtual_key_id": "<new key>"}` moves every object of key `{id}` to
+another key at once: issue the new key, move the objects, then revoke or
+delete the old one. The target must be an active key of the same tenant
+whose pool holds the credentials that made the objects (`"match":
+"credential"`, the default; an object recorded with only a provider needs a
+credential of that provider), or, with `"match": "provider"`, at least
+credentials of the objects' providers (a pool rebuilt on new credentials for
+the same accounts). It is all or nothing: if the target cannot reach every
+object nothing moves and the answer is 409 with the count. Audited as
+`virtual_key.objects_reassign` with the count. Objects the old key creates
+after the move stay its own, and each gateway replica may keep the old
+owner for up to 15 seconds: revoke the old key, then run the move again
+(the source may be revoked or deleted; the target may not).
+
+Deleting a key **keeps its records** (since migration `083`): its objects
+still belong to the deleted key, so every other `key`-scoped key keeps
+getting 404, the gateway cannot record them for another key, and an
+assignment needs `"reassign": true`. This is the fail-closed default; `pool`
+keys reach them as before. `GET .../{id}/objects` and `POST
+.../{id}/objects/reassign` still work for the deleted key's id, so the
+objects can be moved later. To move them as part of the delete, pass
+`DELETE /api/v1/admin/virtual-keys/{id}?reassign_objects_to=<key id>`
+(optionally `&match=provider`): if the move is refused the key is not
+deleted. The `virtual_key.delete` audit row records `objects_kept` and
+`objects_reassigned`. Moving objects to a key of another tenant is
+impossible: both keys are looked up in the caller's tenant only (and row
+level security holds when enforced), so a foreign id answers 404.
+
+**Retention.** Object records are kept forever by default. A tenant admin
+can set `PUT /api/v1/admin/virtual-keys/object-retention`
+`{"retention_days": 400}` (`0` keeps forever, `null` falls back to the
+operator's `PS_VIRTUAL_KEY_OBJECT_RETENTION_DAYS_DEFAULT`, default `0`);
+`GET` shows the tenant's setting and the effective one. The retention purge
+(`python -m collector.retention purge`, the Helm `retentionPurge` CronJob)
+then deletes records made longer ago, also those of deleted keys, and
+reports `virtual_key_objects_deleted`. A purged record makes its object one
+of unknown owner: **its owner gets 404 too** and only `pool` keys reach
+it, so pick a period longer than the provider keeps the objects (files and
+batches you still use, vector stores). The gateway does not report objects
+deleted at the provider, so their records stay until the retention period
+or an erasure removes them. Legal hold pauses this purge like the others.
 
 **Failures fail closed.**
 
@@ -426,9 +520,12 @@ a gateway with isolation on and a collector without the
 created before the upgrade have no owner and answer only to `pool` keys:
 assign them, or turn isolation off until they are no longer needed. Not
 recorded, so out of key-scoped keys' reach (fail closed): stored chat
-completions (`store: true`) and fine-tuning checkpoint objects
-(`/v1/fine_tuning/checkpoints/...`). Dashboard prompts (`prompt.id`) are
-not checked.
+completions (`store: true`), and fine-tuning checkpoints until their job's
+checkpoint list has been read through the gateway. Dashboard prompts
+(`prompt.id` on `/v1/responses`) are not checked: they are made in the
+provider's dashboard, not through the gateway (its `/v1/prompts/*` route
+only forwards completions and creates nothing), so every key on the
+credential can use them.
 
 ### Realtime
 
