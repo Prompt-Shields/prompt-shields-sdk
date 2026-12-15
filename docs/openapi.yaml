@@ -3511,6 +3511,43 @@ components:
           default: false
           description: Move the object from the key that owns it (else 409)
 
+    ReassignVirtualKeyObjectsRequest:
+      type: object
+      additionalProperties: false
+      required: [to_virtual_key_id]
+      properties:
+        to_virtual_key_id:
+          type: string
+          format: uuid
+        match:
+          type: string
+          enum: [credential, provider]
+          default: credential
+
+    SetVirtualKeyObjectRetentionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        retention_days:
+          type: integer
+          nullable: true
+          minimum: 0
+          maximum: 36500
+          description: Days to keep object records; 0 forever; null clears the tenant's setting
+
+    VirtualKeyObjectRetention:
+      type: object
+      required: [retention_days, effective_retention_days]
+      properties:
+        retention_days:
+          type: integer
+          nullable: true
+          description: The tenant's own setting (null when it has none)
+        effective_retention_days:
+          type: integer
+          nullable: true
+          description: What the retention purge applies (null keeps records forever)
+
     RecordVirtualKeyObjectsRequest:
       type: object
       additionalProperties: false
@@ -14229,6 +14266,66 @@ paths:
         '409':
           description: The name is taken, or the tenant holds the maximum (1000)
 
+  /api/v1/admin/virtual-keys/object-retention:
+    get:
+      operationId: getVirtualKeyObjectRetention
+      tags: [Virtual Keys]
+      summary: How long virtual key object records are kept
+      description: |
+        `retention_days` is the tenant's own setting (null: none, the
+        deployment default applies); `effective_retention_days` is what the
+        retention purge applies (null: kept forever, the default).
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:virtual-keys
+      responses:
+        '200':
+          description: The tenant's object record retention
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualKeyObjectRetention'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+    put:
+      operationId: setVirtualKeyObjectRetention
+      tags: [Virtual Keys]
+      summary: Set how long virtual key object records are kept
+      description: |
+        Records made more than `retention_days` days ago are deleted by the
+        retention purge (`python -m collector.retention purge`, the Helm
+        `retentionPurge` CronJob). 0 keeps them forever; null clears the
+        tenant's setting. A purged record makes its object one of unknown
+        owner: its owner gets 404 too, and only `pool`-scoped keys reach
+        it, so choose a period longer than the provider keeps the objects.
+        Audited (`virtual_key.object_retention_set`).
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:virtual-keys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetVirtualKeyObjectRetentionRequest'
+      responses:
+        '200':
+          description: Set
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualKeyObjectRetention'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '422':
+          description: retention_days is not 0-36500 or null
+
   /api/v1/admin/virtual-keys/{key_id}:
     parameters:
       - name: key_id
@@ -14285,19 +14382,48 @@ paths:
       operationId: deleteVirtualKey
       tags: [Virtual Keys]
       summary: Delete a virtual key
+      description: |
+        The key's provider object records are kept by default (fail
+        closed): no other `key`-scoped key reaches or claims its objects
+        until an admin moves them with
+        `POST /api/v1/admin/virtual-keys/{key_id}/objects/reassign`, which
+        also works after the deletion. With `reassign_objects_to` they move
+        to that key first, in the same transaction (all or nothing, same
+        rules as the reassign route). Audited (`virtual_key.delete`, with
+        `objects_kept` / `objects_reassigned` counts).
       security:
         - TenantApiKey: []
         - AdminToken: []
       x-admin-scope: admin:virtual-keys
+      parameters:
+        - name: reassign_objects_to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: match
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [credential, provider]
+            default: credential
       responses:
         '204':
           description: Deleted
+        '400':
+          description: The target is the key being deleted
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/AdminForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: The target key is not active or its pool cannot reach every object
+        '422':
+          description: match is not credential or provider
 
   /api/v1/admin/virtual-keys/{key_id}/revoke:
     parameters:
@@ -14338,7 +14464,9 @@ paths:
       operationId: listVirtualKeyObjects
       tags: [Virtual Keys]
       summary: List the provider objects a virtual key owns
-      description: Newest first. Ids only, never object content.
+      description: |
+        Newest first. Ids only, never object content. Also answers for a
+        deleted key whose records were kept.
       security:
         - TenantApiKey: []
         - AdminToken: []
@@ -14417,6 +14545,69 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: Another virtual key owns the object and reassign is not true
+
+  /api/v1/admin/virtual-keys/{key_id}/objects/reassign:
+    parameters:
+      - name: key_id
+        in: path
+        required: true
+        description: The key whose objects move (may be a deleted key)
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: reassignVirtualKeyObjects
+      tags: [Virtual Keys]
+      summary: Move every provider object of a virtual key to another key
+      description: |
+        For a rotation (issue the new key, move the objects, revoke the old
+        one) or after deleting a key. The target must be an active key of
+        the same tenant. With `match: credential` (default) an object
+        recorded with the pool credential that made it needs that
+        credential in the target's pool, and one recorded with only a
+        provider needs a credential of that provider; with
+        `match: provider` a credential of the object's provider is enough.
+        All or nothing: 409 says how many objects the target cannot reach.
+        Audited (`virtual_key.objects_reassign`, with the count). Gateways
+        pick the change up within their owner cache (15 s).
+      security:
+        - TenantApiKey: []
+        - AdminToken: []
+      x-admin-scope: admin:virtual-keys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReassignVirtualKeyObjectsRequest'
+      responses:
+        '200':
+          description: Moved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [from_virtual_key_id, to_virtual_key_id, reassigned]
+                properties:
+                  from_virtual_key_id:
+                    type: string
+                    format: uuid
+                  to_virtual_key_id:
+                    type: string
+                    format: uuid
+                  reassigned:
+                    type: integer
+                    description: How many objects moved
+        '400':
+          description: Invalid match, or the target is the source
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/AdminForbidden'
+        '404':
+          description: No such source (a key or a deleted key with records) or target key in this tenant
+        '409':
+          description: The target key is not active or its pool cannot reach every object
 
   /api/v1/admin/inference-credentials:
     get:

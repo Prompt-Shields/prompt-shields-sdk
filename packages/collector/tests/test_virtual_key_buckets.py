@@ -1,5 +1,5 @@
 """Validation of the storage buckets pinned on a virtual key (#343,
-migration 082): one S3 / GCS bucket name per provider, for Bedrock and
+migration 084): one S3 / GCS bucket name per provider, for Bedrock and
 Vertex AI only."""
 
 from __future__ import annotations

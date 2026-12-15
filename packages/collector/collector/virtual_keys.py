@@ -42,9 +42,15 @@ A key's ``object_scope`` is ``key`` (default: only its own objects) or
 ``pool`` (every object its credentials reach, including objects created
 outside the gateway or before ownership was recorded: the pool's admin
 key). One owner per (tenant, object id), first writer wins; an admin can
-assign or reassign an object to a key (``assign_object``).
+assign or reassign an object to a key (``assign_object``), or move every
+object of one key to another key of the tenant whose pool reaches them
+(``reassign_objects``: after a rotation, or before or after deleting the
+old key). Deleting a key keeps its rows (migration 083), so its objects
+stay unreachable to every other ``key``-scoped key and cannot be claimed
+(fail closed) until an admin moves them. Rows can be purged after a
+per-tenant retention period (opt-in, collector.retention).
 
-Storage buckets (#343, migration 082): Bedrock and Vertex AI uploads and
+Storage buckets (#343, migration 084): Bedrock and Vertex AI uploads and
 batches write into a storage bucket the caller names (``x-portkey-aws-s3-
 bucket``, ``x-portkey-vertex-storage-bucket-name`` or the config fields), so
 a ``key``-scoped key could write objects into any bucket its pool's
@@ -94,7 +100,7 @@ from db.models import (
     VirtualKeyObject,
     uuid7,
 )
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -446,12 +452,17 @@ def serialize(
     }
 
 
-async def find(db: AsyncSession, tenant_id: UUID, key_id: UUID) -> VirtualKey | None:
-    return (
-        await db.execute(
-            select(VirtualKey).where(VirtualKey.tenant_id == tenant_id, VirtualKey.id == key_id)
-        )
-    ).scalar_one_or_none()
+async def find(
+    db: AsyncSession, tenant_id: UUID, key_id: UUID, *, for_update: bool = False
+) -> VirtualKey | None:
+    """The tenant's key. ``for_update`` locks its row first: every change to
+    a key's pool (PATCH) and every bulk object move (``reassign_objects``)
+    takes this lock, so a move's reachability check cannot race a pool
+    change."""
+    q = select(VirtualKey).where(VirtualKey.tenant_id == tenant_id, VirtualKey.id == key_id)
+    if for_update:
+        q = q.with_for_update().execution_options(populate_existing=True)
+    return (await db.execute(q)).scalar_one_or_none()
 
 
 async def list_keys(db: AsyncSession, tenant_id: UUID) -> list[VirtualKey]:
@@ -995,6 +1006,128 @@ async def assign_object(
         row.provider = ref.provider
     await db.flush()
     return row, previous
+
+
+# How reassign_objects checks that the target key can reach the objects:
+# credential: an object recorded with the pool credential that created it
+# needs that credential in the target's pool, one recorded with only a
+# provider needs a credential of that provider; provider: a credential of
+# the object's provider is enough (a pool rebuilt on new credentials for
+# the same provider accounts). Objects recorded with neither always move.
+MATCH_CREDENTIAL, MATCH_PROVIDER = "credential", "provider"
+MATCHES = (MATCH_CREDENTIAL, MATCH_PROVIDER)
+
+
+class ReassignRefused(Exception):
+    """The target key cannot take the objects (detail says why)."""
+
+
+async def has_objects(db: AsyncSession, tenant_id: UUID, key_id: UUID) -> bool:
+    return (
+        await db.execute(
+            select(VirtualKeyObject.id)
+            .where(VirtualKeyObject.tenant_id == tenant_id, VirtualKeyObject.virtual_key_id == key_id)
+            .limit(1)
+        )
+    ).first() is not None
+
+
+async def count_objects(db: AsyncSession, tenant_id: UUID, key_id: UUID) -> int:
+    return (
+        await db.execute(
+            select(func.count())
+            .select_from(VirtualKeyObject)
+            .where(VirtualKeyObject.tenant_id == tenant_id, VirtualKeyObject.virtual_key_id == key_id)
+        )
+    ).scalar_one()
+
+
+async def reassign_objects(
+    db: AsyncSession,
+    tenant_id: UUID,
+    from_key_id: UUID,
+    to_key_id: UUID,
+    *,
+    match: str = MATCH_CREDENTIAL,
+    now: datetime | None = None,
+) -> int:
+    """Move every object ``from_key_id`` owns to ``to_key_id`` (after a
+    rotation, or before or after deleting the first key: a deleted key's
+    rows are kept, migration 083). Both are read in ``tenant_id`` only; the
+    source may be a deleted key, the target must be an active key of the
+    tenant. All or nothing: raises ReassignRefused when the target is not
+    active or its pool cannot reach every object (``match``), LookupError
+    when the target is not in the tenant, ValueError on bad input. Returns
+    how many objects moved. Does not commit."""
+    if match not in MATCHES:
+        raise ValueError(f"match must be one of {', '.join(MATCHES)}")
+    if from_key_id == to_key_id:
+        raise ValueError("the target key must differ from the source key")
+    # Lock both keys, in a fixed (sorted) order so crosswise moves (A to B
+    # while B to A, or a delete with reassign) cannot deadlock. PATCH takes
+    # the same lock before it changes a pool, so the target's pool read
+    # below holds until this transaction ends. A deleted source has no row.
+    target = None
+    for kid in sorted({from_key_id, to_key_id}):
+        row = await find(db, tenant_id, kid, for_update=True)
+        if kid == to_key_id:
+            target = row
+    if target is None:
+        raise LookupError(str(to_key_id))
+    now = now or _utcnow()
+    if status(target, now) != ACTIVE:
+        raise ReassignRefused(f"the target key is {status(target, now)}")
+    # Only credentials the gateway would serve (not disabled, not expired).
+    creds = [
+        c
+        for c in await pool(db, tenant_id, to_key_id)
+        if c.disabled_at is None and (c.expires_at is None or c.expires_at > now)
+    ]
+    cred_ids = {c.id for c in creds}
+    providers = {(c.provider or "").lower() for c in creds}
+    # Move and check in one statement (UPDATE ... RETURNING), inside a
+    # savepoint: rows recorded for the source while this runs are either
+    # moved and checked here or left with the source; never moved unchecked.
+    # Raising inside the block rolls the savepoint (and only it) back.
+    # Aggregated in the database (WITH moved AS (UPDATE ... RETURNING)
+    # ... GROUP BY), so a large key is not loaded row by row.
+    async with db.begin_nested():
+        moved_cte = (
+            update(VirtualKeyObject)
+            .where(
+                VirtualKeyObject.tenant_id == tenant_id,
+                VirtualKeyObject.virtual_key_id == from_key_id,
+            )
+            .values(virtual_key_id=to_key_id)
+            .returning(VirtualKeyObject.credential_id, VirtualKeyObject.provider)
+            .cte("moved")
+        )
+        groups = (
+            await db.execute(
+                select(moved_cte.c.credential_id, moved_cte.c.provider, func.count()).group_by(
+                    moved_cte.c.credential_id, moved_cte.c.provider
+                )
+            )
+        ).all()
+        total = sum(n for _, _, n in groups)
+        unreachable = 0
+        for cred_id, provider, n in groups:
+            if match == MATCH_CREDENTIAL and cred_id is not None:
+                ok = cred_id in cred_ids
+            elif provider is not None:
+                ok = provider.lower() in providers
+            else:
+                # Recorded with neither (an admin assignment without provider).
+                ok = True
+            if not ok:
+                unreachable += n
+        if unreachable:
+            hint = " (or set match to provider)" if match == MATCH_CREDENTIAL else ""
+            raise ReassignRefused(
+                f"{unreachable} object(s) were made with credentials the target key's "
+                f"pool does not hold or does not serve{hint}"
+            )
+    return total
 
 
 def serialize_object(row: VirtualKeyObject) -> dict:
