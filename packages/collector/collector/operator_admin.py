@@ -386,7 +386,12 @@ async def _get_tenant(db, tenant_id: UUID, for_update: bool = False) -> Tenant:
     stmt = select(Tenant).where(Tenant.id == tenant_id)
     if for_update:
         # Concurrent settings merges must not overwrite each other's keys.
-        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        # FOR NO KEY UPDATE, like the other settings writers: serializes them
+        # without blocking inserts that reference the tenant (webhook
+        # deliveries written under the audit chain lock).
+        stmt = stmt.with_for_update(key_share=True).execution_options(
+            populate_existing=True
+        )
     row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise _problem(404, "Not Found", "Tenant not found")

@@ -123,3 +123,14 @@ async def test_settings_lock_does_not_block_inserts_that_reference_the_tenant(se
             )
             await conn.rollback()
         await s.rollback()
+
+
+async def test_connector_state_save_over_null_or_scalar_settings(seeded_db):
+    f = _factory(seeded_db)
+    tid = (await _tenant(f)).id
+    for raw in ("'null'::jsonb", "NULL", "'[1]'::jsonb"):
+        async with seeded_db.begin() as conn:
+            await conn.execute(text(f"UPDATE tenants SET settings = {raw} WHERE id = :t"), {"t": tid})
+        async with f() as s:
+            await connectors.save_sync_state(s, tid, "siem", {"cursor": "c"})
+        assert await _settings(f, tid) == {"connectors": {"siem": {"cursor": "c"}}}

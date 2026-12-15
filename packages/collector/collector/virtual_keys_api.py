@@ -249,6 +249,12 @@ async def _view(db, tenant_id: UUID, row) -> dict:
     return vk.serialize(row, await vk.pool(db, tenant_id, row.id))
 
 
+def _is_deadlock(exc: DBAPIError) -> bool:
+    orig = getattr(exc, "orig", None)
+    code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return code == "40P01" or "deadlock detected" in str(exc)
+
+
 async def _audited(
     request: Request,
     principal: AdminPrincipal,
@@ -263,18 +269,26 @@ async def _audited(
     tenant_id = principal.tenant_id
     actor = audit_trail.tenant_key_actor(request)
     try:
-        status, body, target_id = await work()
-        await audit_trail.record(
-            db,
-            tenant_id=tenant_id,
-            action=action,
-            actor=actor,
-            target_type=vk.TARGET_TYPE,
-            target_id=target_id,
-            status_code=status,
-            details=details,
-        )
-        await db.commit()
+        try:
+            status, body, target_id = await work()
+            await audit_trail.record(
+                db,
+                tenant_id=tenant_id,
+                action=action,
+                actor=actor,
+                target_type=vk.TARGET_TYPE,
+                target_id=target_id,
+                status_code=status,
+                details=details,
+            )
+            await db.commit()
+        except DBAPIError as exc:
+            # Key rows are locked in a fixed order, so a deadlock should not
+            # happen; if one does (in the work or the audit write), answer
+            # and audit a retryable conflict instead of a 500.
+            if not _is_deadlock(exc):
+                raise
+            raise _problem(409, "Conflict", "Concurrent change; try again") from exc
     except HTTPException as exc:
         await db.rollback()
         await audit_trail.record_committed(
@@ -570,14 +584,6 @@ async def _reassign(db, tenant_id: UUID, from_id: UUID, to_id: UUID, match: str)
         raise _problem(409, "Conflict", str(exc)) from exc
     except ValueError as exc:
         raise _bad(exc) from exc
-    except DBAPIError as exc:
-        # Locks are taken in a fixed order, so this should not happen; if
-        # it does, answer (and audit) a retryable conflict, not a 500.
-        orig = getattr(exc, "orig", None)
-        code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
-        if code == "40P01":
-            raise _problem(409, "Conflict", "Concurrent change; try again") from exc
-        raise
 
 
 @router.delete(_ONE, status_code=204, summary="Delete a virtual key")

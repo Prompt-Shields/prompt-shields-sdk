@@ -608,7 +608,8 @@ async def save_sync_state(
         await db.execute(
             text(
                 "UPDATE tenants SET settings = jsonb_set("
-                "coalesce(settings, '{}'::jsonb), ARRAY[CAST(:key AS text)], "
+                "(CASE WHEN jsonb_typeof(settings) = 'object' "
+                "THEN settings ELSE '{}'::jsonb END), ARRAY[CAST(:key AS text)], "
                 "(CASE WHEN jsonb_typeof(settings -> CAST(:key AS text)) = 'object' "
                 "THEN settings -> CAST(:key AS text) ELSE '{}'::jsonb END) "
                 "|| jsonb_build_object(CAST(:connector AS text), CAST(:state AS jsonb))) "
