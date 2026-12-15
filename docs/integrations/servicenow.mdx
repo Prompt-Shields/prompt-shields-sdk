@@ -16,7 +16,9 @@ Connect Prompt Shields to ServiceNow to add AI assets to your CMDB.
   identification rules below in a sub-production instance before using it
   in production. A [dry run](#dry-run) shows what a sync would send
   without writing anything, and [read-back verification](#read-back-verification)
-  checks that every CI and relationship landed.
+  checks that every CI, relationship, business unit reference and risk
+  key value landed. The connector runs in the collector; it is not
+  packaged as a scoped app or IntegrationHub spoke.
 </Info>
 
 ## How it works
@@ -140,6 +142,40 @@ The run result and `last_counts` gain `models`, the number of model CIs
 sent. A model that appears in several IRE requests is counted once for
 each request. No extra Partner API scope is needed: the model comes
 from the asset.
+
+**Preflight.** Before the first IRE request of a run, the connector checks
+that `model_class` exists on the instance and is a CMDB class: it reads
+`sys_db_object` (`GET /api/now/table/sys_db_object?sysparm_query=name=<class>`)
+and follows `super_class` until it reaches `cmdb_ci`. If the class is not
+there, does not extend `cmdb_ci`, or `sys_db_object` cannot be read, the
+run fails before anything is written, with a message that says which
+(for example `model_class cmdb_ci_ai_model_deployment does not exist on
+the instance (no sys_db_object entry); install the application that
+provides it ...`), and the cursor stays where it was. It also reads the
+CI Identifier that applies to the class, its own or the nearest parent's
+(`cmdb_identifier` by `applies_to`, then its `cmdb_identifier_entry`
+rows), and reports it in the run result as `preflight.model_class` and in
+the connector state as `last_preflight`:
+
+```json
+{"class": "cmdb_ci_ai_model_deployment", "exists": true,
+ "extends": ["cmdb_ci", "cmdb"],
+ "identification_rule": {"readable": true, "found": true,
+   "applies_to": "cmdb_ci_ai_model_deployment", "inherited": false,
+   "active": true, "independent": true,
+   "entries": [{"attributes": ["correlation_id"], "priority": 100, "active": true}],
+   "on_correlation_id": true}}
+```
+
+The example is illustrative: the hierarchy and the rule depend on your
+release and on what you configured, and have not been checked against a
+live instance. A rule the integration user cannot read is reported as
+`{"readable": false}` and does not fail the run; a rule with no active
+entry on `correlation_id` is logged as a warning, since IRE then cannot
+identify the model CIs the connector sends. The integration user needs
+read access to `sys_db_object` (and, for the rule, `cmdb_identifier` and
+`cmdb_identifier_entry`). Set `"check_model_class": false` to skip the
+preflight. Dry runs do not run it, because they call nothing.
 
 ### Data flows
 
@@ -272,6 +308,8 @@ asset), `self_hosted_vendors` (JSON list, see above), `provider_class`
 (default `cmdb_ci_service`;
 `null` pushes assets only, without vendor CIs or relationships),
 `model_class` (default `null`: off; see [AI models](#ai-models-opt-in)),
+`check_model_class` (default `true`: the [preflight](#ai-models-opt-in)
+runs whenever `model_class` is set),
 `known_subclasses` (default `{}`; see
 [Read-back verification](#read-back-verification)) and
 `batch_size` (assets per IRE request, default 50, at most 100; a request
@@ -310,6 +348,12 @@ and loopback, link-local and cloud metadata addresses (for example
   of its lifetime if shorter). If a call still answers `401`, the token is
   fetched again and the call repeated once; a second `401` fails the run.
   Tokens are never logged.
+- Through the Table API the connector only reads, and only the tables
+  listed under [Read-back verification](#read-back-verification); any
+  other table is refused in the client. Queries carry only sys_ids IRE
+  returned and validated class names, never asset values. Values read
+  back are reported only when they are risk levels, table or field names
+  or the connector's own identifiers; other text shows as `?`.
 - Requests time out after 30 seconds; `429`, `5xx` and network errors are
   retried up to four times, honouring `Retry-After`.
 
@@ -373,15 +417,53 @@ the classes to accept for it, for example
 `{"cmdb_ci_function_ai": ["u_ai_function_ext"]}`. These entries add to the
 built-in list and do not replace it.
 
-Business unit records and risk key values are not read back. If any CI or
-relationship is missing, the run fails, the cursor stays where it was, and
-the result and the connector state (`last_verification`) list up to 20
-missing identifiers (`correlation_id`s, and `<parent> <type> <child>` for
+With [business units](#business-units-and-risk-mappings-opt-in) on, the
+read-back also checks them:
+
+- `GET /api/now/table/<business_unit_table>?sysparm_query=sys_idIN<sys_ids>`
+  for the business unit records IRE returned, matched to the records sent
+  on `name` (whitespace collapsed, case-insensitive). A business unit
+  with no record, or with two, is missing
+  (`promptshields:business-unit:<name>`).
+- The CI lookup above also reads each asset CI's `business_unit_field`
+  (`department` by default). An asset CI whose field does not hold its
+  business unit's sys_id is missing as
+  `<correlation_id> department -> promptshields:business-unit:<name>`.
+
+With [risk mappings](#business-units-and-risk-mappings-opt-in) on:
+
+- `GET /api/now/table/cmdb_key_value?sysparm_query=configuration_itemIN<asset sys_ids>^keySTARTSWITHpromptshields:risk:`
+  for every asset CI pushed in the run. Each entry sent must be there
+  with the value sent; a missing entry is listed as
+  `<correlation_id> <key>`, a different value as
+  `<correlation_id> <key> (value <level>, sent <level>)` (a value that is
+  not a risk level is shown as `?`).
+- `promptshields:risk:*` keys on the CI that the run did not send are left
+  from earlier runs (the connector never deletes). They are listed under
+  `stale_risk_keys` (up to 20, with `stale_risk_keys_count`) and do not
+  fail the run; remove them in ServiceNow if the mapping was rejected.
+
+The verification then also has `business_units_checked`,
+`business_unit_references_checked` and `risk_entries_checked`. An
+incremental run reads back only the assets it pushed, so a full sync with
+`verify` is the way to check everything.
+
+If any CI, relationship, business unit record, reference or risk entry is
+missing, the run fails, the cursor stays where it was, and the result and
+the connector state (`last_verification`) list up to 20 missing
+identifiers (`correlation_id`s, and `<parent> <type> <child>` for
 relationships; a relationship whose CI is missing is listed too) with the
 counts. `"verify": false` (or `--no-verify`) skips the read-back for one
-run even when the tenant's setting enables it. The integration user needs read access to
-`cmdb_ci` and `cmdb_rel_ci` (`itil` has it). Running a first full sync
-with `verify` against a PDI is the round-trip check for a new instance.
+run even when the tenant's setting enables it. The integration user needs
+read access to `cmdb_ci` and `cmdb_rel_ci` (`itil` has it), plus the
+business unit table and `cmdb_key_value` when those options are on. The
+connector reads only the tables it needs (`cmdb_ci`, `cmdb_rel_ci`,
+`cmdb_key_value`, the configured business unit table, and for the
+preflight `sys_db_object`, `cmdb_identifier` and `cmdb_identifier_entry`)
+and never writes through the Table API. Running a first full sync with
+`verify` against a PDI is the round-trip check for a new instance; the
+tests replay hand-built Table API responses, not ones recorded from a
+live instance.
 
 ## Do it yourself
 

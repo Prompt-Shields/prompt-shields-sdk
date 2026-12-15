@@ -1338,11 +1338,15 @@ class SpendAlert(Base):
 
     One row per (tenant, group_by, group_key, day), so re-running the job
     for a day changes nothing. ``group_key`` is the asset's use case name
-    (``(none)`` when it has none), the asset id, the team id or the project
-    id, per ``group_by``. ``team_id`` / ``project_id`` (#347) are set for
-    ``team`` and ``project`` alerts (a project alert's team is the one its
-    spend was attributed to that day); no foreign keys, like the events.
-    Numbers only: no prompt content, no personal data. ``acknowledged_by``
+    (``(none)`` when it has none), the asset id, the team id, the project
+    id or, for ``user`` alerts, the user's salted hash
+    (``ai_usage_events.user_id_hash``, never the id as sent), per
+    ``group_by``. ``team_id`` / ``project_id`` (#347) are set for ``team``
+    and ``project`` alerts (a project alert's team is the one its spend was
+    attributed to that day) and ``team_id`` for ``user`` alerts (the team
+    most of the user's spend that day was attributed to); no foreign keys,
+    like the events. Erasing the user deletes their ``user`` alerts.
+    Numbers only: no prompt content, no personal data beyond that hash. ``acknowledged_by``
     names the credential that acknowledged it (``partner:<id>``), never a
     person. Rows for days before the tenant's retention cutoff are purged
     with the events.

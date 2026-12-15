@@ -164,6 +164,50 @@ def test_group_bys_judge_projects_before_teams():
     assert sa.group_bys_for(DEFAULTS) == ["use_case"]
     on = replace(DEFAULTS, team_project=True, group_by="asset")
     assert sa.group_bys_for(on) == ["asset", "project", "team"]
+    assert sa.group_bys_for(replace(on, per_user=True)) == ["asset", "project", "team", "user"]
+    assert sa.group_bys_for(replace(DEFAULTS, per_user=True)) == ["use_case", "user"]
+
+
+class TestPerUserConfig:
+    def test_off_by_default_with_a_floor_and_a_cap(self):
+        assert DEFAULTS.per_user is False
+        assert DEFAULTS.per_user_min_spend_usd == 10.0
+        assert DEFAULTS.per_user_max_users == 100
+
+    def test_overrides_and_validation(self):
+        cfg = config_for({"spend_anomaly": {"per_user": True, "per_user_min_spend_usd": 2,
+                                            "per_user_max_users": 500}})
+        assert (cfg.per_user, cfg.per_user_min_spend_usd, cfg.per_user_max_users) == (
+            True, 2.0, 500)
+        # Invalid values fall back to the defaults.
+        cfg = config_for({"spend_anomaly": {"per_user": "yes", "per_user_max_users": 5000}})
+        assert (cfg.per_user, cfg.per_user_max_users) == (False, 100)
+        assert sa.settings_errors({"per_user": True, "per_user_max_users": 1}) == []
+        assert sa.settings_errors(
+            {"per_user": 1, "per_user_min_spend_usd": -1, "per_user_max_users": 0.5}
+        ) == [
+            "settings.spend_anomaly.per_user must be true or false",
+            "settings.spend_anomaly.per_user_max_users must be an integer",
+            "settings.spend_anomaly.per_user_min_spend_usd must be between 0 and 1e+06",
+        ]
+        assert sa.settings_errors({"per_user_max_users": 1001}) == [
+            "settings.spend_anomaly.per_user_max_users must be between 1 and 1000"
+        ]
+        # `user` is an extra grouping, not a primary `group_by`.
+        assert sa.settings_errors({"group_by": "user"}) != []
+
+
+def test_user_alerts_serialize_the_hash_only_for_user_alerts():
+    common = {
+        "id": uuid.uuid4(), "day": date(2026, 3, 15), "observed_cost": 40,
+        "baseline_cost": 10.0, "baseline_sigma": 1.0, "z_score": 30.0, "threshold_sigma": 3.0,
+        "history_days": 28, "severity": "critical", "status": "open",
+        "created_at": datetime(2026, 3, 16, tzinfo=UTC),
+    }
+    user = sa.serialize_alert(SpendAlert(group_by="user", group_key="ab" * 32, **common))
+    assert user["user_id_hash"] == "ab" * 32 and user["group_key"] == "ab" * 32
+    other = sa.serialize_alert(SpendAlert(group_by="use_case", group_key="ab" * 32, **common))
+    assert other["user_id_hash"] is None
 
 
 def test_days_to_check_are_complete_utc_days():

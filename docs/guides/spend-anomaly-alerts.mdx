@@ -1,13 +1,13 @@
 ---
 title: Spend Anomaly Alerts
-description: Daily spend per use case, team and project checked against an EWMA baseline, delivered as signed webhooks and acknowledged through the Partner API
+description: Daily spend per use case, team, project and user checked against an EWMA baseline, delivered as signed webhooks and acknowledged through the Partner API
 ---
 
 # Spend Anomaly Alerts
 
-The collector can flag a day on which a use case, team or project spent far more than usual. A daily job sums `cost` from the usage events per UTC day and per use case (the asset's `use_case_name`; assets without one share the key `(none)`), or per asset, and compares each day with a baseline built from the days before it. A spike becomes a **spend alert**: a row you can list and acknowledge through the Partner API, and a signed `spend.anomaly` [webhook](/api-reference/sync/webhooks) event.
+The collector can flag a day on which a use case, team, project or end user spent far more than usual. A daily job sums `cost` from the usage events per UTC day and per use case (the asset's `use_case_name`; assets without one share the key `(none)`), or per asset, and compares each day with a baseline built from the days before it. A spike becomes a **spend alert**: a row you can list and acknowledge through the Partner API, and a signed `spend.anomaly` [webhook](/api-reference/sync/webhooks) event.
 
-Alerts hold numbers only (spend, baseline, z-score), never prompt content or personal data.
+Alerts hold numbers only (spend, baseline, z-score), never prompt content or personal data. A [per-user](#users) alert names its user by the salted hash stored on usage events, never the id as sent.
 
 ## How a day is judged
 
@@ -39,6 +39,9 @@ Defaults suit most tenants. An operator can override any of them per tenant in `
 | `min_sigma_fraction` | `0.1` | 0–10 | Floor for σ as a fraction of the baseline |
 | `team_project` | `false` | | Also judge each team and each project (see [below](#teams-and-projects)) |
 | `team_project_min_spend_usd` | `10` | ≥ 0 | A team or project day with less spend than this is not judged |
+| `per_user` | `false` | | Also judge each end user (see [below](#users)) |
+| `per_user_min_spend_usd` | `10` | ≥ 0 | A user day with less spend than this is not judged |
+| `per_user_max_users` | `100` | 1–1000 | At most this many users (the day's biggest spenders) are judged per tenant and day |
 
 An invalid value is refused by the API (400); setting `spend_anomaly` to `null` restores the defaults.
 
@@ -58,6 +61,23 @@ With `team_project: true` the job also judges each [team and project](/guides/co
 
 Alerts stay unique per tenant, grouping, group and day (a team's id or a project's id is its group), so re-running a day never sends a second event. Off by default: turning it on adds `team` and `project` values to `group_by` in alerts and events, so check that your receiver treats unknown `group_by` values as another grouping first.
 
+## Users
+
+With `per_user: true` the job also judges each end user's spend, besides `group_by` (and teams and projects, if on):
+
+```json
+{"settings": {"spend_anomaly": {"per_user": true, "per_user_min_spend_usd": 25, "per_user_max_users": 200}}}
+```
+
+- **What a series is.** The user's salted hash on each usage event (`user_id_hash`: HMAC-SHA256 of the `user_id` the gateway or SDK sent, with the tenant's salt; see [data retention](/guides/data-retention)). The id as sent is never read or stored by the job, even for tenants that set `store_raw_user_ids`. Spend without a user id is not grouped.
+- **Per-user baseline.** Each user has their own EWMA baseline and the same thresholds (`sigma`, `min_delta_usd`, `min_history_days`, the window-peak rule). A new user is not judged until they have `min_history_days` of spend.
+- **Bounded cost.** A user day under `per_user_min_spend_usd` is not judged. Of the users over it, only the `per_user_max_users` with the most spend that day are judged (ties by hash, so a re-run picks the same users); the run reports the rest as `users_not_judged`. One query ranks the day's users and only the judged users' history is read.
+- **Who it is for.** A user alert has `group_by: user`, the hash as `group_key` and `user_id_hash`, and the team most of the user's spend that day was attributed to as `team_id` (null when their spend names no team). Its `spend.anomaly` event names that team and its owners, as for team alerts, so the team owner can look into it.
+- **Suppression rule.** Users are judged after teams. A user alert is **never** left out because a team or project alert covers the same rise: the team alert says spend went up, the user alert says who drove it. User alerts also never explain away a team alert (a team's users are not something its owners manage the way they manage its projects). So one user's spike can raise both a team alert and a user alert; both carry the same `team_id`, so `GET /partner/v1/spend-alerts?team_id=…` lists them together.
+- **Erasure.** [Erasing the user](/guides/data-retention) deletes their alerts (`rows_erased.spend_alerts`) and their webhook outbox rows (`rows_erased.webhook_deliveries`), so a pending delivery is not sent. Copies already delivered to webhook receivers must be erased there.
+
+Off by default: turning it on adds the `user` value to `group_by` in alerts and events.
+
 ## Running the job
 
 There is no scheduler in the collector. The Helm chart (0.4.11 and later) runs it daily as the `spendAnomaly` CronJob (`57 3 * * *`, on by default; `cronJobs.jobs.spendAnomaly` in the chart values). Elsewhere, run the job once a day after midnight UTC, from cron or a Kubernetes CronJob:
@@ -74,6 +94,6 @@ It is safe to re-run: there is at most one alert per tenant, series and day, and
 
 1. Give the partner credential the `spend-alerts:read` scope (and `spend-alerts:acknowledge` to acknowledge). Neither is granted by default or by the legacy `registry:read`.
 2. Subscribe it to `spend.anomaly` with `POST /api/v1/admin/webhooks/subscriptions`. The event id is the alert id.
-3. List alerts with `GET /partner/v1/spend-alerts` (filters: `status`, `severity`, `since`, `until`, `group_by`, `team_id` (the team's alerts and its projects'), `project_id`, `limit`), fetch one with `GET /partner/v1/spend-alerts/{alert_id}`, and acknowledge it with `POST /partner/v1/spend-alerts/{alert_id}/acknowledge`. Acknowledging records the time and the credential (`partner:<id>`); doing it again changes nothing.
+3. List alerts with `GET /partner/v1/spend-alerts` (filters: `status`, `severity`, `since`, `until`, `group_by`, `team_id` (the team's alerts, its projects' and its users'), `project_id`, `user_id_hash`, `limit`), fetch one with `GET /partner/v1/spend-alerts/{alert_id}`, and acknowledge it with `POST /partner/v1/spend-alerts/{alert_id}/acknowledge`. Acknowledging records the time and the credential (`partner:<id>`); doing it again changes nothing.
 
 Alerts for days before the tenant's [retention](/guides/data-retention) cutoff are purged with the usage events, and erasing a tenant removes them.
