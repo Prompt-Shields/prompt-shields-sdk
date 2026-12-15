@@ -663,26 +663,35 @@ export interface ListRiskReviewsParams {
 
 // Spend anomaly alerts (/partner/v1/spend-alerts).
 
-/** `team` and `project` only when the tenant's `teamProject` setting is on. */
-export type SpendAlertGroupBy = OpenString<'use_case' | 'asset' | 'team' | 'project'>;
+/**
+ * `team` and `project` only when the tenant's `teamProject` setting is on,
+ * `user` only when `perUser` is on.
+ */
+export type SpendAlertGroupBy = OpenString<'use_case' | 'asset' | 'team' | 'project' | 'user'>;
 /** The tenant's primary series (`SpendAnomalySettings.groupBy`). */
 export type SpendAnomalyGroupBy = OpenString<'use_case' | 'asset'>;
 export type SpendAlertSeverity = OpenString<'warning' | 'critical'>;
 export type SpendAlertStatus = OpenString<'open' | 'acknowledged'>;
 
 /**
- * One UTC day whose spend for a use case, asset, team or project was far
- * above its EWMA baseline. Amounts are USD.
+ * One UTC day whose spend for a use case, asset, team, project or end user
+ * was far above its EWMA baseline. Amounts are USD.
  */
 export interface SpendAlert {
   id: string;
   groupBy: SpendAlertGroupBy;
-  /** The use case name (`(none)` for assets without one), the asset id, the team id or the project id. */
+  /** The use case name (`(none)` for assets without one), the asset id, the team id, the project id or the user hash. */
   groupKey: string;
-  /** The team, for `team` and `project` alerts (the team the project's spend was attributed to that day). */
+  /**
+   * The team, for `team` and `project` alerts (the team the project's spend
+   * was attributed to that day) and `user` alerts (the team most of the
+   * user's spend that day was attributed to, null if none).
+   */
   teamId: string | null;
   /** The project, for `project` alerts. */
   projectId: string | null;
+  /** The end user's salted hash (as on usage events), for `user` alerts. */
+  userIdHash: string | null;
   /** UTC day, `YYYY-MM-DD`. */
   day: string;
   /** The day's spend. */
@@ -722,10 +731,12 @@ export interface ListSpendAlertsParams {
   /** Last UTC day to include, `YYYY-MM-DD`. */
   until?: string;
   groupBy?: SpendAlertGroupBy;
-  /** Alerts about this team or one of its projects. */
+  /** Alerts about this team, one of its projects or one of its users. */
   teamId?: string;
   /** Alerts about this project. */
   projectId?: string;
+  /** Alerts about this user (the salted hash, 64 hex characters). */
+  userIdHash?: string;
   /** 1 to 500. Server default is 100. */
   limit?: number;
 }
@@ -865,6 +876,12 @@ export interface SpendAnomalySettings {
   teamProject?: boolean;
   /** A team or project day with less spend (USD) is not judged. Default 10. */
   teamProjectMinSpendUsd?: number;
+  /** Also judge each end user's spend, by the salted user hash. Default false. */
+  perUser?: boolean;
+  /** A user day with less spend (USD) is not judged. Default 10. */
+  perUserMinSpendUsd?: number;
+  /** At most this many users (the day's biggest spenders) judged per tenant and day, 1 to 1000. Default 100. */
+  perUserMaxUsers?: number;
 }
 
 // Provider admin credentials (/partner/v1/provider-credentials and

@@ -284,7 +284,7 @@ async def test_partner_filters(env):
     assert len(await ids()) == 3
     async with _client() as c:
         bad = await c.get("/partner/v1/spend-alerts", headers=env["h_pa"],
-                          params={"group_by": "user"})
+                          params={"group_by": "service"})
         assert bad.status_code == 422
 
 

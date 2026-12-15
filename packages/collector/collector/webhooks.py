@@ -22,7 +22,8 @@ Events
   spend.anomaly   the spend anomaly job (collector.spend_anomalies) found a
                   day's spend for a use case or asset far above its EWMA
                   baseline, or (with `team_project`, #347) for a team or
-                  project. Subscribe with `spend.anomaly`; the partner
+                  project, or (with `per_user`) for an end user, named by
+                  the salted user hash. Subscribe with `spend.anomaly`; the partner
                   needs `spend-alerts:read`. The event id is the alert id;
                   the payload is the alert (numbers only), plus the team
                   and project (id, name) and the team's owners (principal
