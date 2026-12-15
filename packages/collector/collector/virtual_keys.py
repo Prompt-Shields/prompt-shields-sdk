@@ -279,6 +279,27 @@ def validate_object_scope(value: str) -> str:
     return value
 
 
+def _valid_s3_bucket(bucket: str) -> bool:
+    """S3 general-purpose bucket naming rules on top of BUCKET_RE: at most
+    63 characters, no ``_``, no ``.-`` / ``-.``, none of the reserved
+    prefixes and suffixes."""
+    return not (
+        len(bucket) > 63
+        or "_" in bucket
+        or ".-" in bucket
+        or "-." in bucket
+        or bucket.startswith(("xn--", "sthree-", "amzn-s3-demo-"))
+        or bucket.endswith(("-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"))
+    )
+
+
+def check_storage_buckets_scope(object_scope: str, storage_buckets: dict | None) -> None:
+    """A pool key is never pinned: refuse a pin on one rather than store a
+    setting the gateway would ignore."""
+    if storage_buckets and object_scope == OBJECT_SCOPE_POOL:
+        raise ValueError("storage_buckets cannot be set on a key with object_scope pool")
+
+
 def validate_storage_buckets(value: dict | None) -> dict | None:
     """None or {}: no bucket pinned. Else ``{provider: bucket}`` for
     providers in BUCKET_PROVIDERS, each a valid S3 / GCS bucket name (no
@@ -299,7 +320,7 @@ def validate_storage_buckets(value: dict | None) -> dict | None:
             or not BUCKET_RE.fullmatch(bucket)
             or ".." in bucket
             or re.fullmatch(r"\d+\.\d+\.\d+\.\d+", bucket)
-            or (provider == "bedrock" and (len(bucket) > 63 or "_" in bucket))
+            or (provider == "bedrock" and not _valid_s3_bucket(bucket))
         ):
             raise ValueError(
                 f"storage_buckets.{provider} must be a bucket name: 3-63 characters from "

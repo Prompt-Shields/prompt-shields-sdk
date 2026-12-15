@@ -6,7 +6,7 @@
  */
 jest.mock('jose', () => ({}));
 
-import { createHash } from 'crypto';
+import { createHash, createHmac } from 'crypto';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
@@ -72,6 +72,13 @@ function resolutionFor(key: string) {
         label: 'shared',
         key_fingerprint: sha16('sk-pool'),
         api_key: 'sk-pool',
+      },
+      {
+        id: '01900000-0000-7000-8000-0000000000c2',
+        provider: 'bedrock',
+        label: 'bedrock',
+        key_fingerprint: sha16('aws'),
+        api_key: 'AKIAEXAMPLE:secret',
       },
       {
         id: '01900000-0000-7000-8000-0000000000c3',
@@ -145,6 +152,14 @@ const batchJob = () =>
     createTime: '2026-11-06T00:00:00Z',
     inputConfig: { gcsSource: { uris: [`gs://${PINNED}/in.jsonl`] } },
     outputConfig: { gcsDestination: { outputUriPrefix: `gs://${PINNED}/` } },
+  });
+
+const getAs = (key: string, path: string) =>
+  app.request(path, {
+    headers: {
+      authorization: `Bearer ${key}`,
+      'x-portkey-provider': 'openai',
+    },
   });
 
 const errorCode = async (res: Response) =>
@@ -228,6 +243,8 @@ afterEach(async () => {
   await settleSecurityEvents();
   flushSecurityEvents(true);
   writeSpy.mockRestore();
+  delete process.env.PS_VIRTUAL_KEYS_OBJECT_ISOLATION;
+  delete process.env.PS_USER_HASH_SALT;
 });
 
 afterAll(() => {
@@ -470,6 +487,59 @@ describe('Bedrock', () => {
     }
   });
 
+  test('batch output and fine-tunes, including via override_params', () => {
+    const input = { input_file_id: encodeURIComponent('s3://team-a-s3/in') };
+    const train = {
+      training_file: encodeURIComponent('s3://team-a-s3/t.jsonl'),
+    };
+    const out = (s3Uri: string) => ({ s3OutputDataConfig: { s3Uri } });
+    const check = (fn: string, body: object, overrideParams?: object) =>
+      storageBucketDenied(
+        ctxFor('key'),
+        fn,
+        { provider: 'bedrock', overrideParams },
+        body
+      ) instanceof Response;
+    // Allowed.
+    expect(check('createBatch', input)).toBe(false);
+    expect(
+      check('createBatch', {
+        ...input,
+        output_data_config: out('s3://team-a-s3/o/'),
+      })
+    ).toBe(false);
+    expect(
+      check('createBatch', { ...input, output_data_config: 'portkey-default' })
+    ).toBe(false);
+    expect(check('createFinetune', { ...train, suffix: 'x' })).toBe(false);
+    expect(
+      check('createFinetune', {
+        ...train,
+        output_file: { s3Uri: 's3://team-a-s3/o/' },
+      })
+    ).toBe(false);
+    // Refused.
+    for (const [fn, body, override] of [
+      ['createBatch', input, { output_data_config: out('s3://other/') }],
+      ['createBatch', { ...input, output_data_config: out('s3://team-a-s3') }],
+      // Read raw by Bedrock: an encoded URI is not decoded.
+      [
+        'createBatch',
+        {
+          ...input,
+          output_data_config: out(encodeURIComponent('s3://team-a-s3/o/')),
+        },
+      ],
+      ['createFinetune', {}],
+      ['createFinetune', { training_file: 's3://team-a-s3' }],
+      ['createFinetune', train, { training_file: 's3://other/t.jsonl' }],
+      ['createFinetune', train, { output_file: { s3Uri: 's3://other/' } }],
+      ['createFinetune', { ...train, validation_file: 's3://other/v' }],
+      ['createFinetune', { ...train, output_file: undefined }],
+    ] as [string, object, object?][])
+      expect(check(fn, body, override)).toBe(true);
+  });
+
   test('no pin, another provider, a pool key or another endpoint: unchanged', () => {
     const option = { provider: 'bedrock', awsS3Bucket: 'anything' };
     expect(
@@ -501,6 +571,191 @@ describe('Bedrock', () => {
   });
 });
 
+// ── Bedrock and Vertex AI batches and fine-tunes through the app ─────
+
+describe('batch output and fine-tunes (pinned with object isolation on or off)', () => {
+  const S3 = 'team-a-s3';
+  const enc = encodeURIComponent;
+  const BEDROCK = {
+    'x-portkey-provider': 'bedrock',
+    'x-portkey-aws-region': 'us-east-1',
+  };
+  const as = (key: string, headers: Record<string, string>) => ({
+    authorization: `Bearer ${key}`,
+    ...headers,
+  });
+  const bedrockBatch = (body: Record<string, unknown>) =>
+    post(
+      app,
+      '/v1/batches',
+      {
+        model: 'anthropic.claude-3-haiku',
+        role_arn: 'arn:aws:iam::123456789012:role/batch',
+        endpoint: '/v1/chat/completions',
+        completion_window: '24h',
+        input_file_id: enc(`s3://${S3}/in.jsonl`),
+        ...body,
+      },
+      as(KEY_A, BEDROCK)
+    );
+  const finetune = (headers: Record<string, string>, body: object) =>
+    post(
+      app,
+      '/v1/fine_tuning/jobs',
+      { model: 'base-model', suffix: 'tuned', ...body },
+      as(KEY_A, headers)
+    );
+
+  for (const isolation of ['off', 'on']) {
+    describe(`object isolation ${isolation}`, () => {
+      beforeEach(() => {
+        process.env.PS_VIRTUAL_KEYS_OBJECT_ISOLATION = isolation;
+        buckets = { bedrock: S3, 'vertex-ai': PINNED };
+        for (const uri of [
+          `s3://${S3}/in.jsonl`,
+          `s3://${S3}/train.jsonl`,
+          `s3://${S3}/valid.jsonl`,
+          's3://other/train.jsonl',
+          `gs://${PINNED}/train.jsonl`,
+          'gs://someone-elses/train.jsonl',
+        ])
+          objectOwners.set(enc(uri), A);
+      });
+
+      // With isolation on, ./objects.ts may refuse first (a folder or an
+      // object the key does not own); either way nothing reaches AWS/GCP.
+      const expectRefused = async (res: Response) => {
+        const code = await errorCode(res);
+        if (isolation === 'off') {
+          expect(res.status).toBe(400);
+          expect(code).toBe('virtual_key_storage_bucket_not_allowed');
+        } else {
+          expect([400, 404]).toContain(res.status);
+          expect(code).toMatch(/^virtual_key_/);
+        }
+      };
+
+      test('Bedrock: a batch output outside the pinned bucket is refused (body or override_params)', async () => {
+        for (const [body] of [
+          [
+            {
+              output_data_config: {
+                s3OutputDataConfig: { s3Uri: 's3://other/' },
+              },
+            },
+            undefined,
+          ],
+          [
+            {
+              output_data_config: {
+                s3OutputDataConfig: { s3Uri: `s3://${S3}` },
+              },
+            },
+            undefined,
+          ],
+          [{ output_data_config: { s3Uri: 's3://other/' } }, undefined],
+          [{ output_data_config: 's3://other/' }, undefined],
+          [{ output_data_config: { s3OutputDataConfig: {} } }, undefined],
+          [{ output_data_config: null }, undefined],
+        ] as const) {
+          const res = await bedrockBatch(body);
+          await expectRefused(res);
+        }
+        expect(upstreamCalls).toHaveLength(0);
+        const events = await isolationEvents();
+        expect(events.length).toBeGreaterThan(0);
+        expect(JSON.stringify(events)).not.toContain('s3://');
+      });
+
+      test('Bedrock: the default batch output stays in the pinned bucket', async () => {
+        upstream(
+          /bedrock\.us-east-1\.amazonaws\.com\/model-invocation-job$/,
+          () =>
+            json({
+              jobArn: 'arn:aws:bedrock:us-east-1:1:model-invocation-job/x',
+            })
+        );
+        const res = await bedrockBatch({});
+        expect(res.status).toBe(200);
+        expect(upstreamCalls).toHaveLength(1);
+        const out = upstreamCalls[0].body.outputDataConfig.s3OutputDataConfig;
+        expect(bucketOf(out.s3Uri, 's3', false)).toBe(S3);
+      });
+
+      test('Bedrock: a fine-tune reads and writes only the pinned bucket', async () => {
+        const train = enc(`s3://${S3}/train.jsonl`);
+        for (const body of [
+          { training_file: enc('s3://other/train.jsonl') },
+          { training_file: train, validation_file: enc('s3://other/v.jsonl') },
+          { training_file: train, output_file: { s3Uri: 's3://other/out/' } },
+          { training_file: train, output_file: 's3://other/out/' },
+          { training_file: train, output_file: { s3Uri: `s3://${S3}` } },
+          { training_file: train, output_file: null },
+        ]) {
+          const res = await finetune(BEDROCK, {
+            role_arn: 'arn:aws:iam::123456789012:role/ft',
+            ...body,
+          });
+          await expectRefused(res);
+        }
+        expect(upstreamCalls).toHaveLength(0);
+
+        upstream(
+          /bedrock\.us-east-1\.amazonaws\.com\/model-customization-jobs$/,
+          () =>
+            json({
+              jobArn: 'arn:aws:bedrock:us-east-1:1:model-customization-job/x',
+            })
+        );
+        for (const body of [
+          {
+            training_file: train,
+            validation_file: enc(`s3://${S3}/valid.jsonl`),
+          },
+          // A caller-chosen folder is refused by object isolation itself.
+          ...(isolation === 'off'
+            ? [
+                {
+                  training_file: train,
+                  output_file: { s3Uri: `s3://${S3}/out/` },
+                },
+              ]
+            : []),
+        ]) {
+          const res = await finetune(BEDROCK, {
+            role_arn: 'arn:aws:iam::123456789012:role/ft',
+            ...body,
+          });
+          expect(res.status).toBe(200);
+        }
+        expect(upstreamCalls).toHaveLength(isolation === 'off' ? 2 : 1);
+        expect(upstreamCalls[0].body.outputDataConfig).toEqual({
+          s3Uri: `s3://${S3}/tuned`,
+        });
+        if (isolation === 'off')
+          expect(upstreamCalls[1].body.outputDataConfig).toEqual({
+            s3Uri: `s3://${S3}/out/`,
+          });
+      });
+
+      test('Vertex AI: a fine-tune’s training and validation files must be in the pinned bucket', async () => {
+        for (const body of [
+          { training_file: enc('gs://someone-elses/train.jsonl') },
+          {
+            training_file: enc(`gs://${PINNED}/train.jsonl`),
+            validation_file: enc('gs://someone-elses/train.jsonl'),
+          },
+          { training_file: enc(`s3://${PINNED}/train.jsonl`) },
+        ]) {
+          const res = await finetune(VERTEX, body);
+          await expectRefused(res);
+        }
+        expect(upstreamCalls).toHaveLength(0);
+      });
+    });
+  }
+});
+
 // ── security events for the other refusals ───────────────────────────
 
 describe('isolation refusal events', () => {
@@ -519,15 +774,51 @@ describe('isolation refusal events', () => {
       'ps.virtual_key.isolation_reason': 'object_not_found',
       'ps.virtual_key.id': B,
       'http.response.status_code': 404,
-      'ps.virtual_key.object_hash': createHash('sha256')
-        .update('file-secret-a1')
-        .digest('hex')
-        .slice(0, 32),
     });
+    // No PS_USER_HASH_SALT: no hash at all.
+    expect('ps.virtual_key.object_hash' in events[0]).toBe(false);
     expect(written.join('')).not.toContain('file-secret-a1');
   });
 
+  test('with PS_USER_HASH_SALT the object id is an HMAC keyed with it', async () => {
+    process.env.PS_USER_HASH_SALT = 'deployment-salt';
+    objectOwners.set('file-secret-a1', A);
+    const res = await getAs(KEY_B, '/v1/files/file-secret-a1');
+    expect(res.status).toBe(404);
+    const events = await isolationEvents();
+    expect(events).toHaveLength(1);
+    const hmac = createHmac('sha256', 'deployment-salt')
+      .update('file-secret-a1')
+      .digest('hex')
+      .slice(0, 32);
+    expect(events[0]['ps.virtual_key.object_hash']).toBe(hmac);
+    // Not the bare digest an offline dictionary could reverse.
+    expect(hmac).not.toBe(
+      createHash('sha256').update('file-secret-a1').digest('hex').slice(0, 32)
+    );
+    expect(written.join('')).not.toContain('file-secret-a1');
+  });
+
+  test('repeats are deduplicated and each key is rate limited', async () => {
+    process.env.PS_USER_HASH_SALT = 'deployment-salt';
+    for (let i = 0; i < 5; i++)
+      expect((await getAs(KEY_B, '/v1/files/file-same')).status).toBe(404);
+    expect(await isolationEvents()).toHaveLength(1);
+    written = [];
+    // Distinct objects: at most 20 per key per window; another key is
+    // not starved by it.
+    for (let i = 0; i < 30; i++)
+      expect((await getAs(KEY_B, `/v1/files/file-probe-${i}`)).status).toBe(
+        404
+      );
+    expect((await getAs(KEY_A, '/v1/files/file-probe-0')).status).toBe(404);
+    const events = await isolationEvents();
+    expect(events.filter((e) => e['ps.virtual_key.id'] === B)).toHaveLength(19);
+    expect(events.filter((e) => e['ps.virtual_key.id'] === A)).toHaveLength(1);
+  });
+
   test('a referenced object of another key, and a folder reference', async () => {
+    process.env.PS_USER_HASH_SALT = 'deployment-salt';
     objectOwners.set('file-a2', A);
     const ref = await post(
       app,

@@ -41,8 +41,20 @@ def test_valid_buckets_are_kept_as_given():
         {"vertex-ai": "gs://bucket"},
         {"vertex-ai": "a" * 223},
         {"vertex-ai": "bucket*"},
+        {"bedrock": "a.-b"},
+        {"bedrock": "a-.b"},
+        {"bedrock": "xn--bucket"},
+        {"bedrock": "bucket-s3alias"},
+        {"bedrock": "bucket--ol-s3"},
     ],
 )
 def test_invalid_buckets_are_refused(bad):
     with pytest.raises(ValueError, match="storage_buckets"):
         vk.validate_storage_buckets(bad)
+
+
+def test_a_pool_key_cannot_carry_a_pin():
+    vk.check_storage_buckets_scope("key", {"bedrock": "abc"})
+    vk.check_storage_buckets_scope("pool", None)
+    with pytest.raises(ValueError, match="object_scope pool"):
+        vk.check_storage_buckets_scope("pool", {"bedrock": "abc"})

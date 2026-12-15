@@ -248,6 +248,12 @@ async def test_storage_buckets_are_issued_patched_audited_and_resolved(env):  # 
         resp = await c.patch(one, headers=H(tok), json={"storage_buckets": bad})
         assert resp.status_code == 400, resp.text
     await _issue(env, name="bad-bucket", storage_buckets={"bedrock": "a/b"}, status=400)
+    # A pool key is never pinned: refused on issue and on a scope change.
+    resp = await c.patch(one, headers=H(tok), json={"object_scope": "pool"})
+    assert resp.status_code == 400, resp.text
+    await _issue(
+        env, name="pool-pinned", object_scope="pool", storage_buckets={"bedrock": "x-y-z"}, status=400
+    )
     # Clearing unpins.
     resp = await c.patch(one, headers=H(tok), json={"storage_buckets": None})
     assert resp.status_code == 200 and resp.json()["storage_buckets"] is None

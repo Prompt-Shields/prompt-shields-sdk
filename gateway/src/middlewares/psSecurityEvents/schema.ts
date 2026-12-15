@@ -225,9 +225,11 @@ export interface PolicyDeniedEvent extends SecurityEventBase {
   /** `virtual_key_isolation`: the id of the virtual key that made the call. */
   'ps.virtual_key.id'?: string;
   /**
-   * `virtual_key_isolation`, when one object was refused: the first 32 hex
-   * characters of the SHA-256 of its id as sent (never the id or a storage
-   * URI itself), so repeated probes of one object can be correlated.
+   * `virtual_key_isolation`, when one object was refused and
+   * PS_USER_HASH_SALT is set: the first 32 hex characters of the
+   * HMAC-SHA-256 of its id as sent, keyed with that salt (never the id or a
+   * storage URI itself), so repeated probes of one object can be
+   * correlated. Absent without the salt.
    */
   'ps.virtual_key.object_hash'?: string;
   /** MCP denials: the server id from the path (`other` when not an id). */

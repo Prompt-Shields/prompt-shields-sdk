@@ -1094,7 +1094,7 @@
         "ps.virtual_key.object_hash": {
           "type": "string",
           "pattern": "^[0-9a-f]{32}$",
-          "description": "virtual_key_isolation, when one object was refused: first 32 hex characters of the SHA-256 of its id as sent; never the id or a storage URI."
+          "description": "virtual_key_isolation, when one object was refused and PS_USER_HASH_SALT is set: first 32 hex characters of the HMAC-SHA-256 of its id as sent, keyed with that salt; never the id or a storage URI. Absent without the salt."
         },
         "http.response.status_code": {
           "enum": [403, 200, 400, 404],

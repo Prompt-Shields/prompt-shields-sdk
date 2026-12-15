@@ -3,12 +3,16 @@
  * refusals (./objects.ts, ./buckets.ts). Each refusal is reported as a
  * `policy.denied` event (reason `virtual_key_isolation`, see
  * ../psSecurityEvents reportVirtualKeyIsolation) with the refusal's reason,
- * the virtual key id and, when one object was refused, the hashed object
- * id. Never the object id, a storage URI, a bucket name or a body.
+ * the virtual key id and, when one object was refused and
+ * PS_USER_HASH_SALT is set, an HMAC of the object id. Never the object id,
+ * a storage URI, a bucket name or a body.
  *
- * Not deduplicated or rate limited, like every other security event: the
- * writer queue is bounded (MAX_QUEUE, drops counted), and each event costs
- * the caller a request that the key's own rate limits count.
+ * These refusals run before psRateLimit, so the key's own rate limits do
+ * not bound them: reportVirtualKeyIsolation limits each key to
+ * ISOLATION_EVENTS_PER_WINDOW events per ISOLATION_WINDOW_MS and drops
+ * repeats of one (key, reason, status, object) within ISOLATION_DEDUPE_MS
+ * (bounded maps; drops counted), so a flood cannot push other security
+ * events out of the writer queue.
  */
 import type { Context } from 'hono';
 import { reportVirtualKeyIsolation } from '../psSecurityEvents';

@@ -295,6 +295,7 @@ async def create_virtual_key(
             object_scope = vk.validate_object_scope(body.object_scope)
             tags = vk.validate_tags(body.tags)
             storage_buckets = vk.validate_storage_buckets(body.storage_buckets)
+            vk.check_storage_buckets_scope(object_scope, storage_buckets)
             binding = await vk.check_binding(
                 db, tenant_id, body.team_id, body.project_id, body.principal_id
             )
@@ -415,6 +416,7 @@ async def update_virtual_key(
                 row.allow_caller_tags = body.allow_caller_tags
             if "storage_buckets" in fields:
                 row.storage_buckets = vk.validate_storage_buckets(body.storage_buckets)
+            vk.check_storage_buckets_scope(row.object_scope, row.storage_buckets)
             if "credential_ids" in fields:
                 if body.credential_ids is None:
                     raise ValueError("credential_ids cannot be null")

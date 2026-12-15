@@ -17,15 +17,22 @@
  *   `virtual_key_storage_bucket_not_allowed`); an omitted one is set to the
  *   pinned bucket;
  * - createBatch: `input_file_id` must be an `s3://` / `gs://` URI in the
- *   pinned bucket (400 otherwise). Bedrock output already follows the input
- *   (./objects.ts pinBatchOutput); a Vertex AI `output_data_config` must be
- *   a `gs://` URI in the pinned bucket.
+ *   pinned bucket (400 otherwise), and so must an `output_data_config`
+ *   (a Vertex AI URI, or a Bedrock `{s3OutputDataConfig: {s3Uri}}`). With
+ *   object isolation on, ./objects.ts pinBatchOutput then gives a Bedrock
+ *   batch a folder of its own; with it off, the output defaults to the
+ *   input's folder, in the pinned bucket.
+ * - createFinetune: `training_file` and `validation_file` must be in the
+ *   pinned bucket; a Bedrock `output_file` too, and when it is left out
+ *   the default the provider derives (the training file's folder plus
+ *   `suffix`) is checked as well. Vertex AI tuning jobs have no output
+ *   location of their own.
  *
  * Bucket names are compared exactly (S3 and GCS names are lower case).
  * A provider without a pin, a key without `storage_buckets`, and `pool`
  * keys (the pool's admin key) behave as before. Pinning does not depend on
- * PS_VIRTUAL_KEYS_OBJECT_ISOLATION. Fine-tuning jobs (`training_file`, the
- * output next to it) are not covered.
+ * PS_VIRTUAL_KEYS_OBJECT_ISOLATION. Only writes are pinned: a key still
+ * reads its own objects wherever they are (object isolation decides which).
  */
 import type { Context } from 'hono';
 import { errorBody } from '../psOidc/identity';
@@ -58,21 +65,39 @@ export function pinnedBucket(
 }
 
 /**
- * The bucket of a storage URI as the provider reads it (decoded once, as
- * the Bedrock and Vertex AI batch transforms do), or undefined when the
- * value is not a `<scheme>://<bucket>/...` URI.
+ * The bucket of a storage URI as the provider reads it, or undefined when
+ * the value is not a `<scheme>://<bucket>/...` URI. `decode`: decoded once
+ * first, as the Bedrock and Vertex AI transforms do for file ids; values
+ * the provider takes as given (a Bedrock `output_data_config` or
+ * `output_file` object) are read raw.
  */
-export function bucketOf(value: unknown, scheme: string): string | undefined {
+export function bucketOf(
+  value: unknown,
+  scheme: string,
+  decode = true
+): string | undefined {
   if (typeof value !== 'string') return undefined;
-  let uri: string;
-  try {
-    uri = decodeURIComponent(value);
-  } catch {
-    return undefined;
-  }
+  let uri = value;
+  if (decode)
+    try {
+      uri = decodeURIComponent(value);
+    } catch {
+      return undefined;
+    }
   const m = /^([a-z0-9]+):\/\/([^/?#\s]+)\//i.exec(uri);
   if (!m || m[1].toLowerCase() !== scheme) return undefined;
   return m[2];
+}
+
+/** The S3 URI of a Bedrock output location as sent: a string, `{s3Uri}`
+ * (fine-tuning) or `{s3OutputDataConfig: {s3Uri}}` (batches). */
+function s3UriOf(value: unknown): unknown {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return undefined;
+  const v = value as Record<string, any>;
+  if (v.s3OutputDataConfig !== undefined) return v.s3OutputDataConfig?.s3Uri;
+  return v.s3Uri;
 }
 
 function refused(c: Context, what: string): Response {
@@ -87,10 +112,14 @@ function refused(c: Context, what: string): Response {
   );
 }
 
+/** The value the provider transform gets for `key` (provider default). */
+const DEFAULT = 'portkey-default';
+
 /**
- * Checks (and fills in) the bucket of an upload or batch against the pin.
- * Returns the provider options to send (with the pinned bucket for an
- * upload), or a 400. Without a pin, `providerOption` as given.
+ * Checks (and fills in) the bucket of an upload, batch or fine-tuning job
+ * against the pin. Returns the provider options to send (with the pinned
+ * bucket for an upload), or a 400. Without a pin, `providerOption` as
+ * given.
  */
 export function storageBucketDenied<T extends Record<string, any>>(
   c: Context,
@@ -98,7 +127,8 @@ export function storageBucketDenied<T extends Record<string, any>>(
   providerOption: T,
   requestBody: unknown
 ): T | Response {
-  if (fn !== 'uploadFile' && fn !== 'createBatch') return providerOption;
+  if (!['uploadFile', 'createBatch', 'createFinetune'].includes(fn))
+    return providerOption;
   const p = String(providerOption.provider ?? '').toLowerCase();
   const pinned = pinnedBucket(c, p);
   if (!pinned) return providerOption;
@@ -116,20 +146,51 @@ export function storageBucketDenied<T extends Record<string, any>>(
       ? (requestBody as Record<string, any>)
       : {};
   const override = (providerOption.overrideParams ?? {}) as Record<string, any>;
-  // As the request is built: `{...body, ...overrideParams}`.
+  // As the request is built: `{...body, ...overrideParams}`; a key present
+  // with any value (even null) is sent.
+  const has = (k: string) => k in override || k in body;
   const sent = (k: string) => (k in override ? override[k] : body[k]);
-  const input = sent('input_file_id');
-  if (bucketOf(input, scheme) !== pinned)
-    return refused(c, "The batch's input file");
-  if (p === 'vertex-ai') {
-    const output = sent('output_data_config');
-    if (
-      output !== undefined &&
-      output !== null &&
-      output !== '' &&
-      bucketOf(output, scheme) !== pinned
-    )
-      return refused(c, "The batch's output location");
+  const inPinned = (v: unknown, decode = true) =>
+    bucketOf(v, scheme, decode) === pinned;
+
+  if (fn === 'createBatch') {
+    if (!inPinned(sent('input_file_id')))
+      return refused(c, "The batch's input file");
+    if (has('output_data_config')) {
+      const out = sent('output_data_config');
+      // Vertex AI decodes a string; Bedrock sends the object as given.
+      const ok =
+        out === DEFAULT ||
+        (p === 'vertex-ai'
+          ? out === '' || out === null || inPinned(out)
+          : inPinned(s3UriOf(out), false));
+      if (!ok) return refused(c, "The batch's output location");
+    }
+    return providerOption;
+  }
+
+  // createFinetune: the training and validation files (decoded by both
+  // providers), and Bedrock's output (as given, or next to the training
+  // file under `suffix` by default).
+  const training = sent('training_file');
+  if (!inPinned(training)) return refused(c, "The job's training file");
+  if (has('validation_file')) {
+    const v = sent('validation_file');
+    if (v !== undefined && v !== null && v !== '' && !inPinned(v))
+      return refused(c, "The job's validation file");
+  }
+  if (p === 'bedrock') {
+    const out = sent('output_file');
+    if (has('output_file') && out !== DEFAULT) {
+      if (!inPinned(s3UriOf(out), false))
+        return refused(c, "The job's output location");
+    } else {
+      // bedrock/createFinetune.ts output_file default.
+      const t = decodeURIComponent(String(training));
+      const derived = t.substring(0, t.lastIndexOf('/') + 1) + sent('suffix');
+      if (!inPinned(derived, false))
+        return refused(c, "The job's output location");
+    }
   }
   return providerOption;
 }

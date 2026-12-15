@@ -398,10 +398,15 @@ a [security event](/guides/security-events): `policy.denied` with
 `ps.virtual_key.isolation_reason` (`object_not_found`, `prefix_not_allowed`,
 `route_not_allowed`, `path_invalid`, `name_not_allowed`,
 `content_type_not_allowed`, `bucket_not_allowed`), the key's id in
-`ps.virtual_key.id` and, when one object was refused, the first 32 hex
-characters of the SHA-256 of its id in `ps.virtual_key.object_hash`. The
-event never carries the object id, a storage URI, a bucket name or the
-request body.
+`ps.virtual_key.id` and, when one object was refused and
+`PS_USER_HASH_SALT` is set, the first 32 hex characters of the
+HMAC-SHA-256 of its id keyed with that salt in
+`ps.virtual_key.object_hash` (left out without the salt). The event never
+carries the object id, a storage URI, a bucket name or the request body.
+These refusals happen before the key's rate limits apply, so the events
+are limited on their own: at most 20 per key every 10 seconds, and one per
+minute for the same key, reason and object. The rest are dropped and
+counted in `ps_gateway_telemetry_dropped_total{sink="security_events",reason="rate_limited"}`.
 
 ### Storage buckets
 
@@ -425,20 +430,29 @@ Then, for calls made with a `key`-scoped key to that provider:
   pinned one.
 - **Batches** (`POST /v1/batches`): `input_file_id` must be an `s3://` /
   `gs://` file in the pinned bucket (400 otherwise), even a file the key
-  owns that was uploaded elsewhere before the pin. Bedrock writes the
-  output next to the input (see above); a Vertex AI `output_data_config`
-  must be in the pinned bucket too.
+  owns that was uploaded elsewhere before the pin. An `output_data_config`
+  (a Vertex AI `gs://` URI, a Bedrock `{"s3OutputDataConfig": {"s3Uri"}}`)
+  must be in the pinned bucket too; when it is left out, the output goes
+  next to the input (with object isolation on, Bedrock uses a folder of
+  the batch's own, see above).
+- **Fine-tuning jobs** (`POST /v1/fine_tuning/jobs`): `training_file` and
+  `validation_file` must be in the pinned bucket. On Bedrock, so must an
+  `output_file`; without one, the location Bedrock is given (the training
+  file's folder plus `suffix`) is checked too.
 
 Bucket names are compared exactly. A provider without a pin, a key without
 `storage_buckets`, and `pool` keys behave as before: the caller's bucket is
 used. Pinning applies whether or not `PS_VIRTUAL_KEYS_OBJECT_ISOLATION` is
-on. It does not cover fine-tuning jobs (their training file is still a
-reference the key must own) and it does not limit what the credential
-itself can reach: scope the credential's IAM role or service account to
-the bucket as well. Changes are audited (`virtual_key.create`,
+on. Only writes are pinned: a key still reads its own objects (files,
+batch output) in whatever bucket they are, as object isolation allows.
+The pin does not limit what the credential itself can reach: scope the
+credential's IAM role or service account to the bucket as well. A `pool`
+key cannot carry `storage_buckets` (400), since pool keys are never
+pinned. Changes are audited (`virtual_key.create`,
 `virtual_key.update`, with the buckets) and need `admin:virtual-keys`. The
 collector must be upgraded first (migration `082`): an older gateway
-ignores the pin.
+ignores the pin. Downgrading the migration drops the column and with it
+every pin.
 
 **The pool's admin key.** A key with `object_scope: pool` skips these
 checks and reaches every object its credentials reach, including objects of

@@ -16,7 +16,10 @@ import {
   readAdminToken,
 } from './middlewares/adminAuth';
 import { psTelemetrySender } from './middlewares/ps-telemetry';
-import { flushSecurityEvents } from './middlewares/psSecurityEvents';
+import {
+  flushSecurityEvents,
+  settleSecurityEvents,
+} from './middlewares/psSecurityEvents';
 import { flushSecurityLogsExporter } from './middlewares/psSecurityEvents/otlp';
 import { createDrain, shutdownTimeoutMs } from './psShutdown';
 import { loadMcpServersFromEnv } from './mcp/loadConfig';
@@ -314,6 +317,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
           payloadSender.shutdown(),
         ])
       )
+      // Isolation events still hashing an object id (bounded).
+      .then(() => settleSecurityEvents())
       .then(() => flushSecurityLogsExporter())
       .finally(() => {
         flushSecurityEvents(true);
