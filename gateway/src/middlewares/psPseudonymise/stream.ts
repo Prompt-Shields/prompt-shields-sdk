@@ -135,6 +135,12 @@ export class ChunkRestorer {
           chunk[field] = this.owner.restore(chunk[field], JSON_CODES.has(code));
         return [...before, chunk];
       }
+      // PS fork (#73): an annotation arrives whole, after its text.
+      if (
+        kind === 'response.output_text.annotation.added' &&
+        isObj(chunk.annotation)
+      )
+        this.owner.restoreAnnotationTitles([chunk.annotation]);
       if (isObj(chunk.part)) this.owner.restoreResponsesItem(chunk.part);
       if (isObj(chunk.item)) this.owner.restoreResponsesItem(chunk.item);
       if (isObj(chunk.response))
@@ -157,6 +163,8 @@ export class ChunkRestorer {
         fed.set(key, [choice, 'text']);
       }
       if (isObj(delta)) {
+        // PS fork (#73): annotations arrive whole, after their text.
+        this.owner.restoreAnnotationTitles(delta.annotations);
         for (const [code, name] of [
           ['c', 'content'],
           ['r', 'refusal'],

@@ -202,8 +202,20 @@ pseudonymisation replaces them in the history sent upstream. Not mapped:
   closed (e.g. after a tool call started).
 - With pseudonymisation on, a stream's annotation offsets refer to the
   provider's (pseudonymised) text. In JSON they follow the restored text,
-  and an annotation with an offset inside a placeholder is removed. Output
-  guardrail redaction does not move offsets.
+  and an annotation with an offset inside a placeholder is removed.
+
+Output guardrail redaction moves annotation offsets, in JSON and in
+streams (chat `message.annotations` / `delta.annotations`, Responses
+`output_text` annotations, `response.output_text.annotation.added`, and
+the annotations of `*.done` and `response.completed` events): a citation
+whose whole span was redacted is dropped (an `annotation.added` event for
+it is not sent), and one that starts or ends inside a redaction is widened
+to the placeholder. In a stream, past 100,000 redactions in one text its
+citations are dropped rather than sent with wrong offsets. With
+pseudonymisation on, annotation titles in Chat Completions and Responses
+history are pseudonymised and their offsets follow the pseudonymised text
+(an annotation over a replaced value is dropped); titles in answers are
+restored, URLs never.
 
 Annotation offsets count Unicode code points on both routes.
 

@@ -31,6 +31,17 @@
  * A `deny` finding ends the stream: nothing of the held-back text is
  * forwarded, an SSE error event (`ps_guardrail_denied`) is sent and the
  * upstream is cancelled. Text forwarded before it stays forwarded.
+ *
+ * PS fork (#73): citation offsets follow the redactions. Each slot records
+ * where its placeholders went, in code points of the provider's text (one
+ * forward pass, never per-character arrays), and annotations in a later
+ * event are moved through that record: chat `delta.annotations` over the
+ * choice's content, Responses `response.output_text.annotation.added` over
+ * its content part's text, and the `annotations` beside a whole `text` in
+ * `*.done` / `response.completed` events. A citation whose span was
+ * redacted away is dropped (an `annotation.added` event for it is not
+ * sent). Past MAX_EDITS redactions in one slot the record is given up and
+ * that slot's citations are dropped rather than sent with wrong offsets.
  */
 import {
   evaluate,
@@ -41,6 +52,12 @@ import {
   StageRules,
   Tally,
 } from './scan';
+import {
+  codePoints,
+  dropSpanAnnotations,
+  moveAnnotations,
+  OffsetMap,
+} from '../../utils/annotationOffsets';
 
 export interface StreamGuardOptions {
   stage: StageRules;
@@ -68,6 +85,41 @@ interface Slot {
   contextSeen: Set<string>;
   /** The provider said this text is complete: nothing more to wait for. */
   closed: boolean;
+  /** PS fork (#73): absolute UTF-16 offset up to which code points are counted. */
+  cpAt: number;
+  /** Code points before cpAt. */
+  cp: number;
+  /** Where placeholders went, in code points (none yet: undefined; given up: null). */
+  edits?: OffsetMap | null;
+}
+
+/** PS fork (#73): redactions recorded per slot before its citations are dropped. */
+const MAX_EDITS = 100_000;
+
+/** Counts the slot's code points up to absolute offset `to` (>= cpAt, retained). */
+function countTo(slot: Slot, to: number): void {
+  if (to <= slot.cpAt) return;
+  slot.cp += codePoints(slot.text, slot.cpAt - slot.base, to - slot.base);
+  slot.cpAt = to;
+}
+
+/** Records that [from, to) of the slot became `replacement`. */
+function recordEdit(
+  slot: Slot,
+  from: number,
+  to: number,
+  replacement: string
+): void {
+  if (slot.edits === null) return;
+  const edits = (slot.edits ??= new OffsetMap());
+  if (from < slot.cpAt || edits.size >= MAX_EDITS) {
+    slot.edits = null;
+    return;
+  }
+  countTo(slot, from);
+  const start = slot.cp;
+  countTo(slot, to);
+  if (!edits.add(start, slot.cp, codePoints(replacement))) slot.edits = null;
 }
 
 interface Seg {
@@ -101,6 +153,61 @@ function visitEventText(
 
 const slotKey = (obj: any, path: string) =>
   `${obj.index ?? ''}|${obj.output_index ?? ''}|${obj.content_index ?? ''}|${path}`;
+
+/**
+ * PS fork (#73): the annotations in an event moved through the edits of
+ * the slot whose text they annotate; true when anything changed, 'drop'
+ * when the event is a Responses `annotation.added` whose citation was
+ * dropped. The slot is named as mapOutputText names the text: the
+ * annotations' sibling `text` (Responses parts) or `content` (chat
+ * messages and deltas), or the content part's `delta` for
+ * `annotation.added`.
+ */
+function moveEventAnnotations(
+  obj: any,
+  slots: Map<string, Slot>
+): boolean | 'drop' {
+  const move = (list: unknown[], key: string): boolean => {
+    const edits = slots.get(key)?.edits;
+    if (edits === undefined) return false;
+    return edits ? moveAnnotations(list, edits) : dropSpanAnnotations(list);
+  };
+  if (
+    obj.type === 'response.output_text.annotation.added' &&
+    obj.annotation &&
+    typeof obj.annotation === 'object'
+  ) {
+    const list = [obj.annotation];
+    const changed = move(list, slotKey(obj, 'delta'));
+    if (!list.length) return 'drop';
+    obj.annotation = list[0];
+    return changed;
+  }
+  let changed = false;
+  const walk = (n: any, path: string, depth: number) => {
+    if (depth > 32 || n == null || typeof n !== 'object') return;
+    const isArray = Array.isArray(n);
+    if (!isArray && Array.isArray(n.annotations) && n.annotations.length) {
+      const textKey = typeof n.text === 'string' ? 'text' : 'content';
+      if (
+        move(n.annotations, slotKey(obj, path ? `${path}.${textKey}` : textKey))
+      )
+        changed = true;
+    }
+    const entries: [string | number, unknown][] = isArray
+      ? (n as unknown[]).map((v, i) => [i, v])
+      : Object.entries(n);
+    for (const [k, v] of entries) {
+      if (v == null || typeof v !== 'object' || k === 'annotations') continue;
+      // the step mapOutputText takes (an element's own `index` first)
+      const step =
+        isArray && typeof (v as any).index === 'number' ? (v as any).index : k;
+      walk(v, path ? `${path}.${step}` : String(step), depth + 1);
+    }
+  };
+  walk(obj, '', 0);
+  return changed;
+}
 
 /**
  * Which slots an event marks complete: an Anthropic content block's
@@ -210,6 +317,7 @@ export function guardEventStream(
       if (s.start >= b) break;
       if (s.start > p) out += at(p, s.start);
       out += placeholder(s.category);
+      recordEdit(slot, Math.max(s.start, p), s.end, placeholder(s.category));
       slot.covered = Math.max(slot.covered, s.end);
       p = Math.min(s.end, b);
       if (p >= b) return out;
@@ -219,10 +327,10 @@ export function guardEventStream(
 
   const serialize = (ev: QueuedEvent): Uint8Array => {
     let out = ev.lines;
+    let changed = false;
     if (ev.obj && ev.segs.length) {
       const replaced = ev.segs.map(replacement);
       let i = 0;
-      let changed = false;
       visitEventText(ev.obj, (_p, t) => {
         const next = replaced[i++];
         if (next !== t) changed = true;
@@ -234,6 +342,7 @@ export function guardEventStream(
         s.emitted = Math.max(s.emitted, seg.end);
         const keepFrom = Math.max(s.base, s.emitted - W);
         if (keepFrom > s.base) {
+          countTo(s, keepFrom);
           s.text = s.text.slice(keepFrom - s.base);
           s.base = keepFrom;
           s.hits = s.hits.filter(
@@ -241,16 +350,21 @@ export function guardEventStream(
           );
         }
       }
-      if (changed) {
-        const data = `data: ${JSON.stringify(ev.obj)}`;
-        out = [];
-        let placed = false;
-        for (const line of ev.lines) {
-          if (line.startsWith('data:')) {
-            if (!placed) out.push(data);
-            placed = true;
-          } else out.push(line);
-        }
+    }
+    if (ev.obj) {
+      const moved = moveEventAnnotations(ev.obj, slots);
+      if (moved === 'drop') return new Uint8Array(0);
+      if (moved) changed = true;
+    }
+    if (ev.obj && changed) {
+      const data = `data: ${JSON.stringify(ev.obj)}`;
+      out = [];
+      let placed = false;
+      for (const line of ev.lines) {
+        if (line.startsWith('data:')) {
+          if (!placed) out.push(data);
+          placed = true;
+        } else out.push(line);
       }
     }
     return enc.encode(out.join('\n') + '\n\n');
@@ -288,6 +402,8 @@ export function guardEventStream(
             hits: [],
             contextSeen: new Set(),
             closed: false,
+            cpAt: 0,
+            cp: 0,
           };
           slots.set(key, slot);
         }

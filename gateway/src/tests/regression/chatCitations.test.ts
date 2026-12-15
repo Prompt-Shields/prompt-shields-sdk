@@ -54,6 +54,11 @@ import {
 } from '../../adapters/responses/webSearchOutput';
 import { transformChatCompletionsToMessages } from '../../adapters/messages/responseTransform';
 import { transformResponsesToMessages } from '../../adapters/messagesViaResponses/responseTransform';
+import {
+  editMap,
+  moveAnnotations,
+  OffsetMap,
+} from '../../utils/annotationOffsets';
 
 beforeEach(() => resetHarness());
 afterEach(() => setCentralPolicy(undefined));
@@ -1322,5 +1327,539 @@ describe('citation memory and budgets', () => {
       budget
     );
     expect(last[0].citations).toBeUndefined();
+  });
+});
+
+// ── (7) Offsets after guardrail redaction, titles and pseudonymisation ─────
+
+describe('citation offsets follow output guardrail redaction', () => {
+  const EMAIL = 'kari.nordmann@example.no';
+  const policy = (sections: Record<string, unknown>) =>
+    setCentralPolicy(
+      parsePolicyBundle(
+        {
+          schema: 'ps-policy-bundle.v1',
+          tenant: { version: 'default@1', sections },
+        },
+        '"cc"'
+      )
+    );
+  const redactEmail = () =>
+    policy({
+      guardrails: {
+        version: 1,
+        rules: [
+          {
+            id: 'email-out',
+            check: 'pii',
+            categories: ['email'],
+            stages: ['output'],
+            action: 'redact',
+          },
+        ],
+      },
+    });
+  beforeEach(redactEmail);
+
+  const cp = (s: string) => Array.from(s).length;
+  const slice = (text: string, a: any) =>
+    Array.from(text).slice(a.start_index, a.end_index).join('');
+  // '🚀 Mail <email> or see <SPAN>': four citations over it
+  const LEAD = `🚀 Mail `;
+  const CONTENT = `${LEAD}${EMAIL} or see ${SPAN}`;
+  const AT = cp(LEAD);
+  const AFTER = AT + cp(EMAIL);
+  const SPAN_AT = cp(CONTENT) - cp(SPAN);
+  const ANNOTATIONS = () => [
+    chatAnnotation(SPAN_AT, cp(CONTENT)), // after the email: moves
+    chatAnnotation(AT, AFTER), // the email itself: dropped
+    chatAnnotation(2, AFTER), // ends at the email's end
+    chatAnnotation(AT + 3, AFTER + 3), // starts inside it: widened
+  ];
+  const REDACTED = `${LEAD}[EMAIL] or see ${SPAN}`;
+  const expectMoved = (content: string, annotations: any[]) => {
+    expect(content).toBe(REDACTED);
+    const spans = annotations.map((a: any) =>
+      slice(content, a.url_citation ?? a)
+    );
+    expect(spans).toEqual([SPAN, 'Mail [EMAIL]', '[EMAIL] or']);
+  };
+
+  test('Chat Completions JSON: annotations move, one over the redacted value is dropped', async () => {
+    upstream(OPENAI_URL, () => chatJSON(CONTENT, ANNOTATIONS()));
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(CHAT_ASK, false),
+      { 'x-portkey-config': JSON.stringify(OPENAI_SEARCH) }
+    );
+    expect(res.status).toBe(200);
+    const message = ((await res.json()) as any).choices[0].message;
+    expectMoved(message.content, message.annotations);
+  });
+
+  test('Chat Completions stream: delta.annotations move with the redacted deltas', async () => {
+    upstream(OPENAI_URL, () => chatSSE(CONTENT, ANNOTATIONS()));
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(CHAT_ASK, true),
+      { 'x-portkey-config': JSON.stringify(OPENAI_SEARCH) }
+    );
+    const raw = await res.text();
+    expect(raw).not.toContain(EMAIL);
+    const chunks = raw
+      .split('\n\n')
+      .map((l) => l.replace(/^data: /, '').trim())
+      .filter((l) => l && l !== '[DONE]')
+      .map((l) => JSON.parse(l));
+    const content = chunks
+      .map((c) => c.choices?.[0]?.delta?.content ?? '')
+      .join('');
+    const annotations = chunks.flatMap(
+      (c) => c.choices?.[0]?.delta?.annotations ?? []
+    );
+    expectMoved(content, annotations);
+  });
+
+  test('Anthropic target, Chat client stream: the gateway-made annotations move too', async () => {
+    const lead = `Mail ${EMAIL}: `;
+    const events = JSON.parse(JSON.stringify(ANTHROPIC_STREAM));
+    events[2].delta.text = lead;
+    upstream(ANTHROPIC_URL, () => anthropicSSE(events));
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(CHAT_ASK, true),
+      {
+        'x-portkey-config': JSON.stringify(ANTHROPIC),
+        'x-portkey-strict-open-ai-compliance': 'true',
+      }
+    );
+    const chunks = (await res.text())
+      .split('\n\n')
+      .map((l) => l.replace(/^data: /, '').trim())
+      .filter((l) => l && l !== '[DONE]')
+      .map((l) => JSON.parse(l));
+    const content = chunks
+      .map((c) => c.choices?.[0]?.delta?.content ?? '')
+      .join('');
+    expect(content).toBe(`Mail [EMAIL]: ${ANSWER}`);
+    const [a] = chunks.flatMap((c) => c.choices?.[0]?.delta?.annotations ?? []);
+    expect(slice(content, a.url_citation)).toBe(SPAN);
+  });
+
+  test('Anthropic target, Chat client JSON: annotations move', async () => {
+    upstream(ANTHROPIC_URL, () =>
+      json({
+        ...ANTHROPIC_SEARCH_ANSWER,
+        content: [
+          { type: 'text', text: `Mail ${EMAIL}: ` },
+          ANTHROPIC_SEARCH_ANSWER.content[3],
+        ],
+      })
+    );
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(CHAT_ASK, false),
+      { 'x-portkey-config': JSON.stringify(ANTHROPIC) }
+    );
+    const message = ((await res.json()) as any).choices[0].message;
+    expect(message.content).toBe(`Mail [EMAIL]: ${SPAN}`);
+    expect(slice(message.content, message.annotations[0].url_citation)).toBe(
+      SPAN
+    );
+  });
+
+  // ── Responses API ──
+  const RESPONSES_URL = /api\.openai\.com\/v1\/responses$/;
+  const flat = (a: any) => ({ type: 'url_citation', ...a.url_citation });
+  const responsesBody = (stream: boolean) => ({
+    model: 'gpt-5',
+    input: 'Can Gemini take images in tool results?',
+    stream,
+  });
+  const outputMessage = (text: string, annotations: any[]) => ({
+    id: 'msg_r',
+    type: 'message',
+    role: 'assistant',
+    status: 'completed',
+    content: [{ type: 'output_text', text, annotations }],
+  });
+
+  test('Responses JSON: output_text annotations move', async () => {
+    upstream(RESPONSES_URL, () =>
+      json({
+        id: 'resp_r',
+        object: 'response',
+        status: 'completed',
+        model: 'gpt-5',
+        output: [outputMessage(CONTENT, ANNOTATIONS().map(flat))],
+        usage: { input_tokens: 3, output_tokens: 1 },
+      })
+    );
+    const res = await post(app, '/v1/responses', responsesBody(false), {
+      'x-portkey-config': JSON.stringify({
+        provider: 'openai',
+        api_key: 'sk-r',
+      }),
+    });
+    expect(res.status).toBe(200);
+    const part = ((await res.json()) as any).output[0].content[0];
+    expectMoved(part.text, part.annotations);
+  });
+
+  test('Responses stream: annotation.added, content_part.done and response.completed move; a dropped citation is not sent', async () => {
+    const annotations = ANNOTATIONS().map(flat);
+    const half = Math.floor(CONTENT.length / 2);
+    const base = { output_index: 0, content_index: 0, item_id: 'msg_r' };
+    const events: any[] = [
+      {
+        type: 'response.created',
+        response: { id: 'resp_r', status: 'in_progress', output: [] },
+      },
+      {
+        type: 'response.output_text.delta',
+        ...base,
+        delta: CONTENT.slice(0, half),
+      },
+      {
+        type: 'response.output_text.delta',
+        ...base,
+        delta: CONTENT.slice(half),
+      },
+      ...annotations.map((annotation, i) => ({
+        type: 'response.output_text.annotation.added',
+        ...base,
+        annotation_index: i,
+        annotation,
+      })),
+      { type: 'response.output_text.done', ...base, text: CONTENT },
+      {
+        type: 'response.content_part.done',
+        ...base,
+        part: { type: 'output_text', text: CONTENT, annotations },
+      },
+      {
+        type: 'response.completed',
+        response: {
+          id: 'resp_r',
+          object: 'response',
+          status: 'completed',
+          output: [outputMessage(CONTENT, annotations)],
+        },
+      },
+    ];
+    upstream(RESPONSES_URL, () =>
+      sse(
+        events
+          .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+          .join('')
+      )
+    );
+    const res = await post(app, '/v1/responses', responsesBody(true), {
+      'x-portkey-config': JSON.stringify({
+        provider: 'openai',
+        api_key: 'sk-r',
+      }),
+    });
+    const raw = await res.text();
+    expect(raw).not.toContain(EMAIL);
+    const out = parseSSE(raw).map((e: any) => e.data);
+    const text = out
+      .filter((d: any) => d?.type === 'response.output_text.delta')
+      .map((d: any) => d.delta)
+      .join('');
+    const added = out
+      .filter((d: any) => d?.type === 'response.output_text.annotation.added')
+      .map((d: any) => d.annotation);
+    expectMoved(text, added);
+    const part = out.find(
+      (d: any) => d?.type === 'response.content_part.done'
+    ).part;
+    expectMoved(part.text, part.annotations);
+    const done = out.find((d: any) => d?.type === 'response.completed').response
+      .output[0].content[0];
+    expectMoved(done.text, done.annotations);
+  });
+
+  test('a long stream with surrogate pairs and many redactions, past the window', async () => {
+    // text far longer than the stream window, in many small deltas
+    let content = '';
+    for (let i = 0; i < 200; i++) content += `𝒜 ${i} ${EMAIL} é `;
+    const lead = content;
+    content += SPAN;
+    const at = cp(lead);
+    const annotations = [chatAnnotation(at, at + cp(SPAN))];
+    const base = {
+      id: 'chatcmpl-long',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: 'gpt-4o-search-preview',
+    };
+    const pieces: string[] = [];
+    for (let i = 0; i < content.length; i += 7)
+      pieces.push(content.slice(i, i + 7));
+    const frames = [
+      ...pieces.map((p) => ({
+        ...base,
+        choices: [{ index: 0, delta: { content: p } }],
+      })),
+      { ...base, choices: [{ index: 0, delta: { annotations } }] },
+      { ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+    ];
+    upstream(OPENAI_URL, () =>
+      sse(
+        frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') +
+          'data: [DONE]\n\n'
+      )
+    );
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(CHAT_ASK, true),
+      { 'x-portkey-config': JSON.stringify(OPENAI_SEARCH) }
+    );
+    const chunks = (await res.text())
+      .split('\n\n')
+      .map((l) => l.replace(/^data: /, '').trim())
+      .filter((l) => l && l !== '[DONE]')
+      .map((l) => JSON.parse(l));
+    const text = chunks
+      .map((c) => c.choices?.[0]?.delta?.content ?? '')
+      .join('');
+    expect(text).not.toContain(EMAIL);
+    expect(text.split('[EMAIL]')).toHaveLength(201);
+    const [a] = chunks.flatMap((c) => c.choices?.[0]?.delta?.annotations ?? []);
+    expect(slice(text, a.url_citation)).toBe(SPAN);
+  });
+});
+
+describe('annotation offset maps', () => {
+  test('editMap and moveAnnotations: moved, widened, dropped, out of range', () => {
+    const text = '𝒜bc' + 'XXXX' + 'def';
+    // 'XXXX' (code points 3..7) became 1 code point
+    const { map, total } = editMap(text, [{ start: 4, end: 8, length: 1 }]);
+    expect(total).toBe(10);
+    const list: any[] = [
+      { type: 'url_citation', start_index: 0, end_index: 3 }, // before
+      { type: 'url_citation', start_index: 7, end_index: 10 }, // after
+      { type: 'url_citation', start_index: 3, end_index: 7 }, // the edit
+      { type: 'url_citation', start_index: 4, end_index: 6 }, // inside
+      { type: 'url_citation', start_index: 1, end_index: 5 }, // ends inside
+      { type: 'url_citation', start_index: 0, end_index: 11 }, // past the end
+      { type: 'file_citation', index: 5, file_id: 'f' }, // inside
+      { type: 'other' }, // no offsets
+    ];
+    expect(moveAnnotations(list, map, total)).toBe(true);
+    expect(list).toEqual([
+      { type: 'url_citation', start_index: 0, end_index: 3 },
+      { type: 'url_citation', start_index: 4, end_index: 7 },
+      { type: 'url_citation', start_index: 1, end_index: 4 },
+      { type: 'file_citation', index: 3, file_id: 'f' },
+      { type: 'other' },
+    ]);
+  });
+
+  test('no edits: annotations are never changed', () => {
+    const list: any[] = [
+      { type: 'url_citation', start_index: -5, end_index: 'x' },
+    ];
+    expect(moveAnnotations(list, new OffsetMap())).toBe(false);
+    expect(list).toHaveLength(1);
+  });
+
+  test('linear: 100k edits and 10k annotations move quickly', () => {
+    const unit = 'ab@c ';
+    const text = unit.repeat(100_000);
+    const edits = Array.from({ length: 100_000 }, (_, i) => ({
+      start: i * 5,
+      end: i * 5 + 4,
+      length: 7,
+    }));
+    const t0 = Date.now();
+    const { map, total } = editMap(text, edits);
+    const list = Array.from({ length: 10_000 }, (_, i) => ({
+      type: 'url_citation',
+      url_citation: { start_index: i * 50 + 4, end_index: i * 50 + 9 },
+    }));
+    moveAnnotations(list, map, total);
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(list[1].url_citation).toEqual({
+      // [54, 59): 11 and 12 edits before, each 3 code points longer
+      start_index: 54 + 11 * 3,
+      end_index: 59 + 12 * 3,
+    });
+  });
+});
+
+describe('pseudonymisation of annotation titles and offsets', () => {
+  const EMAIL = 'kari.nordmann@example.no';
+  const TOKEN = `${OPEN}EMAIL_1${CLOSE}`;
+  beforeEach(() =>
+    setCentralPolicy(
+      parsePolicyBundle(
+        {
+          schema: 'ps-policy-bundle.v1',
+          tenant: {
+            version: 'default@1',
+            sections: {
+              pseudonymisation: {
+                version: 1,
+                enabled: true,
+                categories: ['email'],
+              },
+            },
+          },
+        },
+        '"cc"'
+      )
+    )
+  );
+  const cp = (s: string) => Array.from(s).length;
+  const slice = (text: string, a: any) =>
+    Array.from(text).slice(a.start_index, a.end_index).join('');
+  const LEAD = `🚀 Mail ${EMAIL} or see `;
+  const CONTENT = LEAD + SPAN;
+  const titled = (a: any) => ({
+    ...a,
+    url_citation: { ...a.url_citation, title: `Contact ${EMAIL}` },
+  });
+  const HISTORY_ANNOTATIONS = () => [
+    titled(chatAnnotation(cp(LEAD), cp(CONTENT))),
+    chatAnnotation(7, 7 + cp(EMAIL)), // the email itself
+  ];
+
+  test('Chat history to an OpenAI-compatible target: titles pseudonymised, offsets follow the content', async () => {
+    upstream(OPENAI_URL, () => chatJSON('Ok.'));
+    const history = [
+      ...CHAT_ASK,
+      {
+        role: 'assistant',
+        content: CONTENT,
+        annotations: HISTORY_ANNOTATIONS(),
+      },
+      { role: 'user', content: 'Thanks.' },
+    ];
+    const before = JSON.stringify(history);
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(history, false),
+      { 'x-portkey-config': JSON.stringify(OPENAI_SEARCH) }
+    );
+    expect(res.status).toBe(200);
+    expect(JSON.stringify(history)).toBe(before);
+    const sent = upstreamCalls[0].body;
+    expect(JSON.stringify(sent)).not.toContain(EMAIL);
+    const message = sent.messages[1];
+    expect(message.content).toBe(`🚀 Mail ${TOKEN} or see ${SPAN}`);
+    // the annotation over the email alone is dropped
+    expect(message.annotations).toHaveLength(1);
+    const a = message.annotations[0].url_citation;
+    expect(a.title).toBe(`Contact ${TOKEN}`);
+    expect(a.url).toBe(DOC_URL);
+    expect(slice(message.content, a)).toBe(SPAN);
+  });
+
+  test('Responses history: output_text annotation titles pseudonymised, offsets follow the text', async () => {
+    const RESPONSES_URL = /api\.openai\.com\/v1\/responses$/;
+    upstream(RESPONSES_URL, () =>
+      json({
+        id: 'resp_r',
+        object: 'response',
+        status: 'completed',
+        model: 'gpt-5',
+        output: [],
+        usage: { input_tokens: 3, output_tokens: 1 },
+      })
+    );
+    const [a] = HISTORY_ANNOTATIONS();
+    const res = await post(
+      app,
+      '/v1/responses',
+      {
+        model: 'gpt-5',
+        input: [
+          { role: 'user', content: 'Can Gemini take images in tool results?' },
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              {
+                type: 'output_text',
+                text: CONTENT,
+                annotations: [{ type: 'url_citation', ...a.url_citation }],
+              },
+            ],
+          },
+          { role: 'user', content: 'Thanks.' },
+        ],
+      },
+      {
+        'x-portkey-config': JSON.stringify({
+          provider: 'openai',
+          api_key: 'sk-r',
+        }),
+      }
+    );
+    expect(res.status).toBe(200);
+    const sent = upstreamCalls[0].body;
+    expect(JSON.stringify(sent)).not.toContain(EMAIL);
+    const part = sent.input[1].content[0];
+    expect(part.annotations[0].title).toBe(`Contact ${TOKEN}`);
+    expect(slice(part.text, part.annotations[0])).toBe(SPAN);
+  });
+
+  test('titles are restored on the way back (JSON and stream), URLs never', async () => {
+    const back = (a: any) => ({
+      ...a,
+      url_citation: {
+        ...a.url_citation,
+        title: `Contact ${TOKEN}`,
+        url: `https://example.com/${TOKEN}`,
+      },
+    });
+    const content = `Ask ${TOKEN}. ${SPAN}`;
+    const annotation = back(
+      chatAnnotation(cp(content) - cp(SPAN), cp(content))
+    );
+    const ask = [{ role: 'user', content: `Who handles ${EMAIL}?` }];
+    upstream(OPENAI_URL, () => chatJSON(content, [annotation]));
+    const res = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(ask, false),
+      {
+        'x-portkey-config': JSON.stringify(OPENAI_SEARCH),
+      }
+    );
+    const message = ((await res.json()) as any).choices[0].message;
+    const a = message.annotations[0].url_citation;
+    expect(a.title).toBe(`Contact ${EMAIL}`);
+    expect(a.url).toBe(`https://example.com/${TOKEN}`);
+    expect(slice(message.content, a)).toBe(SPAN);
+
+    resetHarness();
+    upstream(OPENAI_URL, () => chatSSE(content, [annotation]));
+    const res2 = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(ask, true),
+      {
+        'x-portkey-config': JSON.stringify(OPENAI_SEARCH),
+      }
+    );
+    const raw = await res2.text();
+    const chunk = raw
+      .split('\n\n')
+      .map((l) => l.replace(/^data: /, '').trim())
+      .filter((l) => l && l !== '[DONE]')
+      .map((l) => JSON.parse(l))
+      .find((c) => c.choices?.[0]?.delta?.annotations);
+    const s = chunk.choices[0].delta.annotations[0].url_citation;
+    expect(s.title).toBe(`Contact ${EMAIL}`);
+    expect(s.url).toBe(`https://example.com/${TOKEN}`);
   });
 });

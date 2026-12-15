@@ -27,6 +27,11 @@
  */
 import { findEntitySpans } from '../router/pii';
 import { PyJsonError, PyNumber, PyValue, pyDumps, pyLoads } from './pyjson';
+import {
+  codePoints,
+  movedAnnotation,
+  OffsetMap,
+} from '../../utils/annotationOffsets';
 
 export const OPEN = '⟦'; // ⟦
 export const CLOSE = '⟧'; // ⟧
@@ -56,20 +61,16 @@ const MAX_DEPTH = 64;
 const MAX_ANNOTATIONS = 256;
 const MAX_PLACEHOLDERS = 100_000;
 
-/** Number of Unicode code points in `s` (low surrogates are not counted). */
-function codePoints(s: string): number {
-  let n = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0xdc00 || c > 0xdfff) n++;
-  }
-  return n;
-}
 /** Highest placeholder number: the restore pattern reads at most 6 digits. */
 const MAX_NUMBER = 999_999;
 
 type Json = any;
-type TextFn = (s: string) => string;
+/**
+ * Applied to one text. `edits` (PS fork #73), when given, receives the
+ * code point ranges it replaced, so annotation offsets over the text can
+ * follow (only `replace` fills it).
+ */
+type TextFn = (s: string, edits?: OffsetMap) => string;
 
 const isObj = (v: unknown): v is Record<string, any> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
@@ -197,13 +198,20 @@ export class Pseudonymisation {
   }
 
   /** `text` with every detected value replaced by its placeholder. */
-  replace = (text: string): string => {
+  replace = (text: string, edits?: OffsetMap): string => {
     let out = '';
     let last = 0;
+    let cp = 0; // code points before `last` (only with `edits`)
     for (const { start, end, category } of findEntitySpans(text)) {
       if (this.#wanted && !this.#wanted.has(category)) continue;
-      out +=
-        text.slice(last, start) + this.#token(text.slice(start, end), category);
+      const token = this.#token(text.slice(start, end), category);
+      if (edits) {
+        cp += codePoints(text, last, start);
+        const length = codePoints(text, start, end);
+        edits.add(cp, cp + length, codePoints(token));
+        cp += length;
+      }
+      out += text.slice(last, start) + token;
       last = end;
     }
     return last ? out + text.slice(last) : text;
@@ -374,6 +382,7 @@ export class Pseudonymisation {
   restoreAnnotated(text: string, annotations: Json): string {
     if (!Array.isArray(annotations) || !annotations.length)
       return this.restore(text);
+    this.restoreAnnotationTitles(annotations);
     const spanOf = (a: Json): Json =>
       isObj(a) && a.type === 'url_citation'
         ? isObj(a.url_citation)
@@ -454,10 +463,30 @@ export class Pseudonymisation {
     return out;
   }
 
-  /** An Anthropic text citation's `cited_text`, restored in place. */
+  /**
+   * An Anthropic text citation's `cited_text` (PS fork #73: and titles),
+   * restored in place.
+   */
   restoreCitation(citation: Json): void {
-    if (isObj(citation) && typeof citation.cited_text === 'string')
-      citation.cited_text = this.restore(citation.cited_text);
+    if (!isObj(citation)) return;
+    for (const name of ['cited_text', 'title', 'document_title'])
+      if (typeof citation[name] === 'string')
+        citation[name] = this.restore(citation[name]);
+  }
+
+  /**
+   * PS fork (#73): the titles of annotations (flat, or under
+   * `url_citation`), restored in place. URLs are never touched.
+   */
+  restoreAnnotationTitles(annotations: Json): void {
+    if (!Array.isArray(annotations)) return;
+    for (const a of annotations) {
+      if (!isObj(a)) continue;
+      if (typeof a.title === 'string') a.title = this.restore(a.title);
+      const nested = a.url_citation;
+      if (isObj(nested) && typeof nested.title === 'string')
+        nested.title = this.restore(nested.title);
+    }
   }
 
   /** A Responses API `response` object, restored in place. */
@@ -611,7 +640,10 @@ export function walkContent(content: Json, text: TextFn, depth = 0): Json {
   return content.map((part) => {
     if (!isObj(part)) return part;
     let p = part;
-    if (typeof p.text === 'string') p = { ...p, text: text(p.text) };
+    if (typeof p.text === 'string')
+      p = Array.isArray(p.annotations)
+        ? { ...p, ...annotatedText(p.text, p.annotations, text, 'text') }
+        : { ...p, text: text(p.text) };
     if (p.type === 'refusal' && typeof p.refusal === 'string')
       p = { ...p, refusal: text(p.refusal) };
     // PS fork (#73): citations quote the answer (and name documents)
@@ -631,6 +663,42 @@ export function walkContent(content: Json, text: TextFn, depth = 0): Json {
       p = { ...p, input: jsonValue(p.input, text) };
     return p;
   });
+}
+
+/**
+ * PS fork (#73): a text and the `annotations` over it (Chat Completions
+ * `message.annotations`, Responses `output_text` parts in history), as
+ * `{ [key]: text, annotations }`: the text through `text`, each
+ * annotation's offsets moved to the new text (dropped when its span was a
+ * replaced value, or its offsets do not fit the text), and its title
+ * through `text`. New objects; the input is not changed.
+ */
+function annotatedText(
+  value: string,
+  annotations: Json[],
+  text: TextFn,
+  key: string
+): Json {
+  const edits = new OffsetMap();
+  const next = text(value, edits);
+  const total = edits.size ? codePoints(value) : undefined;
+  const out: Json[] = [];
+  for (const a of annotations) {
+    const moved = movedAnnotation(a, edits, total);
+    if (moved !== null) out.push(annotationTitle(moved, text));
+  }
+  return { [key]: next, annotations: out };
+}
+
+/** PS fork (#73): an annotation's title (flat or under `url_citation`). */
+function annotationTitle(a: Json, text: TextFn): Json {
+  if (!isObj(a)) return a;
+  let out = a;
+  if (typeof out.title === 'string') out = { ...out, title: text(out.title) };
+  const nested = out.url_citation;
+  if (isObj(nested) && typeof nested.title === 'string')
+    out = { ...out, url_citation: { ...nested, title: text(nested.title) } };
+  return out;
 }
 
 /** PS fork (#73): a text block citation's quoted text and titles. */
@@ -679,7 +747,19 @@ function walkPrediction(prediction: Json, text: TextFn): Json {
 export function walkMessage(message: Json, text: TextFn): Json {
   if (!isObj(message)) return message;
   const out: Json = { ...message };
-  if ('content' in out) out.content = walkContent(out.content, text);
+  // PS fork (#73): Chat Completions annotations over the content.
+  if (Array.isArray(out.annotations) && typeof out.content === 'string')
+    Object.assign(
+      out,
+      annotatedText(out.content, out.annotations, text, 'content')
+    );
+  else {
+    if ('content' in out) out.content = walkContent(out.content, text);
+    if (Array.isArray(out.annotations))
+      out.annotations = out.annotations.map((a: Json) =>
+        annotationTitle(a, text)
+      );
+  }
   if (typeof out.refusal === 'string') out.refusal = text(out.refusal);
   const fc = out.function_call;
   if (isObj(fc) && typeof fc.arguments === 'string')
