@@ -42,6 +42,10 @@ credentials, and nothing else:
   profile ARN) is counted on its foundation model; an application
   inference profile ARN, whose model is not in its name, is not counted.
 
+The Anthropic, Vertex AI and ``AnthropicBedrock`` clients are counted
+against their own ``base_url``, custom or not: the count goes wherever the
+call went (only Mantle and boto3 require the provider's own host).
+
 Which providers are counted is ``PS_ANTHROPIC_COUNT_TOKENS_PROVIDERS``
 (comma-separated ``anthropic``, ``vertex-ai``, ``bedrock``; default
 ``anthropic`` only, so Vertex AI and Bedrock counts are a separate opt-in).
@@ -78,8 +82,8 @@ Also counted, under the ``bedrock`` provider:
   Bedrock API key, since the count would then be signed by a different
   principal; and a client with request hooks a fresh client lacks (a
   botocore ``Stubber``, custom ``before-send`` / ``before-sign`` /
-  ``request-created`` / ``before-call`` ... handlers), since the count
-  would bypass them.
+  ``request-created`` / ``before-call`` ... handlers) or a replaced HTTP
+  session, since the count would bypass them.
 
 ShieldsRouter streams (``stream=True``, local mode) are counted through the
 serving provider's client the same way. The route result (``ps``) is filled
@@ -407,7 +411,23 @@ def _boto3_count_client(upstream: Any) -> Any:
     # caller's own calls do not. Count only when there are none.
     if _extra_handlers(upstream, client):
         return None
+    # Likewise a replaced HTTP session (a custom transport, a test double).
+    if not _same_http_session(upstream, client):
+        return None
     return client
+
+
+def _same_http_session(caller: Any, fresh: Any) -> bool:
+    """The caller's client sends through botocore's own HTTP session class,
+    as the count client does (False when it cannot be read)."""
+    try:
+        from botocore.httpsession import URLLib3Session
+
+        session_type = type(caller._endpoint.http_session)
+        return (session_type is URLLib3Session
+                and type(fresh._endpoint.http_session) is session_type)
+    except Exception:  # noqa: BLE001 - unknown client shape: not counted
+        return False
 
 
 # The botocore events a request goes through before it is sent, for the

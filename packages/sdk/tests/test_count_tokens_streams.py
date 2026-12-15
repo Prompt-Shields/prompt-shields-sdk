@@ -695,3 +695,21 @@ def test_anthropic_bedrock_count_does_not_follow_a_redirect(monkeypatch):
     list(client.messages.create(model=BOTO3["model"], max_tokens=64,
                                 messages=FIXTURE["messages"], stream=True))
     _assert_not_redirected(seen)
+
+
+def test_boto3_replaced_http_session_is_never_bypassed(bedrock, monkeypatch):
+    from botocore.httpsession import URLLib3Session
+
+    class Custom(URLLib3Session):
+        pass
+
+    _on(monkeypatch)
+    client = bedrock.client(b"")
+    assert count_tokens._boto3_count_client(client) is not None
+    client._endpoint.http_session = Custom()
+    assert count_tokens._boto3_count_client(client) is None
+    client._endpoint.http_session = object()
+    assert count_tokens._boto3_count_client(client) is None
+    del client._endpoint.http_session
+    assert count_tokens._boto3_count_client(client) is None
+

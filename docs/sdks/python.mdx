@@ -239,7 +239,9 @@ configuration and credentials, one attempt and the same timeout. A boto3
 client with a custom `endpoint_url` or on the dual-stack endpoint, an
 unsigned client, one without AWS credentials, one using a Bedrock API key,
 and one with its own request hooks (a `Stubber`, custom `before-send` ...
-handlers) is not counted. No count follows a redirect. `ShieldsRouter` streams are counted through the
+handlers, a replaced HTTP session) is not counted. No count follows a redirect.
+`Anthropic`, `AnthropicVertex` and `AnthropicBedrock` clients are counted
+against their own `base_url`, custom or not. `ShieldsRouter` streams are counted through the
 serving provider's client; `stream.ps` is filled in from the estimate when
 the stream ends, and the event, its cost and the budget spend follow the
 count.
