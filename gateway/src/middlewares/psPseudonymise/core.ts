@@ -27,7 +27,7 @@
  */
 import { findEntitySpans } from '../router/pii';
 import { PyJsonError, PyNumber, PyValue, pyDumps, pyLoads } from './pyjson';
-import { LINK_FIELDS, withAnnotationStrings } from '../../utils/annotationText';
+import { withAllAnnotationStrings } from '../../utils/annotationText';
 import {
   annotationSpan,
   CodePointCounter,
@@ -668,6 +668,10 @@ export function walkContent(content: Json, text: TextFn, depth = 0): Json {
       p = Array.isArray(p.annotations)
         ? { ...p, ...annotatedText(p.text, p.annotations, text, 'text') }
         : { ...p, text: text(p.text) };
+    // PS fork (#73): every other string of a part's citations (URL, index,
+    // any field; titles above, offsets kept)
+    if (Array.isArray(p.annotations))
+      p = { ...p, annotations: withAllAnnotationStrings(p.annotations, text) };
     if (p.type === 'refusal' && typeof p.refusal === 'string')
       p = { ...p, refusal: text(p.refusal) };
     // PS fork (#73): citations quote the answer (and name documents)
@@ -798,9 +802,10 @@ export function walkMessage(message: Json, text: TextFn): Json {
         };
       return tc;
     });
-  // PS fork (#73): citation URLs and indices in history (titles above)
+  // PS fork (#73): every other string of the citations in history (URL,
+  // index, any field; titles above, offsets kept)
   if (Array.isArray(out.annotations))
-    out.annotations = withAnnotationStrings(out.annotations, text, LINK_FIELDS);
+    out.annotations = withAllAnnotationStrings(out.annotations, text);
   return out;
 }
 

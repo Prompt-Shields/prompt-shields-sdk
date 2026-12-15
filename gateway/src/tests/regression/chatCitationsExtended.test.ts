@@ -46,6 +46,7 @@ import {
   verifiedIndex,
 } from '../../adapters/citationsExtended';
 import { isWebUrl } from '../../adapters/responses/webSearchOutput';
+import { mapAllAnnotationStrings } from '../../utils/annotationText';
 import { AnthropicChatCompleteConfig } from '../../providers/anthropic/chatComplete';
 
 const ENV = process.env.PS_CITATIONS_EXTENDED;
@@ -97,6 +98,7 @@ const OPENAI = {
   override_params: { model: 'gpt-4o' },
 };
 const OPENAI_URL = /api\.openai\.com\/v1\/chat\/completions$/;
+const OPENAI_RESPONSES_URL = /api\.openai\.com\/v1\/responses$/;
 const openaiAnswer = (text: string) =>
   json({
     id: 'chatcmpl-cite',
@@ -1197,6 +1199,211 @@ describe('history: annotations back to Anthropic', () => {
       }
     }
   );
+
+  const inputRule = (action: string) =>
+    setCentralPolicy(
+      parsePolicyBundle(
+        {
+          schema: 'ps-policy-bundle.v1',
+          tenant: {
+            version: 'default@1',
+            sections: {
+              guardrails: {
+                version: 1,
+                rules: [
+                  {
+                    id: 'email-in',
+                    check: 'pii',
+                    categories: ['email'],
+                    stages: ['input'],
+                    action,
+                  },
+                ],
+              },
+            },
+          },
+        },
+        '"cc"'
+      )
+    );
+  const pseudonymiseEmail = () =>
+    setCentralPolicy(
+      parsePolicyBundle(
+        {
+          schema: 'ps-policy-bundle.v1',
+          tenant: {
+            version: 'default@1',
+            sections: {
+              pseudonymisation: {
+                version: 1,
+                enabled: true,
+                categories: ['email'],
+              },
+            },
+          },
+        },
+        '"cc"'
+      )
+    );
+
+  test.each([
+    [
+      'an extra field',
+      () => [{ type: 'url_citation', text: 'jane@example.com', url: URL_A }],
+    ],
+    [
+      'a nested extra field',
+      () => [
+        {
+          type: 'url_citation',
+          url_citation: { url: URL_A, extra: { note: 'jane@example.com' } },
+        },
+      ],
+    ],
+    [
+      'the title of annotation 1025',
+      () => [
+        ...Array.from({ length: 1024 }, () => withIndex()),
+        {
+          type: 'url_citation',
+          url_citation: { url: URL_A, title: 'Mail jane@example.com' },
+        },
+      ],
+    ],
+  ])('input guardrails scan %s (deny and redact)', async (_name, make) => {
+    inputRule('deny');
+    upstream(OPENAI_URL, () => openaiAnswer('Ok.'));
+    const denied = await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(historyAsk(make())),
+      cfg(OPENAI)
+    );
+    expect(denied.status).toBeGreaterThanOrEqual(400);
+    expect(upstreamCalls).toHaveLength(0);
+    resetHarness();
+    inputRule('redact');
+    upstream(OPENAI_URL, () => openaiAnswer('Ok.'));
+    await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest(historyAsk(make())),
+      cfg(OPENAI)
+    );
+    expect(upstreamCalls).toHaveLength(1);
+    expect(JSON.stringify(upstreamCalls[0].body)).not.toContain(
+      'jane@example.com'
+    );
+  });
+
+  test('annotation objects nested too deep are dropped, not skipped', () => {
+    let deep: any = { note: 'jane@example.com' };
+    for (let i = 0; i < 40; i++) deep = { next: deep };
+    const annotations: any[] = [{ type: 'url_citation', deep }];
+    const seen: string[] = [];
+    mapAllAnnotationStrings(annotations, (t) => (seen.push(t), t));
+    expect(JSON.stringify(annotations)).not.toContain('jane@example.com');
+    expect(seen).toContain('url_citation');
+  });
+
+  test('pseudonymisation reaches every string of content-part annotations (Responses)', async () => {
+    pseudonymiseEmail();
+    upstream(OPENAI_RESPONSES_URL, () => json({}));
+    await post(
+      app,
+      '/v1/responses',
+      {
+        model: 'gpt-4o',
+        input: [
+          { role: 'user', content: 'Docs?' },
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              {
+                type: 'output_text',
+                text: 'See the docs.',
+                annotations: [
+                  {
+                    type: 'url_citation',
+                    start_index: 0,
+                    end_index: 13,
+                    url: 'https://x.example/?e=jane@example.com',
+                    title: 'Docs',
+                    note: 'jane@example.com',
+                  },
+                ],
+              },
+            ],
+          },
+          { role: 'user', content: 'Thanks.' },
+        ],
+      },
+      cfg(OPENAI)
+    );
+    expect(upstreamCalls).toHaveLength(1);
+    const raw = JSON.stringify(upstreamCalls[0].body);
+    expect(raw).not.toContain('jane@example.com');
+    expect(raw).toContain(OPEN);
+  });
+
+  test('pseudonymisation reaches every string of chat content-part annotations', async () => {
+    pseudonymiseEmail();
+    upstream(OPENAI_URL, () => openaiAnswer('Ok.'));
+    await post(
+      app,
+      '/v1/chat/completions',
+      chatRequest([
+        ...ASK,
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'text',
+              text: 'See the docs.',
+              annotations: [
+                {
+                  type: 'url_citation',
+                  url_citation: {
+                    start_index: 0,
+                    end_index: 13,
+                    url: 'https://x.example/?e=jane@example.com',
+                    encrypted_index: 'jane@example.com',
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        { role: 'user', content: 'Thanks.' },
+      ]),
+      cfg(OPENAI)
+    );
+    expect(JSON.stringify(upstreamCalls[0].body)).not.toContain(
+      'jane@example.com'
+    );
+  });
+
+  test("another team's signed index (shared credential) is dropped", async () => {
+    upstream(ANTHROPIC_URL, () => anthropicAnswer(CITED_ANSWER));
+    const res = await post(app, '/v1/chat/completions', chatRequest(DOC_ASK), {
+      ...cfg(ANTHROPIC),
+      ...ON,
+      'x-ps-team': 'team-a',
+    });
+    const tag = ((await res.json()) as any).choices[0].message.annotations[0]
+      .url_citation.encrypted_index;
+    resetHarness();
+    expect(
+      await sendHistory([withIndex(tag)], { ...ON, 'x-ps-team': 'team-b' })
+    ).toEqual(UNCITED);
+    resetHarness();
+    const same = await sendHistory([withIndex(tag)], {
+      ...ON,
+      'x-ps-team': 'team-a',
+    });
+    expect(same.content[0].citations[0].encrypted_index).toBe(ENC);
+  });
 
   test('helper: bounded, and nothing for a message with placeholders', () => {
     const signed = signedIndex(KEY_CALL, URL_A, ENC)!;

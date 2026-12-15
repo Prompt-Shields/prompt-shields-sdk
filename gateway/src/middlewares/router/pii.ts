@@ -7,7 +7,7 @@
  * only: matched text is never returned or stored. Best effort, so it can
  * only raise a call's sensitivity level, never lower it.
  */
-import { mapAnnotationStrings } from '../../utils/annotationText';
+import { mapAllAnnotationStrings } from '../../utils/annotationText';
 import { dropSpanAnnotations } from '../../utils/annotationOffsets';
 
 // Python's \w and \b are Unicode-aware; [\p{L}\p{N}_] and the boundary B
@@ -691,9 +691,10 @@ export function requestText(body: unknown): string {
       for (const item of node) walk(item, key, all, depth + 1);
     } else if (typeof node === 'object') {
       for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-        // PS fork (#73): citation titles, URLs and indices are request text
+        // PS fork (#73): every string of a citation (title, URL, index,
+        // any other field) is request text
         if (k === 'annotations' && Array.isArray(v)) {
-          mapAnnotationStrings(v, (t) => (out.push(t), t));
+          mapAllAnnotationStrings(v, (t) => (out.push(t), t));
           continue;
         }
         if (SKIP_KEYS.has(k)) continue;
@@ -743,9 +744,10 @@ export function mapRequestText(
         }
         continue;
       }
-      // PS fork (#73): citation titles, URLs and indices are request text
+      // PS fork (#73): every string of a citation (title, URL, index,
+      // any other field) is request text
       if (!isArray && childKey === 'annotations' && Array.isArray(v)) {
-        changed += mapAnnotationStrings(v, fn);
+        changed += mapAllAnnotationStrings(v, fn);
         continue;
       }
       if (!isArray && SKIP_KEYS.has(childKey)) continue;

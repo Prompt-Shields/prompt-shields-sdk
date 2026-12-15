@@ -117,7 +117,9 @@ const callByRequest = new WeakMap<object, CitationCall>();
 
 /**
  * Who a tag is bound to: the virtual key, else the OIDC subject, else a
- * digest of the call's provider credential, provider and custom host.
+ * digest of the call's provider credential, provider and custom host and
+ * the caller's `x-ps-team` / `x-ps-project` (unauthenticated, so they only
+ * keep apart callers that share a credential and say who they are).
  */
 function bindingOf(c: Context, option: Options): string {
   const get = (k: string): any => {
@@ -132,6 +134,13 @@ function bindingOf(c: Context, option: Options): string {
   const sub = get('psOidcIdentity')?.subjectHash;
   if (typeof sub === 'string' && sub) return `oidc:${sub}`;
   const o: any = option ?? {};
+  const header = (name: string) => {
+    try {
+      return c.req.header(name) ?? '';
+    } catch {
+      return '';
+    }
+  };
   return (
     'cred:' +
     createHash('sha256')
@@ -144,6 +153,8 @@ function bindingOf(c: Context, option: Options): string {
           o.awsRoleArn ?? '',
           o.vertexProjectId ?? '',
           o.resourceName ?? '',
+          header('x-ps-team'),
+          header('x-ps-project'),
         ])
       )
       .digest('hex')

@@ -254,7 +254,9 @@ mode on, the gateway also maps:
   (`url_citation.encrypted_index` = `ps1.<mac>.<index>`, HMAC-SHA256 under
   a key derived from `PS_CITATIONS_SECRET` over the caller, the cited URL
   and Anthropic's index; the caller is the virtual key, else the OIDC
-  subject, else a digest of the provider credential and host). An index
+  subject, else a digest of the provider credential and host plus the
+  caller's `x-ps-team` / `x-ps-project`, which are unauthenticated and only
+  keep apart callers that share a credential and name themselves). An index
   that is not a base64 token of at most 4,096 characters is dropped.
 - History to Anthropic: an assistant message's `url_citation` annotations
   whose signed index verifies (same secret, same caller, same URL) go back
@@ -270,12 +272,14 @@ mode on, the gateway also maps:
   default mapping); a span is never cut inside a placeholder. A history
   message whose text an input guardrail redacted sends no citations (no
   edit map there, so its offsets are dropped).
-- Annotation strings in any request (`title`, `url`, `encrypted_index`,
-  flat or under `url_citation`) are scanned by input guardrails and
-  pseudonymised like message text (`src/utils/annotationText.ts` for URLs
-  and indices; titles as in the default mapping), for every provider and
-  whatever the mode; a changed URL or index no longer verifies, so that
-  citation is dropped.
+- Every string in request annotations (`title`, `url`, `encrypted_index`
+  and any other field, at any depth, on every annotation; message-level
+  and content-part annotations) is scanned by input guardrails and
+  pseudonymised like message text (`src/utils/annotationText.ts`; offsets
+  are kept), for every provider and whatever the mode: OpenAI-compatible
+  targets get annotations as given. Objects nested more than 32 levels
+  inside an annotation are replaced with null. A changed URL or index no
+  longer verifies, so that citation is dropped.
 - Cited URLs (all of the above) are parsed and re-serialised: http(s), at
   most 2,048 characters, no whitespace or control characters, no user
   info; a URL whose decoded query or fragment holds personal data is not
