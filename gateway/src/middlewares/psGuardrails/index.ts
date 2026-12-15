@@ -82,11 +82,13 @@ import {
   rulesFor,
 } from './config';
 import {
+  annotatedTextKey,
   evaluate,
   Hit,
   mapOutputText,
   prepareStage,
   redact,
+  redactAnnotated,
   StageRules,
   Tally,
 } from './scan';
@@ -187,7 +189,8 @@ function scanText(
   text: string,
   stage: StageRules,
   tally: Tally,
-  pseudonymiseAsRedact = true
+  pseudonymiseAsRedact = true,
+  annotations?: unknown
 ): string {
   let hits: Hit[] = evaluate(text, stage);
   if (!hits.length) return text;
@@ -196,8 +199,29 @@ function scanText(
       h.action === 'pseudonymise' ? { ...h, action: 'redact' } : h
     );
   for (const h of hits) tally.add(stage.stage, h);
-  return redact(text, hits);
+  return annotations === undefined
+    ? redact(text, hits)
+    : redactAnnotated(text, hits, annotations);
 }
+
+/**
+ * One model-output string of a response object scanned; PS fork (#73):
+ * the url_citation offsets beside it follow the redaction.
+ */
+const scanOutput = (
+  stage: StageRules,
+  tally: Tally,
+  text: string,
+  parent: unknown,
+  key: string
+) =>
+  scanText(
+    text,
+    stage,
+    tally,
+    true,
+    annotatedTextKey(parent, key) ? parent.annotations : undefined
+  );
 
 /**
  * Whether psPseudonymise (mounted below) will pseudonymise this request
@@ -328,7 +352,9 @@ export function psGuardrails(
         const stage = outputStage();
         if (!stage || !obj || typeof obj !== 'object') return false;
         const scratch = new Tally();
-        mapOutputText(obj, (_p, t) => scanText(t, stage, scratch));
+        mapOutputText(obj, (_p, t, parent, key) =>
+          scanOutput(stage, scratch, t, parent, key)
+        );
         return !!scratch.denied;
       };
       c.set(GUARDRAIL_SCRUB_KEY as any, scrub);
@@ -382,8 +408,8 @@ export function psGuardrails(
       return record();
     }
     let changed = false;
-    mapOutputText(obj, (_p, t) => {
-      const next = scanText(t, output, tally);
+    mapOutputText(obj, (_p, t, parent, key) => {
+      const next = scanOutput(output, tally, t, parent, key);
       if (next !== t) changed = true;
       return next;
     });
