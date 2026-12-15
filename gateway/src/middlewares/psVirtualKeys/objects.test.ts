@@ -122,11 +122,6 @@ describe('classifyObjectRoute', () => {
     ],
     [
       'POST',
-      '/v1/proxy/v1/projects/p/locations/l/publishers/google/models/x:predict',
-      { kind: 'refuse' },
-    ],
-    [
-      'POST',
       '/v1/proxy/v1beta/models/gemini-2.5-flash:streamGenerateContent',
       { kind: 'none' },
     ],
@@ -167,8 +162,6 @@ describe('classifyObjectRoute', () => {
     // Ambiguous.
     ['GET', '/v1/files/a%2F..%2Fb', { kind: 'invalid' }],
     ['GET', '/v1/files/a%2Fb', { kind: 'invalid' }],
-    ['GET', '/v1/files/%2e%2e', { kind: 'invalid' }],
-    ['GET', '/v1/files/a%5cb', { kind: 'invalid' }],
     ['GET', '/v1/x%2F..%2Ffiles/f', { kind: 'invalid' }],
     ['GET', '/v1/a/v1/proxy/files/f', { kind: 'invalid' }],
     ['GET', '/v1/files/%E0%A4%A', { kind: 'invalid' }],
@@ -179,6 +172,187 @@ describe('classifyObjectRoute', () => {
       { kind: 'none' },
     ],
   ])('%s %s', (method, path, expected) => {
+    expect(classifyObjectRoute(method, path)).toEqual(expected);
+  });
+});
+
+describe('classifyObjectRoute: Vertex AI calls and storage file ids', () => {
+  const cases: [string, string, unknown][] = [
+    // Vertex AI model calls (#343 regressions): Claude on Vertex AI,
+    // embeddings and the OpenAI-compatible endpoint.
+    ...(
+      [
+        'publishers/anthropic/models/claude-sonnet@1:rawPredict',
+        'publishers/anthropic/models/claude-sonnet@1:streamRawPredict',
+        'publishers/google/models/text-embedding-005:predict',
+        'publishers/Google/models/X:RAWPREDICT',
+        'endpoints/openapi/chat/completions',
+        'Endpoints/OpenAPI/Chat/Completions',
+      ] as const
+    ).map(
+      (p) =>
+        [
+          'POST',
+          `/v1/proxy/v1/projects/p/locations/l/${p}`,
+          { kind: 'none' },
+        ] as [string, string, unknown]
+    ),
+    [
+      'POST',
+      '/v1/projects/p/locations/l/publishers/anthropic/models/c:rawPredict',
+      { kind: 'none' },
+    ],
+    // ...and nothing else under projects/.
+    ...(
+      [
+        ['GET', 'publishers/anthropic/models/c:rawPredict'],
+        ['PUT', 'endpoints/openapi/chat/completions'],
+        ['GET', 'endpoints/openapi/chat/completions'],
+        ['POST', 'endpoints/e1:rawPredict'],
+        ['POST', 'endpoints/e1:predict'],
+        ['POST', 'endpoints/1234/chat/completions'],
+        ['POST', 'endpoints/openapi/chat/completions/x'],
+        ['POST', 'endpoints/openapi/embeddings'],
+        ['POST', 'endpoints/openapi'],
+        ['POST', 'publishers/anthropic/models/c:rawPredict/x'],
+        ['POST', 'publishers/anthropic/models/c:rawPredict:x'],
+        ['POST', 'publishers/anthropic/models/c:batchPredict'],
+        ['POST', 'publishers/anthropic/models/c'],
+        ['POST', 'publishers/anthropic/c:rawPredict'],
+        ['POST', 'x/anthropic/models/c:rawPredict'],
+        ['POST', 'cachedContents'],
+        ['POST', 'batchPredictionJobs'],
+        ['POST', 'tuningJobs'],
+        ['POST', 'ragCorpora/r1:retrieveContexts'],
+      ] as const
+    ).map(
+      ([m, p]) =>
+        [m, `/v1/proxy/v1/projects/p/locations/l/${p}`, { kind: 'refuse' }] as [
+          string,
+          string,
+          unknown,
+        ]
+    ),
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/publishers/a/models/c:rawPredict/x',
+      { kind: 'refuse' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/x/y/endpoints/openapi/chat/completions',
+      { kind: 'refuse' },
+    ],
+    // Another Vertex API version: only Gemini-style model calls, as before.
+    [
+      'POST',
+      '/v1/proxy/v1beta1/projects/p/locations/l/endpoints/openapi/chat/completions',
+      { kind: 'refuse' },
+    ],
+    // Encoded separators and dot segments under projects/.
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/publishers/anthropic/models%2Fc:rawPredict',
+      { kind: 'invalid' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/endpoints/openapi%2Fchat/completions',
+      { kind: 'invalid' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/endpoints%2Fopenapi/chat/completions',
+      { kind: 'invalid' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/publishers/anthropic/models/c%5c:rawPredict',
+      { kind: 'invalid' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/publishers/anthropic/models/x\\..\\c:rawPredict',
+      { kind: 'invalid' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/endpoints/e1/../openapi/chat/completions',
+      { kind: 'invalid' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/endpoints/e1/%2e%2e/openapi/chat/completions',
+      { kind: 'invalid' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/cachedContents/c/../../publishers/a/models/c:rawPredict',
+      { kind: 'invalid' },
+    ],
+    [
+      'POST',
+      '/v1/proxy/v1/projects/p/locations/l/publishers/anthropic/models/c:rawPredict%2F..%2F..%2FcachedContents',
+      { kind: 'invalid' },
+    ],
+    // Bedrock / Vertex AI file ids: encoded storage URIs, compared raw.
+    [
+      'GET',
+      '/v1/files/s3%3A%2F%2Fbkt%2Fu%2Fjob1%2Fin.jsonl.out/content',
+      {
+        kind: 'access',
+        type: 'file',
+        id: 's3%3A%2F%2Fbkt%2Fu%2Fjob1%2Fin.jsonl.out',
+      },
+    ],
+    [
+      'GET',
+      '/v1/files/s3%3A%2F%2Fbkt%2Fu%2Fjob1%2Fin.jsonl.out',
+      {
+        kind: 'access',
+        type: 'file',
+        id: 's3%3A%2F%2Fbkt%2Fu%2Fjob1%2Fin.jsonl.out',
+      },
+    ],
+    [
+      'DELETE',
+      '/v1/files/gs%3A%2F%2Fbkt%2Fobj.jsonl',
+      { kind: 'access', type: 'file', id: 'gs%3A%2F%2Fbkt%2Fobj.jsonl' },
+    ],
+    // ...but not with dot segments, `/content` inside, elsewhere, or as
+    // anything but a storage URI.
+    [
+      'GET',
+      '/v1/files/s3%3A%2F%2Fbkt%2F..%2Fother/content',
+      { kind: 'invalid' },
+    ],
+    [
+      'GET',
+      '/v1/files/s3%3A%2F%2Fbkt%2F%2e%2e%2Fother/content',
+      { kind: 'invalid' },
+    ],
+    [
+      'GET',
+      '/v1/files/s3%3A%2F%2Fbkt%2Fcontent%2Fx.out/content',
+      { kind: 'invalid' },
+    ],
+    ['GET', '/v1/files/s3%3A%2F%2Fbkt%2Fx%5cy/content', { kind: 'invalid' }],
+    [
+      'GET',
+      '/v1/files/s3%3A%2F%2Fbkt%2Fu%2Fjob1%2Fin.jsonl.out/a%2Fb',
+      { kind: 'invalid' },
+    ],
+    ['GET', '/v1/files/file-1%2Fs3%3A%2F%2Fb', { kind: 'invalid' }],
+    ['GET', '/v1/files/https%3A%2F%2Fb%2Fk', { kind: 'invalid' }],
+    [
+      'GET',
+      '/v1/fine_tuning/jobs/s3%3A%2F%2Fbkt%2Fu%2Fjob1%2Fin.jsonl.out',
+      { kind: 'invalid' },
+    ],
+    ['GET', '/v1/files/%2e%2e', { kind: 'invalid' }],
+    ['GET', '/v1/files/a%5cb', { kind: 'invalid' }],
+  ];
+  test.each(cases)('%s %s', (method, path, expected) => {
     expect(classifyObjectRoute(method, path)).toEqual(expected);
   });
 });
