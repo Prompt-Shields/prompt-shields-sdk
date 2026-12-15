@@ -53,7 +53,8 @@ Also counted, under the ``bedrock`` provider:
 - Claude through Bedrock Mantle (``AnthropicBedrockMantle``, vendor
   ``aws-bedrock``), which speaks the Messages API: the client's own
   ``messages.count_tokens`` (``POST /anthropic/v1/messages/count_tokens``),
-  with its SigV4 signing or Bedrock API key, on the call's model. Only a
+  with its SigV4 signing or Bedrock API key, on the call's model, never
+  following a redirect. Only a
   client on Mantle's own regional host
   (``bedrock-mantle.<aws_region>.api.aws``, https) is counted: a custom
   ``base_url`` is not.
@@ -65,13 +66,20 @@ Also counted, under the ``bedrock`` provider:
   model (an inference profile is counted on its foundation model). The
   count is Bedrock's ``CountTokens`` sent by a separate botocore client
   made for it: the caller's client's region and configuration (proxies,
-  FIPS / dual-stack choices) with a timeout and a single attempt, signed
+  the FIPS choice) with a timeout and a single attempt, signed (SigV4)
   with the caller's client's own credentials (a snapshot of them at count
   time). It is only made when the caller's client uses the default
-  ``bedrock-runtime`` endpoint of its region and the new client resolves
-  the same endpoint; a client with a custom ``endpoint_url`` (a VPC
-  endpoint, a proxy, a local stub), an unsigned client and a client
-  without AWS credentials are not counted.
+  ``bedrock-runtime`` endpoint of its region (standard or FIPS, on
+  ``amazonaws.com``) and the new client resolves the same endpoint. Not
+  counted: a client with a custom ``endpoint_url`` (a VPC endpoint, a
+  proxy, a local stub) or on the dual-stack ``api.aws`` endpoint; an
+  unsigned client, a client without AWS credentials, and a client that
+  authenticates (or may, with ``AWS_BEARER_TOKEN_BEDROCK`` set) with a
+  Bedrock API key, since the count would then be signed by a different
+  principal; and a client with request hooks a fresh client lacks (a
+  botocore ``Stubber``, custom ``before-send`` / ``before-sign`` /
+  ``request-created`` / ``before-call`` ... handlers), since the count
+  would bypass them.
 
 ShieldsRouter streams (``stream=True``, local mode) are counted through the
 serving provider's client the same way. The route result (``ps``) is filled
@@ -158,9 +166,16 @@ def max_body_bytes() -> int:
     return n if n > 0 else DEFAULT_MAX_BODY_BYTES
 
 
+def _json_size_default(value: Any) -> Any:
+    # Binary values go on the wire base64-encoded (botocore blobs).
+    if isinstance(value, (bytes, bytearray)):
+        return "x" * (4 * ((len(value) + 2) // 3))
+    return str(value)
+
+
 def _too_big(request: dict) -> bool:
     try:
-        size = len(json.dumps(request, default=str).encode())
+        size = len(json.dumps(request, default=_json_size_default).encode())
     except Exception:  # noqa: BLE001 - not measurable: not counted
         return True
     return size > max_body_bytes()
@@ -247,9 +262,12 @@ def boto3_count_request(operation: Any, params: Any) -> dict | None:
     if operation == "InvokeModelWithResponseStream":
         body = params.get("body")
         # A file-like body is the caller's stream: never read, not counted.
-        if not isinstance(body, (bytes, bytearray, str)):
+        if isinstance(body, str):
+            body = body.encode()  # as botocore sends it (base64 of the bytes)
+        if not isinstance(body, (bytes, bytearray)):
             return None
-        return {"modelId": foundation, "input": {"invokeModel": {"body": body}}}
+        return {"modelId": foundation,
+                "input": {"invokeModel": {"body": bytes(body)}}}
     return None
 
 
@@ -277,12 +295,34 @@ def _mantle_on_own_host(client: Any) -> bool:
         return False
 
 
-def _mantle_count_method(client: Any) -> Callable[..., Any]:
-    """Mantle speaks the Messages API: its own ``messages.count_tokens``,
-    on the call's model (the Bedrock ``max_tokens`` is not part of it)."""
+def _no_redirect_options() -> dict | None:
+    """Request options that make an Anthropic SDK client refuse to follow a
+    redirect (``follow_redirects=False``), or None when this SDK version
+    cannot (then nothing is counted: a redirect would re-send the prompt
+    and the call's credentials to another host)."""
+    try:
+        from anthropic._models import FinalRequestOptions
+
+        fields = (getattr(FinalRequestOptions, "model_fields", None)
+                  or getattr(FinalRequestOptions, "__fields__", {}))
+    except Exception:  # noqa: BLE001 - not the Anthropic SDK we know
+        return None
+    return {"follow_redirects": False} if "follow_redirects" in fields else None
+
+
+def _messages_count_method(client: Any) -> Callable[..., Any] | None:
+    """``POST /v1/messages/count_tokens`` through the client's own ``post``
+    (its base URL, auth, and for Vertex AI its rewrite to
+    ``count-tokens:rawPredict``), never following a redirect. The
+    Bedrock-only ``max_tokens`` is not part of it."""
+    options = _no_redirect_options()
+    post = getattr(client, "post", None)
+    if options is None or not callable(post):
+        return None
 
     def count(*, max_tokens: int = 0, **fields: Any) -> Any:
-        return client.messages.count_tokens(**fields)
+        return post("/v1/messages/count_tokens", cast_to=object, body=fields,
+                    options=dict(options))
 
     return count
 
@@ -330,12 +370,18 @@ def _boto3_count_client(upstream: Any) -> Any:
     region, endpoint = meta.region_name, meta.endpoint_url
     if not _boto3_default_endpoint(endpoint, region):
         return None
-    if meta.config.signature_version is botocore.UNSIGNED:
+    if meta.config.signature_version not in (None, "v4"):
+        return None  # unsigned, bearer, or another signer set in code
+    signer = getattr(upstream, "_request_signer", None)
+    # A Bedrock API key: the call goes out as Bearer (botocore resolves it
+    # at client creation, and again at request time from the environment).
+    # Signing the count with IAM credentials would use another principal.
+    if (getattr(signer, "_auth_token", None) is not None
+            or os.environ.get("AWS_BEARER_TOKEN_BEDROCK")):
         return None
     # botocore keeps the client's credentials on its request signer (also
     # what its private `_get_credentials()` returns).
-    credentials = getattr(getattr(upstream, "_request_signer", None),
-                          "_credentials", None)
+    credentials = getattr(signer, "_credentials", None)
     if credentials is None:
         return None
     frozen = credentials.get_frozen_credentials()
@@ -356,7 +402,54 @@ def _boto3_count_client(upstream: Any) -> Any:
     # The endpoint the caller's call went to, or no count.
     if client.meta.endpoint_url != endpoint or client.meta.region_name != region:
         return None
+    # The caller's request hooks (a Stubber, a custom before-send ...) would
+    # not run on the count client: then the count would reach AWS where the
+    # caller's own calls do not. Count only when there are none.
+    if _extra_handlers(upstream, client):
+        return None
     return client
+
+
+# The botocore events a request goes through before it is sent, for the
+# operations a count concerns.
+_HOOK_EVENTS = ("provide-client-params", "before-parameter-build",
+                "before-endpoint-resolution", "before-call", "request-created",
+                "choose-signer", "before-sign", "before-send")
+_HOOK_OPERATIONS = ("CountTokens", "ConverseStream", "InvokeModelWithResponseStream")
+
+
+def _handler_key(handler: Any) -> Any:
+    func = getattr(handler, "func", None)  # functools.partial
+    if func is not None and not hasattr(handler, "__func__"):
+        return ("partial", _handler_key(func))
+    owner = getattr(handler, "__self__", None)
+    if owner is not None:
+        return (type(owner).__module__, type(owner).__qualname__,
+                getattr(handler, "__qualname__", repr(handler)))
+    return (getattr(handler, "__module__", None),
+            getattr(handler, "__qualname__", repr(handler)))
+
+
+def _handlers(client: Any, event: str) -> list:
+    emitter = client.meta.events
+    inner = getattr(emitter, "_emitter", emitter)
+    return list(inner._handlers.prefix_search(event))
+
+
+def _extra_handlers(caller: Any, fresh: Any) -> bool:
+    """The caller's client has request handlers the fresh count client
+    lacks (or they cannot be compared: then as if it had)."""
+    try:
+        for event in _HOOK_EVENTS:
+            for operation in _HOOK_OPERATIONS:
+                name = f"{event}.bedrock-runtime.{operation}"
+                known = {_handler_key(h) for h in _handlers(fresh, name)}
+                if any(_handler_key(h) not in known
+                       for h in _handlers(caller, name)):
+                    return True
+    except Exception:  # noqa: BLE001 - unknown emitter: assume hooks
+        return True
+    return False
 
 
 def _boto3_count_method(upstream: Any) -> Callable[..., Any] | None:
@@ -375,9 +468,13 @@ def _is_bedrock_client(upstream: Any) -> bool:
                for c in type(upstream).__mro__)
 
 
-def _bedrock_count_method(client: Any) -> Callable[..., Any]:
+def _bedrock_count_method(client: Any) -> Callable[..., Any] | None:
     """Bedrock CountTokens through the client's own ``post``: its base URL
-    (the call's endpoint and region) and its request signing."""
+    (the call's endpoint and region) and its request signing, never
+    following a redirect."""
+    options = _no_redirect_options()
+    if options is None:
+        return None
 
     def count(*, model: str, max_tokens: int, **fields: Any) -> Any:
         foundation = bedrock_foundation_model(model)
@@ -385,14 +482,16 @@ def _bedrock_count_method(client: Any) -> Callable[..., Any]:
             raise ValueError("not a Claude foundation model")
         invoke = {"anthropic_version": BEDROCK_ANTHROPIC_VERSION,
                   "max_tokens": max_tokens, **fields}
-        body = {"input": {"invokeModel": {"body": base64.b64encode(
-            json.dumps(invoke).encode()).decode()}}}
+        content = json.dumps({"input": {"invokeModel": {"body": base64.b64encode(
+            json.dumps(invoke).encode()).decode()}}}).encode()
+        if len(content) > max_body_bytes():  # the base64 body is larger
+            raise ValueError("count body over the cap")
         # `content`, not `body`: the client adds `anthropic_version` to
         # every JSON body, which CountTokens' own body does not take.
         return client.post(
             f"/model/{urllib.parse.quote(foundation, safe=':')}/count-tokens",
-            cast_to=object, content=json.dumps(body).encode(),
-            options={"headers": {"content-type": "application/json"}})
+            cast_to=object, content=content,
+            options={**options, "headers": {"content-type": "application/json"}})
 
     return count
 
@@ -406,16 +505,9 @@ def _count_method(upstream: Any) -> Callable[..., Any] | None:
         return None
     if _is_bedrock_client(upstream):
         return _bedrock_count_method(client)
-    if _is_mantle_client(upstream):
-        return _mantle_count_method(client) if _mantle_on_own_host(client) else None
-    for path in (("messages",), ("beta", "messages")):
-        obj = client
-        for name in path:
-            obj = getattr(obj, name, None)
-        method = getattr(obj, "count_tokens", None)
-        if callable(method):
-            return method
-    return None
+    if _is_mantle_client(upstream) and not _mantle_on_own_host(client):
+        return None
+    return _messages_count_method(client)
 
 
 def _input_tokens(result: Any) -> int | None:

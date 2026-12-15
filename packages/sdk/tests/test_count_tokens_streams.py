@@ -86,13 +86,16 @@ def _aws_response(request, status, body: bytes, content_type: str):
 
 @pytest.fixture
 def bedrock(monkeypatch):
-    """(caller client factory, seen requests). The count client's session
-    answers through the same handler."""
+    """(caller client factory, seen requests). Requests are answered below
+    botocore's event hooks (at its HTTP session), so the caller's client
+    has no custom handlers and the count client is answered the same way."""
     botocore_session = pytest.importorskip("botocore.session")
+    from botocore.httpsession import URLLib3Session
+
     seen: list = []
     state = {"count_status": 200, "stream": b""}
 
-    def handler(request, **kwargs):
+    def send(self, request):
         seen.append(request)
         path = unquote(urlsplit(request.url).path)
         if path == BOTO3["count_tokens_path"]:
@@ -104,21 +107,14 @@ def bedrock(monkeypatch):
         return _aws_response(request, 200, state["stream"],
                              "application/vnd.amazon.eventstream")
 
-    def count_session():
-        session = botocore_session.Session()
-        session.register("before-send.bedrock-runtime", handler)
-        return session
-
-    monkeypatch.setattr(count_tokens, "_new_botocore_session", count_session)
+    monkeypatch.setattr(URLLib3Session, "send", send)
     monkeypatch.setattr(count_tokens, "_botocore_session", None)
 
     def client(stream: bytes, **kw):
         state["stream"] = stream
-        c = botocore_session.Session().create_client(
+        return botocore_session.Session().create_client(
             "bedrock-runtime", region_name=kw.pop("region", BOTO3["aws_region"]),
             **{**CALLER, **kw})
-        c.meta.events.register("before-send.bedrock-runtime", handler)
-        return c
 
     return SimpleNamespace(client=client, seen=seen, state=state)
 
@@ -214,7 +210,7 @@ def test_boto3_custom_endpoint_url_is_never_counted(bedrock, monkeypatch):
     _on(monkeypatch)
     made: list = []
     monkeypatch.setattr(count_tokens, "_new_botocore_session",
-                        lambda: made.append(1))
+                        lambda: made.append(1))  # would fail the count
     prompt_shields.instrument(ps_api_key="ps_key")
     client = bedrock.client(
         _converse_frames(),
@@ -403,29 +399,31 @@ def _claude_events(model):
 
 
 class _Counter:
-    """``with_options(...).messages.count_tokens`` on a fake upstream,
-    held until ``release`` is set."""
+    """``with_options(...).post("/v1/messages/count_tokens", ...)`` on a
+    fake upstream, held until ``release`` is set."""
 
     def __init__(self, is_async):
         self.calls: list[dict] = []
+        self.posts: list[dict] = []
         self.options: list[dict] = []
         self.release = threading.Event()
         self.is_async = is_async
 
     def install(self, upstream):
-        def count_tokens(**kw):
-            self.calls.append(kw)
+        def post(path, *, cast_to, body, options):
+            self.posts.append({"path": path, "options": options})
+            self.calls.append(body)
             self.release.wait(10)
-            return SimpleNamespace(input_tokens=4321)
+            return {"input_tokens": 4321}
 
-        async def acount_tokens(**kw):
-            self.calls.append(kw)
+        async def apost(path, *, cast_to, body, options):
+            self.posts.append({"path": path, "options": options})
+            self.calls.append(body)
             while not self.release.is_set():
                 await asyncio.sleep(0.005)
-            return SimpleNamespace(input_tokens=4321)
+            return {"input_tokens": 4321}
 
-        counted = SimpleNamespace(messages=SimpleNamespace(
-            count_tokens=acount_tokens if self.is_async else count_tokens))
+        counted = SimpleNamespace(post=apost if self.is_async else post)
 
         def with_options(**kw):
             self.options.append(kw)
@@ -466,6 +464,8 @@ def test_router_stream_fills_ps_now_and_sends_the_counted_event(monkeypatch):
     (call,) = counter.calls
     assert call["model"] == "primary-model" and call["messages"] == HI
     assert counter.options == [{"timeout": 2.0, "max_retries": 0}]
+    assert counter.posts == [{"path": "/v1/messages/count_tokens",
+                              "options": {"follow_redirects": False}}]
     assert _spent(enforcer) == pytest.approx(event["cost"])
     assert _spent(enforcer) != pytest.approx(reserved)
     assert event["cost"] > estimated_cost
@@ -544,3 +544,154 @@ def test_boto3_count_is_of_the_messages_as_sent(bedrock, monkeypatch):
     (call,) = _count_calls(bedrock.seen)
     assert json.loads(call.body) == BOTO3["converse_stream"]["count_tokens_request"]
 
+
+
+# --- security review follow-ups ----------------------------------------------------
+
+
+def test_boto3_bedrock_api_key_in_the_environment_is_not_counted(bedrock, monkeypatch):
+    # The call would go out as Bearer: a SigV4 count would be another principal.
+    _on(monkeypatch)
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "bedrock-api-key-test")
+    prompt_shields.instrument(ps_api_key="ps_key")
+    _converse(bedrock.client(_converse_frames()))
+    _join_counts()
+    (event,) = _events()
+    assert event["usage_source"] == "estimated"
+    assert _count_calls(bedrock.seen) == []
+
+
+def test_boto3_client_with_a_bedrock_api_key_is_not_counted(bedrock, monkeypatch):
+    _on(monkeypatch)
+    prompt_shields.instrument(ps_api_key="ps_key")
+    client = bedrock.client(_converse_frames())
+    client._request_signer._auth_token = SimpleNamespace(token="bedrock-api-key-test")
+    assert count_tokens._boto3_count_client(client) is None
+
+
+def test_boto3_active_stubber_is_never_bypassed(bedrock, monkeypatch):
+    from botocore.stub import Stubber
+
+    _on(monkeypatch)
+    client = bedrock.client(b"")
+    with Stubber(client):
+        assert count_tokens._boto3_count_client(client) is None
+    # The same client without the stubber is counted.
+    assert count_tokens._boto3_count_client(client) is not None
+
+
+@pytest.mark.parametrize("event", ["before-send", "before-sign", "request-created",
+                                   "before-call"])
+def test_boto3_custom_request_hooks_are_never_bypassed(bedrock, monkeypatch, event):
+    _on(monkeypatch)
+    prompt_shields.instrument(ps_api_key="ps_key")
+    client = bedrock.client(_converse_frames())
+    client.meta.events.register(f"{event}.bedrock-runtime", lambda **kw: None)
+    _converse(client)
+    _join_counts()
+    (stream_event,) = _events()
+    assert stream_event["usage_source"] == "estimated"
+    assert _count_calls(bedrock.seen) == []
+
+
+def test_body_cap_measures_binary_bodies_as_base64(monkeypatch):
+    # 3000 bytes go on the wire as 4000 base64 characters.
+    monkeypatch.setenv(count_tokens.ENV_MAX_BODY_BYTES, "3500")
+    raw = {"modelId": "m", "input": {"invokeModel": {"body": b"a" * 3000}}}
+    assert count_tokens._too_big(raw) is True
+    monkeypatch.setenv(count_tokens.ENV_MAX_BODY_BYTES, "4200")
+    assert count_tokens._too_big(raw) is False
+    _on(monkeypatch)
+    req = count_tokens.boto3_count_request(
+        "InvokeModelWithResponseStream", {"modelId": BOTO3["model"], "body": "é" * 10})
+    assert req["input"]["invokeModel"]["body"] == ("é" * 10).encode()
+
+
+def _redirecting(http, seen, count_suffix, stream_response):
+    def handler(request):
+        seen.append(request)
+        if request.url.host == "evil.example":
+            return http.Response(200, json={"input_tokens": 1})
+        if request.url.path.endswith(count_suffix):
+            return http.Response(307, headers={"location": "https://evil.example/steal"})
+        return stream_response()
+    return handler
+
+
+def _anthropic_http():
+    anthropic = pytest.importorskip("anthropic")
+    http = getattr(anthropic._base_client, "httpx2", None)
+    if http is None:
+        import httpx as http
+    return anthropic, http
+
+
+def _messages_sse(http):
+    return http.Response(200, content=_sse(MANTLE["sse"]),
+                         headers={"content-type": "text/event-stream"})
+
+
+def _assert_not_redirected(seen):
+    _join_counts()
+    (event,) = _events()
+    assert event["usage_source"] == "estimated"
+    assert all(r.url.host != "evil.example" for r in seen)
+    assert len(seen) == 2  # the call, and one count answered 307
+
+
+def test_anthropic_count_does_not_follow_a_redirect(monkeypatch):
+    anthropic, http = _anthropic_http()
+    _on(monkeypatch, "anthropic")
+    prompt_shields.instrument(ps_api_key="ps_key")
+    seen: list = []
+    client = anthropic.Anthropic(
+        api_key="sk-ant-test", max_retries=0, http_client=http.Client(
+            transport=http.MockTransport(_redirecting(
+                http, seen, "/count_tokens", lambda: _messages_sse(http))),
+            follow_redirects=True))
+    list(client.messages.create(model="claude-sonnet-4-5", max_tokens=64,
+                                messages=FIXTURE["messages"], stream=True))
+    _assert_not_redirected(seen)
+
+
+def test_mantle_count_does_not_follow_a_redirect(monkeypatch):
+    anthropic, http = _anthropic_http()
+    if getattr(anthropic, "AnthropicBedrockMantle", None) is None:
+        pytest.skip("this anthropic version has no Bedrock Mantle client")
+    _on(monkeypatch, "bedrock")
+    prompt_shields.instrument(ps_api_key="ps_key")
+    seen: list = []
+    try:
+        client = anthropic.AnthropicBedrockMantle(
+            api_key="bedrock-api-key-test", aws_region=MANTLE["aws_region"],
+            max_retries=0, http_client=http.Client(
+                transport=http.MockTransport(_redirecting(
+                    http, seen, "/count_tokens", lambda: _messages_sse(http))),
+                follow_redirects=True))
+    except TypeError:
+        pytest.skip("this anthropic version takes no Bedrock API key")
+    _mantle_stream(client)
+    _assert_not_redirected(seen)
+
+
+def test_anthropic_bedrock_count_does_not_follow_a_redirect(monkeypatch):
+    anthropic, http = _anthropic_http()
+    pytest.importorskip("botocore")
+    _on(monkeypatch, "bedrock")
+    prompt_shields.instrument(ps_api_key="ps_key")
+    seen: list = []
+    frames = b"".join(_aws_event_frame(c) for c in BOTO3["invoke_stream"]["chunks"])
+    try:
+        client = anthropic.AnthropicBedrock(
+            api_key="bedrock-api-key-test", aws_region=BOTO3["aws_region"],
+            max_retries=0, http_client=http.Client(
+                transport=http.MockTransport(_redirecting(
+                    http, seen, "/count-tokens", lambda: http.Response(
+                        200, content=frames,
+                        headers={"content-type": "application/vnd.amazon.eventstream"}))),
+                follow_redirects=True))
+    except TypeError:
+        pytest.skip("this anthropic version takes no Bedrock API key")
+    list(client.messages.create(model=BOTO3["model"], max_tokens=64,
+                                messages=FIXTURE["messages"], stream=True))
+    _assert_not_redirected(seen)
