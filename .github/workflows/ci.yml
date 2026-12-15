@@ -59,6 +59,13 @@ jobs:
         run: ruff check packages/sdk
       - name: Pytest
         run: python -m pytest packages/sdk/tests -p no:cacheprovider
+      - name: PII benchmark report (job summary)
+        # Report only: the recall gate itself fails in Pytest above
+        # (test_pii_benchmark*.py). Thresholds await security sign-off (#35).
+        if: always() && matrix.python-version == '3.12'
+        run: |
+          PYTHONPATH=packages/sdk python benchmarks/pii/report.py --check --gate --warn-only || true
+          cat benchmarks/pii/report.md >> "$GITHUB_STEP_SUMMARY"
 
   sdk-frameworks:
     # The LangChain / LangGraph / LlamaIndex / LiteLLM tests (the real
