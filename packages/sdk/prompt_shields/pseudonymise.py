@@ -527,13 +527,18 @@ _IMAGE_EXTENSION = re.compile(
     r"\.(?:[pP][nN][gG]|[jJ][pP][eE]?[gG]|[gG][iI][fF]|[wW][eE][bB][pP]|[bB][mM][pP]"
     r"|[tT][iI][fF][fF]?|[hH][eE][iI][cC]|[hH][eE][iI][fF]|[aA][vV][iI][fF])\Z"
 )
-_IMAGE_TYPE = re.compile(r"[iI][mM][aA][gG][eE]/")
+#: Raster image types every provider sends as an image (the gateway's
+#: RASTER_TYPES); any other image/* Bedrock sends as a document.
+_RASTER_TYPES = frozenset(
+    f"image/{t}"
+    for t in ("png", "jpeg", "jpg", "gif", "webp", "bmp", "tiff", "heic", "heif", "avif"))
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _DATA_URL = re.compile(r"[dD][aA][tT][aA]:")
 _HTTP_URL = re.compile(r"[hH][tT][tT][pP][sS]?://[^/?#]*")
 
 
 def _is_image_type(mime: Any) -> bool:
-    return isinstance(mime, str) and _IMAGE_TYPE.match(mime) is not None
+    return isinstance(mime, str) and mime.translate(_ASCII_LOWER) in _RASTER_TYPES
 
 
 def _url_is_image(url: Any, declared: Any = None) -> bool:
@@ -548,7 +553,11 @@ def _url_is_image(url: Any, declared: Any = None) -> bool:
     host = _HTTP_URL.match(url)
     if host is None:
         return False
-    return _IMAGE_EXTENSION.search(re.split(r"[?#]", url[host.end():])[0]) is not None
+    rest = url[host.end():]
+    # A provider could read the extension from the query (``a.png?x=.pdf``).
+    if declared is None and re.search(r"[?#]", rest):
+        return False
+    return _IMAGE_EXTENSION.search(re.split(r"[?#]", rest)[0]) is not None
 
 
 def _is_image_part(part: Mapping) -> bool:
@@ -607,7 +616,14 @@ def _mapping(value: Any) -> Mapping | None:
     return None
 
 
+_PROVIDER_TOOL_NAMES = frozenset({
+    "googleSearch", "google_search", "googleSearchRetrieval", "google_search_retrieval",
+    "computerUse", "computer_use", "googleMaps", "google_maps",
+})
+
+
 def _provider_side_tool(body: Any) -> str | None:
+    """The gateway's ``providerSideTool``: names only the matched kind."""
     body = _mapping(body)
     if body is None:
         return None
@@ -616,12 +632,23 @@ def _provider_side_tool(body: Any) -> str | None:
         return "mcp_servers"
     if body.get("web_search_options") is not None:
         return "web_search_options"
+    model = body.get("model")
+    if isinstance(model, str) and model.endswith(":online"):
+        return "an :online model"
     tools = body.get("tools")
     if isinstance(tools, (list, tuple)):
-        for tool in tools:
-            kind = _get(_mapping(tool), "type")
-            if isinstance(kind, str) and _PROVIDER_TOOL_TYPE.match(kind):
-                return f"a {kind} tool"
+        for raw in tools:
+            tool = _mapping(raw)
+            if tool is None:
+                continue
+            kind = tool.get("type")
+            m = _PROVIDER_TOOL_TYPE.match(kind) if isinstance(kind, str) else None
+            if m:
+                return f"a {m.group(1)} tool"
+            fn = _mapping(tool.get("function"))
+            for name in (fn.get("name") if fn is not None else None, tool.get("name")):
+                if isinstance(name, str) and name in _PROVIDER_TOOL_NAMES:
+                    return f"a {name} tool"
     return None
 
 

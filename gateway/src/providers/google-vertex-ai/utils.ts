@@ -347,7 +347,9 @@ export const getModelAndProvider = (modelString: string) => {
 };
 
 export const getMimeType = (url: string): string | undefined => {
-  const urlParts = url.split('.');
+  // PS fork (#36): the extension of the path, not of a query or fragment
+  // (`a.png?x=.pdf` is a PNG), as functionResponseParts' mimeFromUrl reads it.
+  const urlParts = url.split(/[?#]/)[0].split('.');
   const extension = urlParts[
     urlParts.length - 1
   ] as keyof typeof fileExtensionMimeTypeMap;

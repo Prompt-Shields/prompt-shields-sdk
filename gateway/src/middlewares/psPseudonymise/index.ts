@@ -267,24 +267,47 @@ export function configOverridesPrompt(header: string | undefined): boolean {
 // checked for placeholder-shaped text.
 const PROVIDER_TOOL_TYPE =
   /^(web_search|web_fetch|code_execution|tool_search_tool|mcp|file_search|code_interpreter)/;
+// Function tool names Gemini / Vertex AI turn into tools they run
+// themselves (googleTools, providers/google-vertex-ai/utils.ts).
+const PROVIDER_TOOL_NAMES = new Set([
+  'googleSearch',
+  'google_search',
+  'googleSearchRetrieval',
+  'google_search_retrieval',
+  'computerUse',
+  'computer_use',
+  'googleMaps',
+  'google_maps',
+]);
 
 /**
  * The first provider-side tool or MCP server `body` enables (a name for the
  * refusal message), or undefined. Anthropic: `mcp_servers` and server tool
  * types. Responses: hosted tool types (`mcp`, `web_search*`,
  * `file_search`, `code_interpreter`). Chat Completions:
- * `web_search_options`.
+ * `web_search_options`. Gemini: a tool (any shape) named like one of
+ * its own tools (`googleSearch` ...). OpenRouter: a `:online` model, which
+ * searches the web at the provider. Names only the matched kind, never the
+ * caller's string. Kept identical to the SDK's `_provider_side_tool`.
  */
 export function providerSideTool(body: unknown): string | undefined {
   if (!isObj(body)) return undefined;
   if (Array.isArray(body.mcp_servers) && body.mcp_servers.length)
     return 'mcp_servers';
   if (body.web_search_options != null) return 'web_search_options';
+  if (typeof body.model === 'string' && body.model.endsWith(':online'))
+    return 'an :online model';
   if (Array.isArray(body.tools))
     for (const tool of body.tools) {
-      const type = isObj(tool) ? tool.type : undefined;
-      if (typeof type === 'string' && PROVIDER_TOOL_TYPE.test(type))
-        return `a ${type} tool`;
+      if (!isObj(tool)) continue;
+      const m =
+        typeof tool.type === 'string'
+          ? PROVIDER_TOOL_TYPE.exec(tool.type)
+          : null;
+      if (m) return `a ${m[1]} tool`;
+      for (const name of [tool.function?.name, tool.name])
+        if (typeof name === 'string' && PROVIDER_TOOL_NAMES.has(name))
+          return `a ${name} tool`;
     }
   return undefined;
 }

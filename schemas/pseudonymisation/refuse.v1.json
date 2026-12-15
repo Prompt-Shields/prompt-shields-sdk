@@ -173,7 +173,7 @@
         "type": "image_url",
         "image_url": {
          "url": "HTTPS://example.com/a/B.JPEG?size=2#f",
-         "mime_type": "image/jpeg"
+         "mime_type": "Image/JPEG"
         }
        },
        {
@@ -185,6 +185,317 @@
     ]
    },
    "expected": null
+  },
+  {
+   "name": "chat: data:image/pdf (Bedrock: a pdf document)",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/pdf;base64,JVBERi0="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: data:image/txt",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:image/txt;base64,a2FyaQ=="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: a declared mime_type image/csv",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/a.png",
+         "mime_type": "image/csv"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: a raster data URL type in upper case is an image",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "data:IMAGE/PNG;base64,iVBORw=="
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "chat: an image URL whose query names another extension",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/doc.png?x=.pdf"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: an image URL whose fragment names another extension",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://example.com/doc.png#.pdf"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": {
+    "reason": "unseen_content",
+    "what": "a part of type image_url not shown to be an image"
+   }
+  },
+  {
+   "name": "chat: an image URL with a query and a declared raster type",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://cdn.example.com/a.png?w=200",
+         "mime_type": "image/png"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "name": "chat: a Gemini googleSearch function tool",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "googleSearch",
+       "parameters": {}
+      }
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "a googleSearch tool"
+   }
+  },
+  {
+   "name": "chat: a Gemini google_search_retrieval function tool in override_params",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "overrides": [
+    {
+     "tools": [
+      {
+       "type": "function",
+       "function": {
+        "name": "google_search_retrieval"
+       }
+      }
+     ]
+    }
+   ],
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "a google_search_retrieval tool"
+   }
+  },
+  {
+   "name": "messages: an Anthropic-shaped tool named computer_use",
+   "surface": "messages",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     {
+      "name": "computer_use",
+      "input_schema": {
+       "type": "object"
+      }
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "a computer_use tool"
+   }
+  },
+  {
+   "name": "responses: a flat function tool named googleMaps",
+   "surface": "responses",
+   "body": {
+    "input": "hi",
+    "tools": [
+     {
+      "type": "function",
+      "name": "googleMaps",
+      "parameters": {}
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "a googleMaps tool"
+   }
+  },
+  {
+   "name": "chat: a tool type is never echoed whole",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ],
+    "tools": [
+     {
+      "type": "web_searchxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "a web_search tool"
+   }
+  },
+  {
+   "name": "chat: an OpenRouter :online model",
+   "surface": "chat",
+   "body": {
+    "model": "openai/gpt-4o:online",
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "an :online model"
+   }
+  },
+  {
+   "name": "chat: an :online model in override_params",
+   "surface": "chat",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "hi"
+     }
+    ]
+   },
+   "overrides": [
+    {
+     "model": "anthropic/claude-sonnet-4:online"
+    }
+   ],
+   "expected": {
+    "reason": "provider_side_tools",
+    "what": "an :online model"
+   }
   },
   {
    "name": "chat: an image_url without a URL",
@@ -430,7 +741,7 @@
    ],
    "expected": {
     "reason": "provider_side_tools",
-    "what": "a web_search_preview tool"
+    "what": "a web_search tool"
    }
   },
   {

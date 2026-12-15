@@ -108,6 +108,15 @@ def _client(**kwargs):
         {"type": "image_url", "image_url": {"url": "gs://bucket/a.png"}}]}]}, "unseen_content"),
     ({"messages": [{"role": "user", "content": EMAIL}], "documents": [{"text": EMAIL}]},
      "unseen_content"),
+    ({"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/pdf;base64,JVBERi0="}}]}]},
+     "unseen_content"),
+    ({"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "https://x/doc.png?x=.pdf"}}]}]},
+     "unseen_content"),
+    ({"messages": [{"role": "user", "content": EMAIL}],
+      "tools": [{"type": "function", "function": {"name": "googleSearch", "parameters": {}}}]},
+     "provider_side_tools"),
     ({"messages": [{"role": "user", "content": EMAIL}], "web_search_options": {}},
      "provider_side_tools"),
     ({"messages": [{"role": "user", "content": EMAIL}],

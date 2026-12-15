@@ -330,7 +330,7 @@ refuse the same request bodies, for the same reasons, in the same order:
 | Reason | Refused | Why |
 |---|---|---|
 | `provider_state` | Responses `previous_response_id` or `conversation`; on any surface, the same fields in the gateway config's `override_params` or the SDK's `extra_body` | Earlier turns are held by the provider, with placeholders minted by an earlier call |
-| `provider_side_tools` | Anthropic `mcp_servers` and server tools, Responses hosted tools, Chat `web_search_options` (in the body or, at the gateway, in `override_params`) | What they fetch or compute reaches the model without passing through |
+| `provider_side_tools` | Anthropic `mcp_servers` and server tools, Responses hosted tools, Chat `web_search_options`, tools named like Gemini's own (`googleSearch` ...), OpenRouter `:online` models (in the body or in `override_params` / `extra_body`) | What they fetch or compute reaches the model without passing through |
 | `token_input` | Completions and embeddings sent as token ids | The text they spell cannot be seen |
 | `unseen_content` | Chat `file` and `input_audio` parts, an assistant message's `audio` reference; Anthropic `document` blocks with a `base64`, `url` or `file` source (also inside `tool_result`, `content` documents and `system`), `container_upload` blocks; Responses `input_file` and `input_audio` parts (also in tool outputs and `prompt.variables`) and `item_reference` items; image parts not shown to be images (below); part lists nested more than 64 deep; Cohere `documents` and Vertex AI `cached_content` / `cachedContent`, in the body or in overrides | The provider reads the file, URL, base64 data or cached content itself, or the field is not walked |
 
@@ -357,11 +357,18 @@ as a PDF. So Chat `image_url`, Responses `input_image` and Anthropic `image`
 parts, including those inside tool results and Responses tool outputs, are
 sent only when:
 
-- a `data:` URL has an `image/*` type;
+- a `data:` URL has a raster image type: `image/png`, `image/jpeg`,
+  `image/jpg`, `image/gif`, `image/webp`, `image/bmp`, `image/tiff`,
+  `image/heic`, `image/heif` or `image/avif` (any case). Other `image/*`
+  types, such as `image/pdf` or `image/txt`, are sent by Bedrock as
+  documents;
 - an `http(s)` URL's path ends in an image extension (`.png`, `.jpg`,
-  `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tif`, `.tiff`, `.heic`, `.heif`, `.avif`);
-- an Anthropic base64 source has an `image/*` `media_type`;
-- and a declared `mime_type` / `media_type`, when given, is `image/*` too.
+  `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tif`, `.tiff`, `.heic`, `.heif`, `.avif`)
+  and the URL has no query or fragment, unless a raster `mime_type` is
+  declared (`doc.png?x=.pdf` is refused);
+- an Anthropic base64 source has a raster `media_type`;
+- and a declared `mime_type` / `media_type`, when given, is a raster type
+  too.
 
 Anything else is refused (`unseen_content`): `gs://` URLs, URLs without an
 image extension, and images by file id (`input_image.file_id`, Anthropic
@@ -370,6 +377,21 @@ the text around them pseudonymised. Text inside an image is not seen: it is
 not replaced, and placeholder-shaped text in it is not reserved. This
 default keeps vision calls working, and the owner may change it to refuse
 every image. Embeddings image and video inputs are sent as they are.
+
+**False refusals in refuse mode.** These checks refuse some calls that are
+safe. They apply to refuse mode only; passthrough and off are not affected:
+
+- images by file id (Responses `input_image.file_id`, Anthropic `file`
+  image sources) and `gs://` image URLs;
+- signed or CDN image URLs with no image extension, or with a query string
+  or fragment (declare `mime_type: image/png`, say, to send one with a
+  query);
+- `image/*` types outside the raster list;
+- any body with a `documents`, `cached_content` or `cachedContent` field;
+- any tool named like a Gemini tool (`googleSearch`, `google_search`,
+  `googleSearchRetrieval`, `google_search_retrieval`, `computerUse`,
+  `computer_use`, `googleMaps`, `google_maps`), whatever the provider, and
+  any model ending in `:online` (OpenRouter's web search).
 
 Unknown part types and unknown top-level fields are not refused. A new
 provider part type or field that carries a file or text would be sent as

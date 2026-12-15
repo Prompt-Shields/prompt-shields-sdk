@@ -793,19 +793,40 @@ const IMAGE_PART_TYPES = new Set(['image_url', 'input_image', 'image']);
 // regexes match exactly the same strings.
 const IMAGE_EXTENSION =
   /\.(?:[pP][nN][gG]|[jJ][pP][eE]?[gG]|[gG][iI][fF]|[wW][eE][bB][pP]|[bB][mM][pP]|[tT][iI][fF][fF]?|[hH][eE][iI][cC]|[hH][eE][iI][fF]|[aA][vV][iI][fF])$/;
-const IMAGE_TYPE = /^[iI][mM][aA][gG][eE]\//;
 const DATA_URL = /^[dD][aA][tT][aA]:/;
 const HTTP_URL = /^[hH][tT][tT][pP][sS]?:\/\/[^/?#]*/;
 
+// Raster image types every provider sends as an image. Any other image/*
+// (image/pdf, image/txt ...) Bedrock sends as a document of that format.
+const RASTER_TYPES = new Set(
+  [
+    'png',
+    'jpeg',
+    'jpg',
+    'gif',
+    'webp',
+    'bmp',
+    'tiff',
+    'heic',
+    'heif',
+    'avif',
+  ].map((t) => `image/${t}`)
+);
+// A-Z only, so the SDK's Python lowers exactly the same strings.
+const asciiLower = (s: string) =>
+  s.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+
 const isImageType = (mime: unknown): boolean =>
-  typeof mime === 'string' && IMAGE_TYPE.test(mime);
+  typeof mime === 'string' && RASTER_TYPES.has(asciiLower(mime));
 
 /**
  * True when `url` (with an optional declared media type) is shown to be an
- * image: a data: URL with an image/* type, or an http(s) URL whose path
- * ends in an image extension; a declared type, when given, must be
- * image/* too. gs:// and other URLs, and URLs without an image extension,
- * are not. Kept identical to the SDK's `_url_is_image`.
+ * image: a data: URL with a raster image type, or an http(s) URL whose
+ * path ends in an image extension and that has no query or fragment
+ * unless a raster type is declared (a provider could read the extension
+ * from the query: `a.png?x=.pdf`). A declared type, when given, must be a
+ * raster image type too. gs:// and other URLs, and URLs without an image
+ * extension, are not. Kept identical to the SDK's `_url_is_image`.
  */
 function urlIsImage(url: unknown, declared?: unknown): boolean {
   if (typeof url !== 'string') return false;
@@ -813,7 +834,9 @@ function urlIsImage(url: unknown, declared?: unknown): boolean {
   if (DATA_URL.test(url)) return isImageType(url.slice(5).split(/[;,]/)[0]);
   const host = HTTP_URL.exec(url);
   if (!host) return false;
-  return IMAGE_EXTENSION.test(url.slice(host[0].length).split(/[?#]/)[0]);
+  const rest = url.slice(host[0].length);
+  if (declared == null && /[?#]/.test(rest)) return false;
+  return IMAGE_EXTENSION.test(rest.split(/[?#]/)[0]);
 }
 
 /** True when an image part is shown to be an image (see urlIsImage). */

@@ -18,6 +18,7 @@ import {
   psPseudonymise,
 } from './index';
 import { _resetSecurityEventsForTests } from '../psSecurityEvents';
+import { getMimeType } from '../../providers/google-vertex-ai/utils';
 
 const ROOT = path.resolve(__dirname, '../../../..');
 const VECTORS = JSON.parse(
@@ -269,5 +270,17 @@ describe('gateway configs that cannot be checked', () => {
     });
     expect(res.status).toBe(200);
     expect(seen.raw).not.toContain(EMAIL);
+  });
+});
+
+describe('getMimeType agrees with the refuse-mode image check', () => {
+  test.each([
+    ['https://x/doc.png?x=.pdf', 'image/png'],
+    ['https://x/doc.png#.pdf', 'image/png'],
+    ['gs://b/a.pdf?sig=1', 'application/pdf'],
+    ['https://x/a.jpeg', 'image/jpeg'],
+    ['https://x/report', undefined],
+  ])('%s', (url, mime) => {
+    expect(getMimeType(url)).toBe(mime);
   });
 });
