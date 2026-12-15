@@ -148,7 +148,7 @@ class IngestEvent(BaseModel):
     tags: dict[str, str] | None = None
     # The virtual key that served the call (#343), as the gateway reports
     # it. Read only to re-stamp the key's pinned cost tags, and only from an
-    # ingest key holding virtual-keys:resolve (collector/
+    # ingest key holding ingest:gateway-attested or virtual-keys:resolve (collector/
     # virtual_key_tag_restamp.py); not stored. Lenient: anything but a UUID
     # is dropped (counted as virtual_key_id:invalid).
     virtual_key_id: UUID | None = None
@@ -963,13 +963,16 @@ async def ingest_events(
             ).items():
                 ignored[key] = ignored.get(key, 0) + n
         # Pinned virtual-key tags (#347), opt-in per tenant; a key named by
-        # the event counts only from the gateway's key (module doc).
+        # the event counts only from the gateway's key (module doc). Fails
+        # open: a read error keeps the tags as sent.
         restamped = await virtual_key_tag_restamp.restamp(
             db,
             tenant_id,
             body.events,
-            trusted=tenant_keys.VIRTUAL_KEYS_RESOLVE
-            in getattr(request.state, "tenant_key_scopes", frozenset()),
+            trusted=bool(
+                tenant_keys.GATEWAY_ATTESTED_SCOPES
+                & getattr(request.state, "tenant_key_scopes", frozenset())
+            ),
         )
         for key, n in restamped.loss_counts().items():
             ignored[key] = ignored.get(key, 0) + n
@@ -988,13 +991,7 @@ async def ingest_events(
         raise
 
     metrics.record_ingest("events", "accepted", len(body.events))
-    metrics.record_virtual_key_tag_restamps(
-        {
-            "restamped": restamped.restamped,
-            "untrusted": restamped.untrusted,
-            "unknown": restamped.unknown,
-        }
-    )
+    metrics.record_virtual_key_tag_restamps(restamped.outcomes())
     metrics.record_assets_created("events", assets_created)
     if body._unstorable:
         # Answered 200, so the client will not resend them.

@@ -11,19 +11,22 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from collector import tenant_keys
 from collector import virtual_key_tag_restamp as rs
 from db.models import AIUsageEvent, TelemetryClientStats
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from tests.test_virtual_keys_db import (  # noqa: F401 - fixtures
     BASE,
     KEY_B,
     OP_TOKEN,
+    A,
     H,
     _add_tenant_b,
     _issue,
     _resolver_key,
     _settings,
+    _token,
     env,
 )
 
@@ -203,3 +206,64 @@ async def test_setting_must_be_a_boolean(env):  # noqa: F811
     )
     assert resp.status_code == 400
     assert rs.SETTINGS_KEY in resp.text
+
+
+ATTESTED = ("ingest:write", "ingest:gateway-attested")
+
+
+async def test_the_narrow_scope_is_trusted_and_untrusted_ids_count_when_off(env):  # noqa: F811
+    c, tok = env["c"], env["tok"]
+    # The recommended gateway telemetry key: it cannot resolve virtual keys.
+    telemetry = await _resolver_key(c, tok, scopes=ATTESTED)
+    resp = await c.post(
+        "/api/v1/virtual-keys/resolve", headers=H(telemetry), json={"key": "ps-vk-x"}
+    )
+    assert resp.status_code == 403
+    sdk = await _resolver_key(c, tok, scopes=("ingest:write",))
+    key = await _issue(env, name="k", tags={"env": "prod"}, allow_caller_tags=False)
+
+    # Setting off: an untrusted id is counted all the same.
+    await _send(env, sdk, [_ev("m0", key["id"], "env=dev")], client="sdk-1")
+    assert (await _ignored(env, "sdk-1")) == {rs.UNTRUSTED: 1}
+
+    await _set(env, True)
+    await _send(env, telemetry, [_ev("m1", key["id"], "env=dev")])
+    await _send(env, sdk, [_ev("m2", key["id"], "env=dev")], client="sdk-1")
+    assert await _tags(env) == [
+        ("m0", {"env": "dev"}),
+        ("m1", {"env": "prod"}),
+        ("m2", {"env": "dev"}),
+    ]
+    assert (await _ignored(env))[rs.RESTAMPED] == 1
+    assert (await _ignored(env, "sdk-1")) == {rs.UNTRUSTED: 2}
+
+
+async def test_only_virtual_key_admins_issue_the_narrow_scope(env):  # noqa: F811
+    c, tid = env["c"], env["tid"]
+    assert tenant_keys.INGEST_GATEWAY_ATTESTED in tenant_keys.KEY_SCOPES
+    assert tenant_keys.INGEST_GATEWAY_ATTESTED not in tenant_keys.ALL_KEY_SCOPES
+    body = {"name": "gw-t", "scopes": list(ATTESTED)}
+    keys_only = await _token(c, tid, ["admin:keys"])
+    resp = await c.post(A + "/api-keys", headers=H(keys_only), json=body)
+    assert resp.status_code == 403, resp.text
+    assert "admin:virtual-keys" in resp.json()["detail"]["detail"]
+    enough = await _token(c, tid, ["admin:keys", "admin:virtual-keys"])
+    resp = await c.post(A + "/api-keys", headers=H(enough), json=body)
+    assert resp.status_code == 201, resp.text
+    assert sorted(resp.json()["scopes"]) == sorted(ATTESTED)
+
+
+async def test_a_failed_lookup_stores_the_batch_with_its_tags(env, monkeypatch):  # noqa: F811
+    c, tok = env["c"], env["tok"]
+    gateway = await _resolver_key(c, tok, scopes=ATTESTED)
+    key = await _issue(env, name="k", tags={"env": "prod"}, allow_caller_tags=False)
+    await _set(env, True)
+
+    async def broken(db, tenant_id, ids, now):
+        # A real database error, in the savepoint restamp uses.
+        await rs._read(db, text("SELECT 1/0"))
+
+    monkeypatch.setattr(rs, "_pinned", broken)
+    await _send(env, gateway, [_ev("m1", key["id"], "env=dev"), _ev("m2", None, "a=b")])
+    assert await _tags(env) == [("m1", {"env": "dev"}), ("m2", {"a": "b"})]
+    assert (await _ignored(env))[rs.FAILED] == 1

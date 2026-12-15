@@ -32,7 +32,13 @@ ingest keys also live in SDK clients, so the gateway's key is issued with it
 explicitly. ``virtual-keys:resolve`` (#343, POST
 /api/v1/virtual-keys/resolve) returns decrypted inference keys to the
 gateway; like ``policy:read`` it is never granted implicitly and is meant
-for the gateway's key only. A key issued since holds
+for the gateway's key only. ``ingest:gateway-attested`` (#347) grants no
+route: it marks the gateway's telemetry key, so the collector trusts the
+``virtual_key_id`` its usage events carry (collector/
+virtual_key_tag_restamp.py) without that key also decrypting credential
+pools; a key holding ``virtual-keys:resolve`` is trusted the same way, for
+gateways that send telemetry with their resolver key. Like the two above it
+is never granted implicitly. A key issued since holds
 ``ingest:write`` unless more are asked for. Only a key holding every scope
 can act on the tenant admin API (collector.admin_auth), because that is
 what an ingest key could do before scopes existed.
@@ -70,6 +76,7 @@ REGISTRY_READ = "registry:read"
 REGISTRY_ATTEST = "registry:attest"
 POLICY_READ = "policy:read"
 VIRTUAL_KEYS_RESOLVE = "virtual-keys:resolve"
+INGEST_GATEWAY_ATTESTED = "ingest:gateway-attested"
 # credential_creators.credential_type for ingest keys (#396).
 CREDENTIAL_TYPE = "tenant_api_key"
 
@@ -85,7 +92,13 @@ KEY_SCOPES: dict[str, str] = {
         "Resolve gateway virtual keys to their binding and decrypted credential "
         "pool (POST /api/v1/virtual-keys/resolve); the gateway's credential only"
     ),
+    INGEST_GATEWAY_ATTESTED: (
+        "Mark the gateway's telemetry key: the collector trusts the virtual key id "
+        "its usage events carry (re-stamping pinned cost tags); grants no route"
+    ),
 }
+# Keys whose usage events' virtual_key_id the collector trusts (#347).
+GATEWAY_ATTESTED_SCOPES: frozenset[str] = frozenset({INGEST_GATEWAY_ATTESTED, VIRTUAL_KEYS_RESOLVE})
 # The scopes every key held before scopes existed (#341). A key holding
 # all of them is a "full" key: it may reach the tenant admin API while
 # PS_ADMIN_REQUIRE_SCOPED_TOKENS is off (collector.admin_auth). Frozen:

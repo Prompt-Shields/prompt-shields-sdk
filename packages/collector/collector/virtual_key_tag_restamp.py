@@ -22,33 +22,45 @@ are re-stamped. Stored events are never rewritten.
 
 Which key. The event's ``virtual_key_id`` (the gateway reports the key that
 served the call) is trusted only when the ingest key that sent the batch
-holds ``virtual-keys:resolve``, the gateway's scope (as for payload
-logging's credential-bound project, collector/payload_logging.py), and only
-for a key of that same tenant. An SDK-only ingest key (``ingest:write``)
-cannot name a key; its ids are ignored and counted. A key id the tenant
-does not have (deleted, another tenant's, made up) changes nothing. A
-revoked or expired key's tags still apply: the call was made while it was
-valid. Gateways older than this release do not report ``virtual_key_id``,
-so their events cannot be re-stamped.
+holds ``ingest:gateway-attested`` (``tenant_keys.GATEWAY_ATTESTED_SCOPES``:
+a scope that grants no route and only marks the gateway's telemetry key) or
+``virtual-keys:resolve`` (the resolver key, for gateways that send telemetry
+with it), and only for a key of that same tenant. Any other ingest key (an
+SDK's ``ingest:write``) cannot name a key: its ids are ignored and counted
+as untrusted whether or not the setting is on, before anything is read, so
+the counts do not reveal the setting. A key id the tenant does not have
+(deleted, another tenant's, made up) changes nothing. A revoked or expired
+key's tags still apply: the call was made while it was valid. Gateways older
+than this release do not report ``virtual_key_id``, so their events cannot
+be re-stamped. Within the gateways' 30 s cache after an edit, a pin the
+admin removed is still sent by the gateway; with ``allow_caller_tags`` true
+it then looks like a caller tag and is kept.
 
 Recording. Per batch, the ingest route adds to the sending client's
 ``/telemetry/loss`` row (collector/loss_accounting.py, keyed on the
 gateway's client id, so a stale or misconfigured gateway can be found):
 ``tags:restamped`` (events whose tags changed), ``virtual_key_id:untrusted``
-(ids from a key without ``virtual-keys:resolve``) and
-``virtual_key_id:unknown`` (ids of no key of the tenant), and counts them in
-``ps_collector_virtual_key_tag_restamps_total{outcome}``. An event whose tags
-already match is not counted.
+(ids from a key that is not trusted), ``virtual_key_id:unknown`` (ids of no
+key of the tenant, and ids past ``MAX_LOOKUP_IDS`` distinct ones in a batch)
+and ``virtual_key_id:restamp_failed`` (the database could not be read: the
+batch is stored with its tags as sent), and counts them in
+``ps_collector_virtual_key_tag_restamps_total{outcome}``. An event whose
+tags already match is not counted.
 
 Caching. The setting and each key's ``(tags, allow_caller_tags)`` are cached
 per process for ``PS_VIRTUAL_KEY_TAG_RESTAMP_CACHE_SECONDS`` (default 30,
 the gateways' own resolution cache; 0 disables), unknown ids included, so a
 batch costs at most one query for the keys it names that are not cached.
+Keys are cached per tenant, at most ``MAX_CACHED_KEYS_PER_TENANT`` each and
+``MAX_CACHED_TENANTS`` tenants; past either, the least recently used entry
+is dropped (one at a time), so one tenant cannot flush another's cache.
 """
 
 from __future__ import annotations
 
+import logging
 import time
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -66,8 +78,15 @@ SETTINGS_KEY = "virtual_key_tag_restamp"
 RESTAMPED = "tags:restamped"
 UNTRUSTED = "virtual_key_id:untrusted"
 UNKNOWN = "virtual_key_id:unknown"
+FAILED = "virtual_key_id:restamp_failed"
 
-_MAX_CACHED = 10_000
+# Distinct key ids looked up per batch (asyncpg takes at most 32767 bind
+# parameters); ids past it count as unknown.
+MAX_LOOKUP_IDS = 1000
+MAX_CACHED_TENANTS = 10_000
+MAX_CACHED_KEYS_PER_TENANT = 1000
+
+logger = logging.getLogger("collector.virtual_key_tag_restamp")
 
 
 @dataclass(frozen=True)
@@ -81,6 +100,16 @@ class RestampResult:
     restamped: int = 0
     untrusted: int = 0
     unknown: int = 0
+    failed: int = 0
+
+    def outcomes(self) -> dict[str, int]:
+        """Metric outcome -> count."""
+        return {
+            "restamped": self.restamped,
+            "untrusted": self.untrusted,
+            "unknown": self.unknown,
+            "restamp_failed": self.failed,
+        }
 
     def loss_counts(self) -> dict[str, int]:
         return {
@@ -89,6 +118,7 @@ class RestampResult:
                 (RESTAMPED, self.restamped),
                 (UNTRUSTED, self.untrusted),
                 (UNKNOWN, self.unknown),
+                (FAILED, self.failed),
             )
             if n
         }
@@ -99,9 +129,12 @@ class _Event(Protocol):
     tags: dict[str, str] | None
 
 
-# tenant -> (expires, enabled); (tenant, key) -> (expires, PinnedTags | None)
-_setting_cache: dict[UUID, tuple[float, bool]] = {}
-_key_cache: dict[tuple[UUID, UUID], tuple[float, PinnedTags | None]] = {}
+# tenant -> (expires, enabled); tenant -> key -> (expires, PinnedTags | None).
+# Least recently used first.
+_setting_cache: OrderedDict[UUID, tuple[float, bool]] = OrderedDict()
+_key_cache: OrderedDict[UUID, OrderedDict[UUID, tuple[float, PinnedTags | None]]] = (
+    OrderedDict()
+)
 
 
 def settings_errors(value: Any) -> list[str]:
@@ -123,54 +156,83 @@ def invalidate(tenant_id: UUID | None = None) -> None:
         _key_cache.clear()
         return
     _setting_cache.pop(tenant_id, None)
-    for k in [k for k in _key_cache if k[0] == tenant_id]:
-        _key_cache.pop(k, None)
+    _key_cache.pop(tenant_id, None)
 
 
 def _ttl() -> int:
     return max(0, int(settings.virtual_key_tag_restamp_cache_seconds))
 
 
-def _put(cache: dict, key, value, now: float) -> None:
+def _cached(cache: OrderedDict, key, now: float):
+    """(True, value) for a live entry (now most recently used), else
+    (False, None)."""
+    hit = cache.get(key)
+    if hit is None or hit[0] <= now:
+        return False, None
+    cache.move_to_end(key)
+    return True, hit[1]
+
+
+def _put(cache: OrderedDict, key, value, now: float, cap: int) -> None:
     ttl = _ttl()
     if ttl <= 0:
         return
-    if len(cache) >= _MAX_CACHED:
-        cache.clear()
     cache[key] = (now + ttl, value)
+    cache.move_to_end(key)
+    while len(cache) > cap:
+        cache.popitem(last=False)
+
+
+def _tenant_keys(tenant_id: UUID) -> OrderedDict:
+    keys = _key_cache.get(tenant_id)
+    if keys is None:
+        keys = _key_cache[tenant_id] = OrderedDict()
+        while len(_key_cache) > MAX_CACHED_TENANTS:
+            _key_cache.popitem(last=False)
+    else:
+        _key_cache.move_to_end(tenant_id)
+    return keys
+
+
+async def _read(db, stmt):
+    """Run one read in a savepoint, so a failure leaves the batch's
+    transaction usable."""
+    async with db.begin_nested():
+        return (await db.execute(stmt)).all()
 
 
 async def _enabled(db, tenant_id: UUID, now: float) -> bool:
-    hit = _setting_cache.get(tenant_id)
-    if hit is not None and hit[0] > now:
-        return hit[1]
-    row = (
-        await db.execute(select(Tenant.settings).where(Tenant.id == tenant_id))
-    ).first()
-    found = enabled_from(row[0] if row is not None else None)
-    _put(_setting_cache, tenant_id, found, now)
+    hit, value = _cached(_setting_cache, tenant_id, now)
+    if hit:
+        return value
+    rows = await _read(db, select(Tenant.settings).where(Tenant.id == tenant_id))
+    found = enabled_from(rows[0][0] if rows else None)
+    _put(_setting_cache, tenant_id, found, now, MAX_CACHED_TENANTS)
     return found
 
 
 async def _pinned(
     db, tenant_id: UUID, ids: Iterable[UUID], now: float
 ) -> dict[UUID, PinnedTags | None]:
+    """The keys' pinned tags (None: no such key of the tenant), for at most
+    MAX_LOOKUP_IDS distinct ids (the rest are left out)."""
+    ids = list(dict.fromkeys(ids))[:MAX_LOOKUP_IDS]
+    cached = _tenant_keys(tenant_id) if _ttl() > 0 else OrderedDict()
     out: dict[UUID, PinnedTags | None] = {}
     missing: list[UUID] = []
     for key_id in ids:
-        hit = _key_cache.get((tenant_id, key_id))
-        if hit is not None and hit[0] > now:
-            out[key_id] = hit[1]
+        hit, value = _cached(cached, key_id, now)
+        if hit:
+            out[key_id] = value
         else:
             missing.append(key_id)
     if missing:
-        rows = (
-            await db.execute(
-                select(
-                    VirtualKey.id, VirtualKey.tags, VirtualKey.allow_caller_tags
-                ).where(VirtualKey.tenant_id == tenant_id, VirtualKey.id.in_(missing))
-            )
-        ).all()
+        rows = await _read(
+            db,
+            select(VirtualKey.id, VirtualKey.tags, VirtualKey.allow_caller_tags).where(
+                VirtualKey.tenant_id == tenant_id, VirtualKey.id.in_(missing)
+            ),
+        )
         found = {
             r.id: PinnedTags(
                 # Stored by validate_tags, so parse_tags keeps them unchanged;
@@ -182,7 +244,7 @@ async def _pinned(
         }
         for key_id in missing:
             out[key_id] = found.get(key_id)
-            _put(_key_cache, (tenant_id, key_id), out[key_id], now)
+            _put(cached, key_id, out[key_id], now, MAX_CACHED_KEYS_PER_TENANT)
     return out
 
 
@@ -214,21 +276,29 @@ async def restamp(
 ) -> RestampResult:
     """Re-stamp ``events``' tags in place from their virtual keys' current
     pinned tags when the tenant's setting is on (module doc). ``trusted``:
-    the ingest key holds ``virtual-keys:resolve``. Reads nothing when no
-    event names a key."""
+    the ingest key holds a scope of ``tenant_keys.GATEWAY_ATTESTED_SCOPES``.
+    Reads nothing when no event names a key, or the key is not trusted.
+    Never raises for a database error: the events keep their tags."""
     result = RestampResult()
     named = [e for e in events if e.virtual_key_id is not None]
     if not named:
         return result
-    now = time.monotonic()
-    if not await _enabled(db, tenant_id, now):
-        return result
     if not trusted:
         result.untrusted = len(named)
         return result
-    pinned = await _pinned(
-        db, tenant_id, dict.fromkeys(e.virtual_key_id for e in named), now
-    )
+    now = time.monotonic()
+    try:
+        if not await _enabled(db, tenant_id, now):
+            return result
+        pinned = await _pinned(db, tenant_id, (e.virtual_key_id for e in named), now)
+    except Exception as exc:  # noqa: BLE001 - fail open: store the tags as sent
+        logger.warning(
+            "virtual key tag re-stamp skipped for tenant %s: %s",
+            tenant_id,
+            type(exc).__name__,
+        )
+        result.failed = len(named)
+        return result
     for event in named:
         key = pinned.get(event.virtual_key_id)
         if key is None:

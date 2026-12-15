@@ -64,8 +64,9 @@ virtual_key_tag_restamps_total = Counter(
     "ps_collector_virtual_key_tag_restamps",
     "Usage events whose virtual key the collector looked at to re-stamp its "
     "pinned cost tags (#347, opt-in per tenant), by outcome: restamped (the "
-    "event's tags did not match the key's), untrusted (the ingest key lacks "
-    "virtual-keys:resolve), unknown (no such key in the tenant).",
+    "event's tags did not match the key's), untrusted (the ingest key holds "
+    "neither ingest:gateway-attested nor virtual-keys:resolve), unknown (no "
+    "such key in the tenant), restamp_failed (the database could not be read).",
     ["outcome"],
     registry=registry,
 )

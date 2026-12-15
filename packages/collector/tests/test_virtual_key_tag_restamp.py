@@ -103,21 +103,38 @@ def test_setting_is_a_boolean_and_off_by_default():
 
 
 class FakeDB:
-    """Answers the setting read, then key reads, counting the queries."""
+    """Answers the setting read, then key reads, counting the queries.
+    ``fail``: every read raises, as a broken connection would."""
 
-    def __init__(self, enabled: bool, keys: dict):
+    def __init__(self, enabled: bool, keys: dict, fail: bool = False):
         self.enabled = enabled
         self.keys = keys
+        self.fail = fail
         self.setting_reads = 0
         self.key_reads = 0
+        self.savepoints = 0
         self.asked: list = []
 
+    def begin_nested(self):
+        db = self
+
+        class _Savepoint:
+            async def __aenter__(self):
+                db.savepoints += 1
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return _Savepoint()
+
     async def execute(self, stmt):
+        if self.fail:
+            raise ConnectionError("connection lost")
         text = str(stmt)
         if "FROM tenants" in text:
             self.setting_reads += 1
-            row = ({rs.SETTINGS_KEY: self.enabled},)
-            return SimpleNamespace(first=lambda: row)
+            rows = [({rs.SETTINGS_KEY: self.enabled},)]
+            return SimpleNamespace(all=lambda: rows)
         self.key_reads += 1
         ids = list(stmt.compile().params.values())[-1]
         self.asked.append(sorted(map(str, ids)))
@@ -174,13 +191,60 @@ async def test_replace_merge_unknown_and_untrusted():
     assert db.key_reads == 1 and len(db.asked[0]) == 3
 
 
-async def test_untrusted_ingest_key_cannot_name_a_key():
-    db = FakeDB(True, {KEY: ({"env": "prod"}, False)})
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_untrusted_ingest_key_cannot_name_a_key(enabled):
+    db = FakeDB(enabled, {KEY: ({"env": "prod"}, False)})
     events = [ev(KEY, {"env": "dev"}), ev(KEY, None)]
     out = await rs.restamp(db, TENANT, events, trusted=False)
     assert [e.tags for e in events] == [{"env": "dev"}, None]
+    # Counted the same whether the setting is on or off, and nothing is
+    # read, so the counts do not reveal the setting.
     assert out.loss_counts() == {rs.UNTRUSTED: 2}
-    assert db.key_reads == 0
+    assert db.key_reads == 0 and db.setting_reads == 0
+
+
+async def test_a_database_error_keeps_the_tags_as_sent(caplog):
+    db = FakeDB(True, {KEY: ({"env": "prod"}, False)}, fail=True)
+    events = [ev(KEY, {"env": "dev"}), ev(None, {"env": "dev"})]
+    out = await rs.restamp(db, TENANT, events, trusted=True)
+    assert [e.tags for e in events] == [{"env": "dev"}, {"env": "dev"}]
+    assert out.loss_counts() == {rs.FAILED: 1}
+    assert out.outcomes()["restamp_failed"] == 1
+    # Reads run in a savepoint; the log names neither keys nor tags.
+    assert db.savepoints == 1
+    assert str(KEY) not in caplog.text and "prod" not in caplog.text
+
+
+async def test_lookup_is_capped_per_batch(monkeypatch):
+    monkeypatch.setattr(rs, "MAX_LOOKUP_IDS", 2)
+    ids = [uuid.uuid4() for _ in range(3)]
+    db = FakeDB(True, {k: ({"env": "prod"}, False) for k in ids})
+    events = [ev(k, {"env": "dev"}) for k in ids] + [ev(ids[0], {"env": "dev"})]
+    out = await rs.restamp(db, TENANT, events, trusted=True)
+    assert db.key_reads == 1 and len(db.asked[0]) == 2
+    assert out.loss_counts() == {rs.RESTAMPED: 3, rs.UNKNOWN: 1}
+    assert events[2].tags == {"env": "dev"}
+
+
+async def test_key_cache_is_per_tenant_and_evicts_one_at_a_time(monkeypatch):
+    monkeypatch.setattr(rs, "MAX_CACHED_KEYS_PER_TENANT", 2)
+    monkeypatch.setattr(rs, "MAX_CACHED_TENANTS", 2)
+    a, b, c = (uuid.uuid4() for _ in range(3))
+    other = uuid.uuid4()
+    db = FakeDB(True, {k: ({"env": "prod"}, False) for k in (a, b, c)})
+    await rs.restamp(db, other, [ev(a)], trusted=True)
+    await rs.restamp(db, TENANT, [ev(a), ev(b)], trusted=True)
+    await rs.restamp(db, TENANT, [ev(c)], trusted=True)
+    # TENANT's oldest key went; the other tenant's cache is untouched.
+    assert list(rs._key_cache[TENANT]) == [b, c]
+    assert list(rs._key_cache[other]) == [a]
+    reads = db.key_reads
+    await rs.restamp(db, other, [ev(a)], trusted=True)
+    await rs.restamp(db, TENANT, [ev(b), ev(c)], trusted=True)
+    assert db.key_reads == reads
+    # A third tenant drops the least recently used tenant only.
+    await rs.restamp(db, uuid.uuid4(), [ev(a)], trusted=True)
+    assert other not in rs._key_cache and TENANT in rs._key_cache
 
 
 async def test_key_lookups_and_misses_are_cached_per_tenant():

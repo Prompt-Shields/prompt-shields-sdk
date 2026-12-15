@@ -352,7 +352,8 @@ class TenantApiKey(Base):
     previous_expires_at = Column(TIMESTAMP(timezone=True))
     # 'api' (issued here) or 'legacy' (moved from tenants.api_key_*).
     origin = Column(Text, nullable=False, default="api", server_default="api")
-    # ingest:write | registry:read | registry:attest | policy:read (collector/tenant_keys.py).
+    # ingest:write | registry:read | registry:attest | policy:read | virtual-keys:resolve |
+    # ingest:gateway-attested (collector/tenant_keys.py).
     # Keys from before migration 037 hold all three; a new row defaults to
     # ingest:write only.
     scopes = Column(

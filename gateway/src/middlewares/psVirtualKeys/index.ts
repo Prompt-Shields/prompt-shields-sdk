@@ -570,7 +570,8 @@ function credentialsRejected(c: Context): Response {
  * Telemetry fields for a call made with a virtual key: `virtual_key_id`
  * (the key's id, never the key; the collector re-stamps the key's pinned
  * cost tags from it when the tenant opts in, #347, and trusts it only from
- * an ingest key holding `virtual-keys:resolve`), and `user_id` (the key's
+ * an ingest key holding `ingest:gateway-attested`, the scope to give
+ * PS_API_KEY, or `virtual-keys:resolve`), and `user_id` (the key's
  * principal) when the call has no OIDC identity, whose subject wins.
  */
 export function virtualKeyTelemetryFields(c: {
