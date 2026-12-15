@@ -18,6 +18,11 @@ import {
   PII_CONTEXT_CATEGORIES,
 } from './config';
 import { detect, DetectorSelection, Finding } from './detectors';
+import {
+  codePoints,
+  editMap,
+  moveAnnotations,
+} from '../../utils/annotationOffsets';
 
 export interface StageRules {
   stage: GuardrailStageName;
@@ -131,6 +136,49 @@ export function redact(text: string, hits: Hit[]): string {
   return out + text.slice(pos);
 }
 
+/**
+ * PS fork (#73): the text keys whose string carries `annotations` beside
+ * it (Chat Completions `message.content` / `delta.content`, Responses
+ * `output_text` parts' `text`), so redacting it moves their offsets.
+ */
+export const annotatedTextKey = (
+  parent: unknown,
+  key: string
+): parent is { annotations: unknown[] } =>
+  !!parent &&
+  typeof parent === 'object' &&
+  Array.isArray((parent as any).annotations) &&
+  // one text per annotations list: `text` when there is one, else `content`
+  key === (typeof (parent as any).text === 'string' ? 'text' : 'content');
+
+/**
+ * `redact(text, hits)`, and (PS fork #73) the code point offsets of
+ * `annotations` over `text` moved in place to match the redacted text:
+ * a citation whose span was redacted away is dropped, one that starts or
+ * ends inside a redaction is widened to the placeholder. One pass over the
+ * text, then a binary search per offset.
+ */
+export function redactAnnotated(
+  text: string,
+  hits: Hit[],
+  annotations: unknown
+): string {
+  const spans = redactSpans(hits);
+  if (!spans.length) return text;
+  if (Array.isArray(annotations) && annotations.length) {
+    const { map, total } = editMap(
+      text,
+      spans.map((s) => ({
+        start: s.start,
+        end: s.end,
+        length: codePoints(placeholder(s.category)),
+      }))
+    );
+    moveAnnotations(annotations, map, total);
+  }
+  return redact(text, hits);
+}
+
 export interface TallyEntry {
   stage: GuardrailStageName;
   rule: GuardrailRule;
@@ -205,8 +253,9 @@ const OUTPUT_SKIP_KEYS = new Set([
 ]);
 
 /**
- * Calls `visit(path, text)` on every model-output string of a response
- * object (or SSE event), storing what it returns in place. `path` names
+ * Calls `visit(path, text, parent, key)` on every model-output string of a
+ * response object (or SSE event), storing what it returns in place
+ * (`parent[key]` is the string). `path` names
  * the string's position (`choices.0.delta.content`): an array element that
  * is an object with a numeric `index` (streamed choices and tool calls)
  * is named by that index rather than its position, so the deltas of one
@@ -214,7 +263,7 @@ const OUTPUT_SKIP_KEYS = new Set([
  */
 export function mapOutputText(
   node: unknown,
-  visit: (path: string, text: string) => string
+  visit: (path: string, text: string, parent: any, key: string) => string
 ): void {
   const walk = (
     n: unknown,
@@ -249,7 +298,7 @@ export function mapOutputText(
       const p = path ? `${path}.${step}` : String(step);
       if (typeof v === 'string') {
         if (all || OUTPUT_TEXT_KEYS.has(childKey)) {
-          const next = visit(p, v);
+          const next = visit(p, v, n, childKey);
           if (next !== v) (n as any)[k] = next;
         }
       } else {
