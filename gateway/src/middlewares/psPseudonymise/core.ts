@@ -732,11 +732,8 @@ function annotationTitle(a: Json, text: TextFn): Json {
 /** PS fork (#73): a text block citation's quoted text and titles. */
 function citation(c: Json, text: TextFn): Json {
   if (!isObj(c)) return c;
-  let out = c;
-  for (const name of ['cited_text', 'title', 'document_title'])
-    if (typeof out[name] === 'string')
-      out = { ...out, [name]: text(out[name]) };
-  return out;
+  // every string field: cited text, titles, URL, encrypted index, any other
+  return (withAllAnnotationStrings([c], (s) => text(s)) as Json[])[0] ?? c;
 }
 
 function walkDocumentSource(source: Json, text: TextFn, depth: number): Json {

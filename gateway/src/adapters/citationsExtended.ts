@@ -321,6 +321,17 @@ export function citableUrl(url: unknown): string | undefined {
   return u.href;
 }
 
+/** Whether any part of `url` (decoded) holds detected personal data. */
+export function urlLooksPersonal(url: string): boolean {
+  let decoded = url;
+  try {
+    decoded = decodeURIComponent(url.replace(/\+/g, ' '));
+  } catch {
+    decoded = url;
+  }
+  return findEntitySpans(decoded).length > 0;
+}
+
 /** `url` without its query and fragment (what history sends upstream). */
 function upstreamUrl(url: string): string {
   const u = new URL(url);
@@ -571,7 +582,10 @@ export function extendedBlockAnnotations(
     if (c?.type === 'web_search_result_location') {
       url = citableUrl(c.url);
       title = c.title;
-      if (url) encrypted = signedIndex(call, url, c.encrypted_index);
+      // not signed when anything in the URL reads as personal data: it would
+      // be pseudonymised on the way back and the citation dropped
+      if (url && !urlLooksPersonal(url))
+        encrypted = signedIndex(call, url, c.encrypted_index);
     } else if (
       DOCUMENT_CITATIONS.has(c?.type) &&
       Number.isInteger(c.document_index) &&

@@ -257,7 +257,10 @@ mode on, the gateway also maps:
   subject, else a digest of the provider credential and host plus the
   caller's `x-ps-team` / `x-ps-project`, which are unauthenticated and only
   keep apart callers that share a credential and name themselves). An index
-  that is not a base64 token of at most 4,096 characters is dropped.
+  that is not a base64 token of at most 4,096 characters is dropped. A URL
+  any part of which (path included) reads as personal data is cited
+  without an index: it would be pseudonymised on the way back and the
+  citation dropped.
 - History to Anthropic: an assistant message's `url_citation` annotations
   whose signed index verifies (same secret, same caller, same URL) go back
   as `web_search_result_location` text block citations with Anthropic's
@@ -272,9 +275,10 @@ mode on, the gateway also maps:
   default mapping); a span is never cut inside a placeholder. A history
   message whose text an input guardrail redacted sends no citations (no
   edit map there, so its offsets are dropped).
-- Every string in request annotations (`title`, `url`, `encrypted_index`
-  and any other field, at any depth, on every annotation; message-level
-  and content-part annotations) is scanned by input guardrails and
+- Every string in request annotations and Anthropic text block
+  `citations` (`title`, `url`, `encrypted_index`, `cited_text` and any
+  other field, at any depth, on every one; message-level and content-part)
+  is scanned by input guardrails and
   pseudonymised like message text (`src/utils/annotationText.ts`; offsets
   are kept), for every provider and whatever the mode: OpenAI-compatible
   targets get annotations as given. Objects nested more than 32 levels

@@ -42,11 +42,13 @@ import {
   requestDocumentSources,
   signedIndex,
   stripCitationsConfig,
+  urlLooksPersonal,
   validEncryptedIndex,
   verifiedIndex,
 } from '../../adapters/citationsExtended';
 import { isWebUrl } from '../../adapters/responses/webSearchOutput';
 import { mapAllAnnotationStrings } from '../../utils/annotationText';
+import { requestText } from '../../middlewares/router/pii';
 import { AnthropicChatCompleteConfig } from '../../providers/anthropic/chatComplete';
 
 const ENV = process.env.PS_CITATIONS_EXTENDED;
@@ -1402,6 +1404,113 @@ describe('history: annotations back to Anthropic', () => {
       'x-ps-team': 'team-a',
     });
     expect(same.content[0].citations[0].encrypted_index).toBe(ENC);
+  });
+
+  // Anthropic text block citations sent back by a Messages client
+  const citedHistory = () => ({
+    model: 'claude-sonnet-4-5',
+    max_tokens: 64,
+    messages: [
+      { role: 'user', content: 'Docs?' },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'text',
+            text: 'See the docs.',
+            citations: [
+              {
+                type: 'web_search_result_location',
+                url: 'https://x.example/u/jane@example.com',
+                title: 'Docs',
+                cited_text: 'See the docs.',
+                encrypted_index: 'jane@example.com',
+              },
+            ],
+          },
+        ],
+      },
+      { role: 'user', content: 'Thanks.' },
+    ],
+  });
+  const viaMessages = async () => {
+    upstream(ANTHROPIC_URL, OK_ANSWER);
+    return post(app, '/v1/messages', citedHistory(), {
+      ...MSG_HEADERS,
+      ...cfg(ANTHROPIC),
+    });
+  };
+
+  test.each(['url', 'encrypted_index', 'cited_text', 'title'])(
+    'input guardrails scan a Messages citation %s',
+    async (field) => {
+      const body = citedHistory();
+      const c: any = (body.messages[1].content as any[])[0].citations[0];
+      for (const f of ['url', 'encrypted_index', 'cited_text', 'title'])
+        if (f !== field)
+          c[f] = f === 'url' ? URL_A : f === 'encrypted_index' ? ENC : 'x';
+      c[field] =
+        field === 'url'
+          ? 'https://x.example/u/jane@example.com'
+          : 'Mail jane@example.com';
+      inputRule('deny');
+      upstream(ANTHROPIC_URL, OK_ANSWER);
+      const denied = await post(app, '/v1/messages', body, {
+        ...MSG_HEADERS,
+        ...cfg(ANTHROPIC),
+      });
+      expect(denied.status).toBeGreaterThanOrEqual(400);
+      expect(upstreamCalls).toHaveLength(0);
+    }
+  );
+
+  test('input guardrails redact every string of a Messages citation', async () => {
+    inputRule('redact');
+    await viaMessages();
+    expect(upstreamCalls).toHaveLength(1);
+    expect(JSON.stringify(upstreamCalls[0].body)).not.toContain(
+      'jane@example.com'
+    );
+  });
+
+  test('pseudonymisation reaches every string of a Messages citation', async () => {
+    pseudonymiseEmail();
+    await viaMessages();
+    expect(upstreamCalls).toHaveLength(1);
+    const raw = JSON.stringify(upstreamCalls[0].body);
+    expect(raw).not.toContain('jane@example.com');
+    expect(raw).toContain(OPEN);
+  });
+
+  test('requestText reads annotations without changing the body', () => {
+    let deep: any = { note: 'jane@example.com' };
+    for (let i = 0; i < 40; i++) deep = { next: deep };
+    const body: any = {
+      messages: [{ role: 'assistant', content: 'x', annotations: [{ deep }] }],
+    };
+    const before = JSON.stringify(body);
+    expect(requestText(body)).toContain('jane@example.com');
+    expect(JSON.stringify(body)).toBe(before);
+  });
+
+  test('a URL whose path reads as personal data is cited but not signed', async () => {
+    const dated = 'https://news.example/2024/03/15/article-1234567890';
+    expect(urlLooksPersonal(dated)).toBe(true);
+    expect(urlLooksPersonal(URL_A)).toBe(false);
+    const answer = CITED_ANSWER.map((b) => ({
+      ...b,
+      citations: b.citations.map((c: any) =>
+        c.type === 'web_search_result_location' ? { ...c, url: dated } : c
+      ),
+    }));
+    upstream(ANTHROPIC_URL, () => anthropicAnswer(answer));
+    const res = await post(app, '/v1/chat/completions', chatRequest(DOC_ASK), {
+      ...cfg(ANTHROPIC),
+      ...ON,
+    });
+    const a = ((await res.json()) as any).choices[0].message.annotations[0];
+    expect(a.url_citation.url).toBe(dated);
+    expect(a.url_citation.encrypted_index).toBeUndefined();
   });
 
   test('helper: bounded, and nothing for a message with placeholders', () => {

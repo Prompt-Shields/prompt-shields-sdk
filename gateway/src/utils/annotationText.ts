@@ -1,6 +1,7 @@
 /**
  * PS fork (#73): the strings of Chat Completions / Responses `annotations`
- * on request messages, which OpenAI-compatible targets get as given. Input
+ * and Anthropic text block `citations` on request messages, which targets
+ * get as given. Input
  * guardrails (router/pii.ts) and pseudonymisation (psPseudonymise/core.ts,
  * message and content-part annotations) visit every string in them (title,
  * url, encrypted_index and any other field, every annotation), so history
@@ -64,4 +65,32 @@ export function withAllAnnotationStrings(
   }
   mapAllAnnotationStrings(copy, fn);
   return copy;
+}
+
+/**
+ * Every string anywhere in `annotations`, read only (the input is not
+ * changed): what requestText scans. An object nested deeper than
+ * MAX_DEPTH is given whole, as JSON, so nothing goes unscanned.
+ */
+export function annotationStrings(annotations: unknown): string[] {
+  const out: string[] = [];
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object') return;
+    for (const v of Array.isArray(node)
+      ? node
+      : Object.values(node as object)) {
+      if (typeof v === 'string') out.push(v);
+      else if (v && typeof v === 'object') {
+        if (depth >= MAX_DEPTH) {
+          try {
+            out.push(JSON.stringify(v));
+          } catch {
+            out.push(String(v));
+          }
+        } else walk(v, depth + 1);
+      }
+    }
+  };
+  if (Array.isArray(annotations)) walk(annotations, 0);
+  return out;
 }
