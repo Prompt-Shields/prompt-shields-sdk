@@ -709,6 +709,31 @@ describe('the pseudonymise action', () => {
     expect(verdict['ps.guardrail.action']).toBe('redact');
   });
 
+  it.each([
+    ['a file part', { type: 'file', file: { file_id: 'file-abc' } }],
+    ['provider-side tools', null],
+  ])(
+    'redacts instead where the call carries %s (unseen by the pseudonymiser)',
+    async (_what, part) => {
+      upstream(CHAT_URL, () => chatOk('done'));
+      const body: any = chatBody('mail jane.doe@example.com now');
+      if (part) body.messages.push({ role: 'user', content: [part as any] });
+      else body.web_search_options = {};
+      const res = await post(app, '/v1/chat/completions', body, {
+        ...openai(),
+        'x-ps-team': 'support',
+      });
+      expect(res.status).toBe(200);
+      expect(upstreamCalls[0].body.messages[0].content).toBe(
+        'mail [EMAIL] now'
+      );
+      const verdict = (await securityEvents()).find(
+        (e) => e['ps.guardrail.rule_id'] === 'pseudo-email'
+      );
+      expect(verdict['ps.guardrail.action']).toBe('redact');
+    }
+  );
+
   it('leaves a call without the value alone', async () => {
     upstream(CHAT_URL, () => chatOk('done'));
     const res = await post(app, '/v1/chat/completions', chatBody('hello'), {

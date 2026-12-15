@@ -43,7 +43,7 @@ from prompt_shields.pricing import (
 )
 from prompt_shields.prompt_features import PromptFeatures, notify_prompt_features
 from prompt_shields.providers import get_adapter
-from prompt_shields.pseudonymise import ClientCall
+from prompt_shields.pseudonymise import ClientCall, check_on_unsupported
 from prompt_shields.streaming import (
     AsyncShieldsStream,
     StreamAccumulator,
@@ -100,6 +100,13 @@ class AsyncShieldsClient:
         # the SDK detects with placeholders before each call and restore the
         # answer (prompt_shields.pseudonymise). Not for calls to the gateway.
         pseudonymise: bool = False,
+        # With pseudonymise=True: "refuse" (the default) raises
+        # PseudonymisationRefused, before anything is sent, for a call with
+        # content the SDK cannot see (file-id, URL or base64 documents and
+        # files, audio) or provider-side tools, as the gateway's refuse
+        # mode does; "passthrough" sends those with what can be seen
+        # pseudonymised.
+        pseudonymise_on_unsupported: str = "refuse",
         # OpenTelemetry chat spans and traceparent (#385); as ShieldsClient.
         propagate_trace: bool | None = None,
         **provider_kwargs,
@@ -109,6 +116,7 @@ class AsyncShieldsClient:
         self._budgets = make_enforcer(budgets, budget_store)
         self._allow_budget_downgrade = allow_budget_downgrade
         self._pseudonymise = bool(pseudonymise)
+        self._pseudonymise_on_unsupported = check_on_unsupported(pseudonymise_on_unsupported)
         warn_unapplied_downgrade(self._budgets, allow_budget_downgrade)
         self._ps_api_key = ps_api_key
         self._ps_collector_url = ps_collector_url
@@ -321,7 +329,11 @@ class _AsyncCompletionsNamespace:
         # on `pseudo` and is dropped when the call (or its stream) is done.
         pseudo = None
         if self._parent._pseudonymise:
-            pseudo = ClientCall(messages, kwargs, scan_pii=self._parent._scan_pii)
+            pseudo = ClientCall(
+                messages, kwargs, scan_pii=self._parent._scan_pii,
+                on_unsupported=self._parent._pseudonymise_on_unsupported,
+                surface="messages" if self._parent._vendor.startswith("anthropic") else "chat",
+            )
             messages = pseudo.messages
             _event_hook = pseudo.event_hook(_event_hook)
         try:

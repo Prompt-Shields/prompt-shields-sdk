@@ -67,6 +67,11 @@ pseudonymised text.
 `RouterError`, because the gateway classifies what it receives and would see
 only the placeholders.
 
+A call with content the SDK cannot see, or with tools the provider runs
+itself, raises `PseudonymisationRefused` before it is routed or sent (see
+[What refuse mode refuses](#what-refuse-mode-refuses)).
+`pseudonymise_on_unsupported="passthrough"` sends it instead.
+
 ## Routing a pseudonymised call: anonymise-then-route
 
 By default the sensitivity of a pseudonymised call is the sensitivity of the
@@ -149,6 +154,13 @@ resp.ps_pseudonymisation    # counts only: entities, restored, unknown
   CPython once nothing refers to it). Use `with` / `async with` (or
   `close()` / `aclose()`) if you may stop early: that also closes the
   upstream connection.
+- **Refused:** a call the gateway's refuse mode would refuse raises
+  `PseudonymisationRefused` (a `PseudonymisationError`; its `.reason` is the
+  gateway's reason) and nothing is sent. That covers content the SDK cannot see
+  (file-id, URL and base64 documents and files, audio) and tools the provider
+  runs itself. See [What refuse mode refuses](#what-refuse-mode-refuses).
+  `pseudonymise_on_unsupported="passthrough"` (default `"refuse"`) sends such
+  calls with what can be seen pseudonymised.
 - **Not for the gateway:** a call with `route=` hints or other `X-PS-*` headers
   goes to a Prompt Shields gateway. It raises `ValueError` and nothing is sent,
   because the gateway would classify the placeholders instead of the original
@@ -227,8 +239,11 @@ vars in brackets):
   `⟦EMAIL_1⟧` would be restored to this call's first email address. Tools
   your application runs (function tools, Anthropic `bash` / `text_editor`
   / `computer`) are not affected, because their results come back through
-  the gateway. Reads, deletes, `/v1/feedback` and MCP proxy traffic are not
-  affected.
+  the gateway. Also refused: content the gateway cannot see
+  (`unseen_content`) and gateway configs it cannot check
+  (`config_unresolved`); see
+  [What refuse mode refuses](#what-refuse-mode-refuses). Reads, deletes,
+  `/v1/feedback` and MCP proxy traffic are not affected.
 - **Where:** after the router and budgets, so the data policy classifies and
   routes on the original prompt (a pseudonymised call is never routed lower);
   before telemetry, OpenTelemetry, guardrail hooks and the response cache, so
@@ -275,7 +290,13 @@ vars in brackets):
   (`GET /v1/responses/{id}`) keep the placeholders.
 - **Gateway config:** a request whose `x-portkey-config` sets prompt fields
   (`messages`, `system`, `input`, ...) through `override_params` is refused,
-  since those would be merged in after pseudonymisation.
+  since those would be merged in after pseudonymisation. The other
+  `override_params` of an inline config are checked for provider-side tools
+  and reserved. A config that is not inline JSON (a saved config id) is
+  refused in `refuse` mode (`config_unresolved`), because its
+  `override_params` cannot be checked before the call. This gateway does not
+  resolve saved config ids and rejects them anyway. So is a config nested
+  more than 32 levels deep.
 - **The `/log/stream` admin tail** gets the answer as the provider sent it
   (placeholders), not the restored one, passed through the call's output
   guardrails (redacted, or withheld when they deny the response).
@@ -299,6 +320,75 @@ vars in brackets):
 
 Enabling it in production is gated on the security sign-off of the detector's
 recall (#35).
+
+## What refuse mode refuses
+
+The gateway's `on_unsupported: refuse` (the default) and the SDK's
+`pseudonymise=True` (with the default `pseudonymise_on_unsupported="refuse"`)
+refuse the same request bodies, for the same reasons, in the same order:
+
+| Reason | Refused | Why |
+|---|---|---|
+| `provider_state` | Responses `previous_response_id` or `conversation` | Earlier turns are held by the provider, with placeholders minted by an earlier call |
+| `provider_side_tools` | Anthropic `mcp_servers` and server tools, Responses hosted tools, Chat `web_search_options` (in the body or, at the gateway, in `override_params`) | What they fetch or compute reaches the model without passing through |
+| `token_input` | Completions and embeddings sent as token ids | The text they spell cannot be seen |
+| `unseen_content` | Chat `file` and `input_audio` parts, an assistant message's `audio` reference; Anthropic `document` blocks with a `base64`, `url` or `file` source (also inside `tool_result`, `content` documents and `system`), `container_upload` blocks; Responses `input_file` and `input_audio` parts (also in tool outputs and `prompt.variables`) and `item_reference` items; part lists nested more than 64 deep | The provider reads the file, URL or base64 data itself |
+
+`schemas/pseudonymisation/refuse.v1.json` holds shared cases that the SDK
+and the gateway both run. `unsupported_reason(request, surface="chat")` in
+the SDK runs the check on a request body without sending anything. It
+returns `(reason, message)`, or `None`.
+
+The gateway also refuses, before reading the body: other endpoints
+(`unsupported_endpoint`), non-JSON bodies (`non_json_body`), configs whose
+`override_params` set prompt fields (`config_override`) and configs it
+cannot check (`config_unresolved`). The SDK never sends a gateway config.
+The instrumented clients and the router refuse an `extra_body` that sets
+prompt fields (`config_override`), because the provider SDK merges it into
+the request unreplaced. They also check it for provider-side tools.
+`pseudonymise()` and `Pseudonymisation()` refuse nothing: they pseudonymise
+the messages you give them.
+
+**Images are not refused.** Chat `image_url`, Anthropic `image` blocks (any
+source) and Responses `input_image` parts are sent as they are, with the
+text around them pseudonymised. Text inside an image is not seen. It is not
+replaced, and placeholder-shaped text in it is not reserved. This default
+keeps vision calls working, and the owner may change it. Embeddings image
+and video inputs are sent as they are too.
+
+Unknown part types are not refused. A new provider part type that refers to
+a file would be sent as it is until it is added here.
+
+## Passthrough mode: what is and is not protected
+
+With `on_unsupported: passthrough` at the gateway, or
+`pseudonymise_on_unsupported="passthrough"` in the SDK, nothing above is
+refused:
+
+- **Still pseudonymised:** every text field the walk knows (see
+  [At the gateway](#at-the-gateway) and
+  [With the instrumented clients](#with-the-instrumented-clients)), in the
+  same call. That includes a Responses call with `previous_response_id`,
+  and the text beside a file, image or provider-side tool.
+- **Sent as it is:** other endpoints, non-JSON bodies, token ids, file-id,
+  URL and base64 documents and files, audio, images, and prompt fields set
+  through `override_params` (they are reserved, but not replaced). The
+  gateway counts other endpoints, non-JSON bodies and token ids with
+  `outcome="passthrough"`. Calls with unseen content, provider-side tools
+  or a saved config id count as `pseudonymised` or `nothing_found`,
+  depending on whether their text had values to replace.
+- **Restoring can be wrong.** Placeholders are numbered from 1 in every
+  call. What the provider reads by itself (a file, a fetched page, a tool
+  result, an earlier Responses turn) can contain a placeholder this call
+  also minted, and the model's echo of it is restored to this call's value.
+  The restored value is always one from the same call's own prompt, given
+  back to the same caller. Nothing crosses calls or tenants, but the answer
+  can attribute it wrongly.
+- **Saved config ids** are not resolved by this gateway, which rejects them
+  in either mode.
+
+Use `passthrough` only where these gaps are acceptable, for example to
+roll pseudonymisation out before every client sends text.
 
 ## Without the router
 
@@ -383,14 +473,15 @@ are numbered per call, so they do not identify a person across calls.
   `metadata` are sent as they are. Floats in tool arguments are not
   scanned.
 - **Content the provider reads by itself is not seen.** File-id and URL
-  documents, the text inside base64 files (PDFs) and images, and in `passthrough`
-  mode or in the SDK the results of provider-side tools (MCP servers, web
-  search or fetch, code execution) never pass through the SDK or the
-  gateway. Placeholders are numbered from 1 in each call, so such content
-  could contain one that matches a placeholder this call minted, and the
-  model's echo of it would be restored to the caller's value. The SDK
-  does not refuse those calls; the gateway refuses provider-side tools in
-  `refuse` mode (see above).
+  documents, the text inside base64 files (PDFs), audio and images, and the
+  results of provider-side tools (MCP servers, web search or fetch, code
+  execution) never pass through the SDK or the gateway. Placeholders are
+  numbered from 1 in each call, so such content could contain one that
+  matches a placeholder this call minted, and the model's echo of it would
+  be restored to the caller's value. In refuse mode the SDK and the gateway
+  refuse those calls, except images
+  ([What refuse mode refuses](#what-refuse-mode-refuses)); in passthrough
+  mode they are sent.
 - **The answer is restored for whoever reads it.** Restored output can hold
   any value from the prompt. Do not pass it on to someone who should not see
   the prompt.

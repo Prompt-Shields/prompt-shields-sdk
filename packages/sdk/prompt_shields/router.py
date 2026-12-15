@@ -126,7 +126,12 @@ from prompt_shields.pricing import (
     estimate_cost,
 )
 from prompt_shields.prompt_features import extract_prompt_features
-from prompt_shields.pseudonymise import Pseudonymisation, pseudonymise
+from prompt_shields.pseudonymise import (
+    Pseudonymisation,
+    check_on_unsupported,
+    pseudonymise,
+    refuse_unsupported,
+)
 from prompt_shields.route_policy import (
     DEFAULT_OUTPUT_TOKENS,
     PolicyViolation,
@@ -759,6 +764,7 @@ class _RouterCore:
         retry_after_max_wait: float | None = None,
         rate_limit_retries: int = 1,
         pseudonymise: bool = False,
+        pseudonymise_on_unsupported: str = "refuse",
         learner: AutoLearner | None = None,
     ):
         if mode not in ("local", "gateway"):
@@ -780,6 +786,11 @@ class _RouterCore:
         #: The routing learner in auto mode (opt-in; None routes as before).
         self.learner = learner
         self.pseudonymise = bool(pseudonymise)
+        #: With pseudonymise=True: "refuse" (the default) raises
+        #: PseudonymisationRefused for a call with content the SDK cannot see
+        #: or provider-side tools, as the gateway's refuse mode does;
+        #: "passthrough" sends it with what can be seen pseudonymised.
+        self.pseudonymise_on_unsupported = check_on_unsupported(pseudonymise_on_unsupported)
         self._scan_pii_events = scan_pii
         self._use_case = use_case
         self._data_classification = data_classification
@@ -1173,6 +1184,8 @@ class _RouterCore:
         use_case = use_case or self._use_case
         # The other request kwargs are sent as they are: placeholder-shaped
         # text in them (tool definitions ...) is reserved, never minted.
+        if self.pseudonymise and self.pseudonymise_on_unsupported == "refuse":
+            refuse_unsupported({**(reserve_from or {}), "messages": messages})
         pseudo = (pseudonymise(messages, reserve_from=reserve_from)
                   if self.pseudonymise else None)
         try:

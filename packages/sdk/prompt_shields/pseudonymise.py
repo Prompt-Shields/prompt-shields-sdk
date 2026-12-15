@@ -68,6 +68,18 @@ class PseudonymisationError(ValueError):
     """The call cannot be pseudonymised safely; nothing should be sent."""
 
 
+class PseudonymisationRefused(PseudonymisationError):
+    """A call refused before anything was sent, because part of it cannot be
+    pseudonymised (``on_unsupported="refuse"``, the default). ``reason`` is
+    the gateway's refusal reason for the same request (``unseen_content``,
+    ``provider_side_tools``, ``provider_state``, ``token_input``, or
+    ``config_override`` for an ``extra_body`` that sets prompt fields)."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(f"pseudonymisation is enabled: {message}")
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class PseudonymisationStats:
     """Counts only, never values. ``entities`` is distinct values replaced
@@ -479,6 +491,241 @@ def _walk_message(message: Any, text: Callable[[str], str]) -> Any:
     return out
 
 
+# --- requests that cannot be pseudonymised (#36) ------------------------------
+
+#: What the instrumented clients and the router do with a call that cannot be
+#: pseudonymised: ``refuse`` (raise ``PseudonymisationRefused``, nothing is
+#: sent) or ``passthrough`` (pseudonymise what can be seen, send the rest).
+ON_UNSUPPORTED = ("refuse", "passthrough")
+
+#: Request surfaces, as the gateway names them.
+SURFACES = ("chat", "messages", "responses", "completions", "embeddings")
+
+_TEXT_INPUT_FIELDS = {"completions": ("prompt", "suffix"), "embeddings": ("input",)}
+
+# Tool types the provider runs itself (the gateway's PROVIDER_TOOL_TYPE).
+_PROVIDER_TOOL_TYPE = re.compile(
+    r"(web_search|web_fetch|code_execution|tool_search_tool|mcp|file_search|code_interpreter)"
+)
+
+# Part types whose content the provider reads from a file id, a URL or base64
+# data (the gateway's UNSEEN_PART_TYPES).
+_UNSEEN_PART_TYPES = frozenset({
+    "file", "input_file", "input_audio", "container_upload", "item_reference",
+})
+_SEEN_DOCUMENT_SOURCES = frozenset({"text", "content"})
+#: Part lists nested deeper than this count as unseen (the gateway's MAX_DEPTH).
+_MAX_DEPTH = 64
+
+
+def _mapping(value: Any) -> Mapping | None:
+    if isinstance(value, Mapping):
+        return value
+    dump = getattr(value, "model_dump", None)
+    if callable(dump):
+        with contextlib.suppress(Exception):
+            out = dump(exclude_none=True)
+            if isinstance(out, Mapping):
+                return out
+    return None
+
+
+def _provider_side_tool(body: Any) -> str | None:
+    body = _mapping(body)
+    if body is None:
+        return None
+    servers = body.get("mcp_servers")
+    if isinstance(servers, list) and servers:
+        return "mcp_servers"
+    if body.get("web_search_options") is not None:
+        return "web_search_options"
+    tools = body.get("tools")
+    if isinstance(tools, (list, tuple)):
+        for tool in tools:
+            kind = _get(_mapping(tool), "type")
+            if isinstance(kind, str) and _PROVIDER_TOOL_TYPE.match(kind):
+                return f"a {kind} tool"
+    return None
+
+
+def _has_token_input(surface: str, body: Mapping) -> bool:
+    def tokens(v: Any, depth: int) -> bool:
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return True
+        return depth < 2 and isinstance(v, (list, tuple)) and any(tokens(x, depth + 1) for x in v)
+    return any(tokens(body.get(name), 0) for name in _TEXT_INPUT_FIELDS.get(surface, ()))
+
+
+def _unseen_part(content: Any, depth: int) -> str | None:
+    """The first part in a part list whose text cannot be seen, described,
+    or None. Images are not counted. Kept identical to the gateway's
+    ``unseenPart`` (core.ts)."""
+    if not isinstance(content, (list, tuple)):
+        return None
+    if depth >= _MAX_DEPTH:
+        return "content nested more than 64 deep"
+    for raw in content:
+        part = _mapping(raw)
+        if part is None:
+            continue
+        kind = part.get("type")
+        if isinstance(kind, str) and kind in _UNSEEN_PART_TYPES:
+            return f"a part of type {kind}"
+        if kind == "document":
+            source = _mapping(part.get("source"))
+            src = source.get("type") if source is not None else None
+            if not isinstance(src, str) or src not in _SEEN_DOCUMENT_SOURCES:
+                return f"a document with a {src if isinstance(src, str) else 'missing'} source"
+            if src == "content":
+                found = _unseen_part(source.get("content"), depth + 1)
+                if found:
+                    return found
+        if kind in ("tool_result", "search_result") and "content" in part:
+            found = _unseen_part(part.get("content"), depth + 1)
+            if found:
+                return found
+    return None
+
+
+def _unseen_content(surface: str, body: Mapping) -> str | None:
+    if surface in ("chat", "messages"):
+        prediction = _mapping(body.get("prediction"))
+        for field in (body.get("system"),
+                      prediction.get("content") if prediction is not None else None):
+            found = _unseen_part(field, 0)
+            if found:
+                return found
+        messages = body.get("messages")
+        if not isinstance(messages, (list, tuple)):
+            return None
+        for raw in messages:
+            m = _mapping(raw)
+            if m is None:
+                continue
+            audio = _mapping(m.get("audio"))
+            if audio is not None and audio.get("id") is not None:
+                return "an assistant audio reference"
+            found = _unseen_part(m.get("content"), 0)
+            if found:
+                return found
+        return None
+    if surface == "responses":
+        items = body.get("input")
+        if isinstance(items, (list, tuple)):
+            found = _unseen_part(items, 0)
+            if found:
+                return found
+            for raw in items:
+                item = _mapping(raw)
+                if item is None:
+                    continue
+                for field in (item.get("content"), item.get("output")):
+                    found = _unseen_part(field, 1)
+                    if found:
+                        return found
+        prompt = _mapping(body.get("prompt"))
+        variables = _mapping(prompt.get("variables")) if prompt is not None else None
+        if variables is not None:
+            return _unseen_part(list(variables.values()), 0)
+    return None
+
+
+_UNSUPPORTED_MESSAGES = {
+    "provider_state": ("{what} (provider-side state) is not supported; send the "
+                       "conversation in input"),
+    "provider_side_tools": ("{what} runs at the provider, whose fetched or computed "
+                            "content cannot be pseudonymised"),
+    "token_input": "{what} cannot be pseudonymised; send text",
+    "unseen_content": ("{what}: the provider reads this content, but the SDK cannot "
+                       "see it, so it cannot pseudonymise it; send the text instead"),
+}
+
+
+def _unsupported(body: Mapping, surface: str, overrides: Iterable[Any]) -> tuple[str, str] | None:
+    """``(reason, what)``: the gateway's ``bodyRefusal`` reasons, in its order."""
+    if surface == "responses" and (body.get("previous_response_id") is not None
+                                   or body.get("conversation") is not None):
+        return "provider_state", "previous_response_id or conversation"
+    for source in (body, *overrides):
+        tool = _provider_side_tool(source)
+        if tool is not None:
+            return "provider_side_tools", tool
+    if _has_token_input(surface, body):
+        return "token_input", "a token-id prompt or input"
+    unseen = _unseen_content(surface, body)
+    if unseen is not None:
+        return "unseen_content", unseen
+    return None
+
+
+def unsupported_reason(request: Any, *, surface: str = "chat",
+                       overrides: Iterable[Any] = ()) -> tuple[str, str] | None:
+    """Why ``request`` (a whole request body, ``messages`` included) cannot be
+    pseudonymised safely, as ``(reason, message)``, or None.
+
+    The same checks, in the same order, as the gateway's refuse mode
+    (``bodyRefusal`` in gateway/src/middlewares/psPseudonymise/index.ts,
+    checked by ``schemas/pseudonymisation/refuse.v1.json``):
+
+    * ``provider_state``: a Responses call with ``previous_response_id`` or
+      ``conversation``;
+    * ``provider_side_tools``: tools the provider runs itself (Anthropic
+      ``mcp_servers`` and server tools, Responses hosted tools, Chat
+      ``web_search_options``), in ``request`` or in ``overrides``;
+    * ``token_input``: completions or embeddings sent as token ids;
+    * ``unseen_content``: file-id, URL or base64 documents and files, audio
+      parts, Anthropic ``container_upload`` blocks, Responses
+      ``item_reference`` items and assistant ``audio`` references, whose
+      text the provider reads but the SDK never sees, and
+      part lists nested more than 64 deep. Images are not counted.
+    """
+    if surface not in SURFACES:
+        raise ValueError(f"surface must be one of {SURFACES}, got {surface!r}")
+    body = _mapping(request)
+    if body is None:
+        return None
+    found = _unsupported(body, surface, overrides)
+    if found is None:
+        return None
+    reason, what = found
+    return reason, _UNSUPPORTED_MESSAGES[reason].format(what=what)
+
+
+def check_on_unsupported(value: Any) -> str:
+    """``value`` if it is a valid ``on_unsupported`` setting, else ValueError."""
+    if value not in ON_UNSUPPORTED:
+        raise ValueError(f"pseudonymise_on_unsupported must be one of {ON_UNSUPPORTED}, "
+                         f"got {value!r}")
+    return value
+
+
+#: Request fields that carry the prompt (the gateway's PROMPT_FIELDS).
+_PROMPT_FIELDS = ("messages", "system", "prediction", "input", "instructions",
+                  "prompt", "suffix")
+
+
+def refuse_unsupported(request: Any, *, surface: str = "chat") -> None:
+    """Raise ``PseudonymisationRefused`` when ``unsupported_reason`` finds a
+    reason in a client call's keyword arguments (``messages`` included).
+
+    ``extra_body`` is merged into the body by the provider SDK after
+    pseudonymisation, as the gateway's config ``override_params`` are: it is
+    checked for provider-side tools, and refused (``config_override``) when
+    it sets a prompt field, which would be sent unreplaced.
+    """
+    body = _mapping(request) or {}
+    extra = _mapping(body.get("extra_body"))
+    if extra is not None and any(name in extra for name in _PROMPT_FIELDS):
+        raise PseudonymisationRefused(
+            "config_override",
+            "extra_body cannot set prompt fields (messages, system, input, ...): "
+            "they would be sent without pseudonymisation")
+    found = unsupported_reason(request, surface=surface,
+                               overrides=() if extra is None else (extra,))
+    if found is not None:
+        raise PseudonymisationRefused(*found)
+
+
 class ClientCall:
     """``pseudonymise=True`` on ``ShieldsClient`` / ``AsyncShieldsClient``:
     one call's pseudonymisation, from the request to the restored answer.
@@ -489,12 +736,16 @@ class ClientCall:
     reserved, never minted. A call that carries ``X-PS-*`` headers (route
     hints or gateway context) is refused with ``ValueError``: it goes to a
     Prompt Shields gateway, which would classify the placeholders and could
-    route the call below the sensitivity of the original prompt.
+    route the call below the sensitivity of the original prompt. With
+    ``on_unsupported="refuse"`` (the default) a call ``unsupported_reason``
+    finds a reason for raises ``PseudonymisationRefused``, as the gateway
+    refuses it, before anything is sent.
     """
 
     __slots__ = ("_original_pii", "_pseudo", "messages")
 
-    def __init__(self, messages: Any, kwargs: dict, *, scan_pii: bool) -> None:
+    def __init__(self, messages: Any, kwargs: dict, *, scan_pii: bool,
+                 on_unsupported: str = "refuse", surface: str = "chat") -> None:
         headers = kwargs.get("extra_headers") or {}
         if any(str(k).lower().startswith("x-ps-") for k in headers):
             raise ValueError(
@@ -502,6 +753,8 @@ class ClientCall:
                 "gateway (route hints or X-PS-* headers): the gateway would "
                 "classify the placeholders, not the original prompt"
             )
+        if on_unsupported == "refuse":
+            refuse_unsupported({**kwargs, "messages": messages}, surface=surface)
         self._pseudo = Pseudonymisation(messages, system=kwargs.get("system"),
                                         prediction=kwargs.get("prediction"),
                                         reserve_from=kwargs)

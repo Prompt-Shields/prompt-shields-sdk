@@ -64,8 +64,13 @@ import { centralGuardrails, hasCentralGuardrails } from '../policyPull/state';
 import { credentialScope } from '../policyPull/credentialScope';
 import { markRefused } from '../psPayloadLogging/refused';
 import { GUARDRAIL_PSEUDONYMISE_KEY } from '../psPseudonymise/contextKeys';
-import { configOverridesPrompt, surfaceOf } from '../psPseudonymise';
-import { hasTokenInput } from '../psPseudonymise/core';
+import {
+  bodyRefusal,
+  configOverrideParams,
+  configOverridesPrompt,
+  configUnresolved,
+  surfaceOf,
+} from '../psPseudonymise';
 import {
   PolicyGuardrailFinding,
   recordPolicyGuardrailFindings,
@@ -204,13 +209,9 @@ function canPseudonymise(c: Context, body: any): boolean {
     return false;
   const type = (c.req.header('content-type') || '').toLowerCase();
   if (!type.includes('application/json')) return false;
-  if (configOverridesPrompt(c.req.header('x-portkey-config'))) return false;
-  if (
-    surface === 'responses' &&
-    (body.previous_response_id != null || body.conversation != null)
-  )
-    return false;
-  return !hasTokenInput(surface, body);
+  const config = c.req.header('x-portkey-config');
+  if (configUnresolved(config) || configOverridesPrompt(config)) return false;
+  return !bodyRefusal(surface, body, configOverrideParams(config));
 }
 
 /** Categories of the stage's pseudonymise rules (sorted). */

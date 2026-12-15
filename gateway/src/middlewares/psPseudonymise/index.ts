@@ -69,7 +69,12 @@ import {
   PseudonymisedMark,
   UNRESTORED_RESPONSE_KEY,
 } from './contextKeys';
-import { Pseudonymisation, Surface, hasTokenInput } from './core';
+import {
+  Pseudonymisation,
+  Surface,
+  hasTokenInput,
+  unseenContent,
+} from './core';
 import { restoreSSE } from './stream';
 
 /** Response header: how many distinct values were replaced (a count only). */
@@ -161,6 +166,34 @@ const PROMPT_FIELDS = [
   'suffix',
 ];
 
+// Deeper than this, a config is not walked (and is refused in refuse mode).
+const MAX_CONFIG_DEPTH = 32;
+
+function walkConfig(config: unknown): {
+  found: Record<string, any>[];
+  truncated: boolean;
+} {
+  const found: Record<string, any>[] = [];
+  let truncated = false;
+  const stack: [unknown, number][] = [[config, 0]];
+  while (stack.length) {
+    const [node, depth] = stack.pop() as [unknown, number];
+    if (!node || typeof node !== 'object') continue;
+    if (depth > MAX_CONFIG_DEPTH) {
+      truncated = true;
+      continue;
+    }
+    if (!Array.isArray(node)) {
+      for (const key of ['override_params', 'overrideParams']) {
+        const op = (node as Record<string, any>)[key];
+        if (isObj(op)) found.push(op);
+      }
+    }
+    for (const v of Object.values(node)) stack.push([v, depth + 1]);
+  }
+  return { found, truncated };
+}
+
 /**
  * Every `override_params` (or `overrideParams`) object at any target of
  * the request's inline gateway config (x-portkey-config). They are merged
@@ -176,20 +209,33 @@ export function configOverrideParams(
   } catch {
     return []; // not an inline config: the handler rejects or ignores it
   }
-  const found: Record<string, any>[] = [];
-  const stack: [unknown, number][] = [[config, 0]];
-  while (stack.length) {
-    const [node, depth] = stack.pop() as [unknown, number];
-    if (depth > 32 || !node || typeof node !== 'object') continue;
-    if (!Array.isArray(node)) {
-      for (const key of ['override_params', 'overrideParams']) {
-        const op = (node as Record<string, any>)[key];
-        if (isObj(op)) found.push(op);
-      }
-    }
-    for (const v of Object.values(node)) stack.push([v, depth + 1]);
+  return walkConfig(config).found;
+}
+
+/**
+ * Why the request's gateway config cannot be checked before the call, or
+ * undefined (no config, or an inline JSON object walked whole). A saved
+ * config id (anything that is not inline JSON) is resolved, if at all,
+ * after this middleware, so its `override_params` could neither be checked
+ * for prompt fields and provider-side tools nor be reserved. This gateway
+ * rejects such a config anyway (requestValidator); refusing it here keeps
+ * that true if a resolver is added below. A config nested deeper than the
+ * walk reads is refused for the same reason.
+ */
+export function configUnresolved(
+  header: string | undefined
+): string | undefined {
+  // Blank: no config (the handler ignores it too).
+  if (header === undefined || !header.trim()) return undefined;
+  let config: unknown;
+  try {
+    config = JSON.parse(header);
+  } catch {
+    return 'a saved config id (not an inline JSON config)';
   }
-  return found;
+  if (!isObj(config)) return 'a saved config id (not an inline JSON config)';
+  if (walkConfig(config).truncated) return 'a config nested too deeply';
+  return undefined;
 }
 
 /**
@@ -228,6 +274,57 @@ export function providerSideTool(body: unknown): string | undefined {
       if (typeof type === 'string' && PROVIDER_TOOL_TYPE.test(type))
         return `a ${type} tool`;
     }
+  return undefined;
+}
+
+/** Why a request body cannot be pseudonymised in refuse mode. */
+export interface BodyRefusal {
+  reason: PseudonymisationRefusal;
+  message: string;
+}
+
+/**
+ * The first reason `body` (with the inline config's `override_params`)
+ * must be refused in refuse mode, or undefined: provider-side state
+ * (Responses), provider-side tools, token-id input, then content the
+ * gateway cannot see (file-id, URL and base64 documents and files, audio).
+ * The SDK's `unsupported_reason` gives the same answer for the same body
+ * (schemas/pseudonymisation/refuse.v1.json).
+ */
+export function bodyRefusal(
+  surface: Surface,
+  body: unknown,
+  overrides: Record<string, any>[] = []
+): BodyRefusal | undefined {
+  if (!isObj(body)) return undefined;
+  if (
+    surface === 'responses' &&
+    (body.previous_response_id != null || body.conversation != null)
+  )
+    return {
+      reason: 'provider_state',
+      message:
+        'previous_response_id or conversation (provider-side state) is not supported; send the conversation in input',
+    };
+  const providerTool = [body, ...overrides]
+    .map(providerSideTool)
+    .find((t) => t !== undefined);
+  if (providerTool)
+    return {
+      reason: 'provider_side_tools',
+      message: `${providerTool} runs at the provider, whose fetched or computed content the gateway cannot pseudonymise`,
+    };
+  if (hasTokenInput(surface, body))
+    return {
+      reason: 'token_input',
+      message: 'a token-id prompt or input cannot be pseudonymised; send text',
+    };
+  const unseen = unseenContent(surface, body);
+  if (unseen)
+    return {
+      reason: 'unseen_content',
+      message: `${unseen}: the provider reads this content, but the gateway cannot see it, so it cannot pseudonymise it; send the text instead`,
+    };
   return undefined;
 }
 
@@ -346,6 +443,17 @@ export function psPseudonymise(
       PSEUDONYMISATION_CACHE_SCOPE_KEY as any,
       settings.categories ? [...settings.categories].sort().join(',') : '*'
     );
+    const unresolved = strict
+      ? configUnresolved(c.req.header('x-portkey-config'))
+      : undefined;
+    if (unresolved)
+      return refuse(
+        c,
+        `${unresolved} cannot be checked before the call; send the config inline`,
+        'config_unresolved',
+        source,
+        surface
+      );
     if (strict && configOverridesPrompt(c.req.header('x-portkey-config')))
       return refuse(
         c,
@@ -374,39 +482,11 @@ export function psPseudonymise(
       return next();
     }
     if (!isObj(body)) return next();
-    if (
-      surface === 'responses' &&
-      strict &&
-      (body.previous_response_id != null || body.conversation != null)
-    )
-      return refuse(
-        c,
-        'previous_response_id and conversation (provider-side state) are not supported; send the conversation in input',
-        'provider_state',
-        source,
-        surface
-      );
     const overrides = configOverrideParams(c.req.header('x-portkey-config'));
-    const providerTool = [body, ...overrides]
-      .map(providerSideTool)
-      .find((t) => t !== undefined);
-    if (providerTool && strict)
-      return refuse(
-        c,
-        `${providerTool} runs at the provider, whose fetched or computed content the gateway cannot pseudonymise`,
-        'provider_side_tools',
-        source,
-        surface
-      );
+    const refusal = strict ? bodyRefusal(surface, body, overrides) : undefined;
+    if (refusal)
+      return refuse(c, refusal.message, refusal.reason, source, surface);
     const tokenInput = hasTokenInput(surface, body);
-    if (tokenInput && strict)
-      return refuse(
-        c,
-        'token-id prompts and inputs cannot be pseudonymised; send text',
-        'token_input',
-        source,
-        surface
-      );
 
     const pseudo = new Pseudonymisation(settings.categories);
     let replaced: unknown;

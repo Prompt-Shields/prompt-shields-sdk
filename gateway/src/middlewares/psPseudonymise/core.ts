@@ -767,3 +767,103 @@ export function hasTokenInput(surface: Surface, body: Json): boolean {
     (depth < 2 && Array.isArray(v) && v.some((x) => tokens(x, depth + 1)));
   return fields.some((name) => tokens(body[name], 0));
 }
+
+// --- content the pseudonymiser cannot see (#36) -------------------------------
+
+// Part types whose content the provider reads from a file id, a URL or
+// base64 data: the gateway never sees their text, so it can neither
+// replace it nor reserve placeholder-shaped text in it.
+const UNSEEN_PART_TYPES = new Set([
+  'file', // Chat Completions: file_id or base64 file_data (PDFs ...)
+  'input_file', // Responses: file_id, file_url or base64 file_data
+  'input_audio', // Chat Completions / Responses: spoken text, base64
+  'container_upload', // Anthropic: a file id for code execution
+  'item_reference', // Responses: an input item stored at the provider
+]);
+// Anthropic document sources the walk reads (others are base64, url, file).
+const SEEN_DOCUMENT_SOURCES = new Set(['text', 'content']);
+
+/**
+ * The first part in `content` (a part list) whose text the gateway cannot
+ * see, described for a refusal message, or undefined. Images are not
+ * counted (a default the owner may change: docs/guides/pseudonymisation).
+ * Nested tool_result / search_result content and `content` document
+ * sources are checked too; nesting deeper than MAX_DEPTH counts as unseen.
+ * Kept identical to the SDK's `_unseen_part` (refuse.v1.json).
+ */
+function unseenPart(content: Json, depth: number): string | undefined {
+  if (!Array.isArray(content)) return undefined;
+  if (depth >= MAX_DEPTH) return 'content nested more than 64 deep';
+  for (const part of content) {
+    if (!isObj(part)) continue;
+    const type = part.type;
+    if (typeof type === 'string' && UNSEEN_PART_TYPES.has(type))
+      return `a part of type ${type}`;
+    if (type === 'document') {
+      const source = part.source;
+      const kind = isObj(source) ? source.type : undefined;
+      if (typeof kind !== 'string' || !SEEN_DOCUMENT_SOURCES.has(kind))
+        return `a document with a ${typeof kind === 'string' ? kind : 'missing'} source`;
+      if (kind === 'content') {
+        const found = unseenPart(source.content, depth + 1);
+        if (found) return found;
+      }
+    }
+    if (
+      (type === 'tool_result' || type === 'search_result') &&
+      'content' in part
+    ) {
+      const found = unseenPart(part.content, depth + 1);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The first piece of content in a request `body` that the gateway cannot
+ * see (a file id, URL or base64 document, file or audio part, or an
+ * assistant `audio` reference held by the provider), described for a
+ * refusal message, or undefined. Chat and Messages: `messages[].content`,
+ * `system` and `prediction.content`; Responses: `input` items, their
+ * `content` and tool outputs, and `prompt.variables`. Completions and
+ * embeddings carry text, token ids, images or videos only.
+ */
+export function unseenContent(
+  surface: Surface,
+  body: Json
+): string | undefined {
+  if (!isObj(body)) return undefined;
+  if (surface === 'chat' || surface === 'messages') {
+    for (const field of [body.system, body.prediction?.content]) {
+      const found = unseenPart(field, 0);
+      if (found) return found;
+    }
+    if (!Array.isArray(body.messages)) return undefined;
+    for (const m of body.messages) {
+      if (!isObj(m)) continue;
+      if (isObj(m.audio) && m.audio.id != null)
+        return 'an assistant audio reference';
+      const found = unseenPart(m.content, 0);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (surface === 'responses') {
+    if (Array.isArray(body.input)) {
+      // An item may itself be a part (input_file ...), or carry parts.
+      const found = unseenPart(body.input, 0);
+      if (found) return found;
+      for (const item of body.input) {
+        if (!isObj(item)) continue;
+        for (const field of [item.content, item.output]) {
+          const nested = unseenPart(field, 1);
+          if (nested) return nested;
+        }
+      }
+    }
+    const vars = isObj(body.prompt) ? body.prompt.variables : undefined;
+    if (isObj(vars)) return unseenPart(Object.values(vars), 0);
+  }
+  return undefined;
+}
