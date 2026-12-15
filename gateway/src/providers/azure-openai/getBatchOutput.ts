@@ -7,6 +7,7 @@ import { generateErrorResponse } from '../utils';
 import { externalServiceFetch } from '../../utils/fetch';
 import { logger } from '../../apm';
 import { isSafeUpstreamURL } from '../../middlewares/requestValidator';
+import { requestPath } from '../../utils/requestPath';
 
 const AZURE_BLOB_HOST_SUFFIXES = [
   '.blob.core.windows.net',
@@ -47,7 +48,10 @@ export const AzureOpenAIGetBatchOutputRequestHandler = async ({
     c,
     gatewayRequestURL: requestURL,
   });
-  const retrieveBatchRequestURL = requestURL.replace('/output', '');
+  const retrieveBatchRequestURL = requestPath(requestURL).replace(
+    '/output',
+    ''
+  );
   const retrieveBatchURL =
     baseUrl +
     AzureOpenAIAPIConfig.getEndpoint({

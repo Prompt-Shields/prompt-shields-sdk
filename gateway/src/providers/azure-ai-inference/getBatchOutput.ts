@@ -4,6 +4,7 @@ import { Options } from '../../types/requestBody';
 import { RetrieveBatchResponse } from '../types';
 import { AZURE_AI_INFERENCE, AZURE_OPEN_AI } from '../../globals';
 import { externalServiceFetch } from '../../utils/fetch';
+import { requestPath } from '../../utils/requestPath';
 
 // Return a ReadableStream containing batches output data
 export const AzureAIInferenceGetBatchOutputRequestHandler = async ({
@@ -24,7 +25,10 @@ export const AzureAIInferenceGetBatchOutputRequestHandler = async ({
     c,
     gatewayRequestURL: requestURL,
   });
-  const retrieveBatchRequestURL = requestURL.replace('/output', '');
+  const retrieveBatchRequestURL = requestPath(requestURL).replace(
+    '/output',
+    ''
+  );
   const retrieveBatchURL =
     baseUrl +
     AzureAIInferenceAPI.getEndpoint({
