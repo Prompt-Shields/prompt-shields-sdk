@@ -16,11 +16,12 @@ Every example is SYNTHETIC. Nothing here comes from real people or records:
 The output is deterministic (fixed seed), so the committed dataset can be
 checked against this script:
 
-    python benchmarks/pii/generate.py            # rewrite dataset.v1.jsonl
-    python benchmarks/pii/generate.py --check    # fail if it would change
+    python benchmarks/pii/generate.py            # rewrite every dataset.*.jsonl
+    python benchmarks/pii/generate.py --check    # fail if one would change
 
 Record fields: id, locale, lang, kind (positive | negative | hard_negative),
-text, labels (sorted categories present in the text).
+text, labels (sorted categories present in the text); the checksum set adds
+check (valid, valid_no_mod11, or the broken check). See DATASHEET.md.
 """
 
 from __future__ import annotations
@@ -1103,6 +1104,128 @@ def build_optin_v2() -> list[dict]:
     return out
 
 
+# --- checksum set: valid vs. invalid Nordic IDs and IBANs (#35) ----------------
+#
+# Sentences that carry a Swedish, Norwegian, Danish or Finnish personal
+# identity number, or an IBAN of the same countries, either checksum-valid
+# (positive) or with one check digit changed (hard negative), so the set
+# measures whether the detectors tell the two apart. Only national_id and
+# iban are labelled and scored here. Built from its own seed, so adding it
+# left dataset.v1.jsonl unchanged.
+#
+# Denmark: since 2007 a CPR number need not pass mod-11, so a hyphenated CPR
+# with a failing mod-11 is still a valid CPR (positive); a CPR with an
+# impossible date is a hard negative, and so is an unhyphenated one failing
+# mod-11 (the detector requires mod-11 there).
+
+CHECKSUM_DATASET = HERE / "dataset.checksum.v1.jsonl"
+CHECKSUM_SEED = 3501
+CHECKSUM_CATEGORIES = ("iban", "national_id")
+
+CHECKSUM_NID_TEMPLATES = {
+    "se": ("sv", ["Mitt personnummer är {v}.", "Personnr: {v}", "Kunden uppgav personnummer {v} i samtalet.",
+                  "Samordningsnummer {v} gäller för den sökande."]),
+    "no": ("nb", ["Fødselsnummeret mitt er {v}.", "Fnr: {v}", "Pasienten oppga fødselsnummer {v}.",
+                  "D-nummer {v} er registrert på søknaden."]),
+    "dk": ("da", ["Mit CPR-nummer er {v}.", "CPR: {v}", "Borgeren opgav cpr-nr. {v} ved skranken.",
+                  "Personnummer {v} står på sygesikringskortet."]),
+    "fi": ("fi", ["Henkilötunnukseni on {v}.", "Hetu: {v}", "Asiakas antoi henkilötunnuksen {v}.",
+                  "Henkilötunnus {v} on hakemuksessa."]),
+}
+CHECKSUM_IBAN_TEMPLATES = {
+    "se": ["Betala till IBAN {v}.", "Mottagarens konto: {v}"],
+    "no": ["Betal til IBAN {v}.", "Mottakers konto: {v}"],
+    "dk": ["Betal til IBAN {v}.", "Modtagerens konto: {v}"],
+    "fi": ["Maksa IBAN-tilille {v}.", "Saajan tili: {v}"],
+}
+
+
+def _bump_digit(s: str, index: int, rng: random.Random) -> str:
+    """``s`` with the digit at ``index`` changed to a different digit."""
+    d = int(s[index])
+    new = (d + rng.randrange(1, 10)) % 10
+    return s[:index] + str(new) + s[index + 1:]
+
+
+def _last_digit_index(s: str) -> int:
+    return max(i for i, c in enumerate(s) if c.isdigit())
+
+
+def _invalid_nid(g: Gen, locale: str) -> tuple[str, str]:
+    """A national ID with a broken checksum (or date, for DK), and how."""
+    r = g.r
+    if locale == "se":
+        v = g.se_pnr()
+        return _bump_digit(v, _last_digit_index(v), r), "luhn"
+    if locale == "no":
+        v = g.no_fnr()
+        return _bump_digit(v, _last_digit_index(v), r), "mod11"
+    if locale == "fi":
+        v = g.fi_hetu()
+        table = "0123456789ABCDEFHJKLMNPRSTUVWXY"
+        wrong = r.choice([c for c in table if c != v[-1]])
+        return v[:-1] + wrong, "mod31"
+    # dk
+    if r.random() < 0.5:
+        # impossible date: day 32..39 or month 13..19, hyphenated
+        dd, mm = f"{r.randrange(1, 29):02d}", f"{r.randrange(1, 13):02d}"
+        if r.random() < 0.5:
+            dd = f"{r.randrange(32, 40)}"
+        else:
+            mm = f"{r.randrange(13, 20)}"
+        return f"{dd}{mm}{r.randrange(0, 100):02d}-{r.randrange(0, 4)}{g.digits(3)}", "date"
+    w = (4, 3, 2, 7, 6, 5, 4, 3, 2, 1)
+    while True:
+        v = g.dk_cpr().replace("-", "")
+        bad = _bump_digit(v, 9, r)
+        if sum(int(c) * k for c, k in zip(bad, w)) % 11:
+            return bad, "mod11"
+
+
+def _dk_cpr_failing_mod11(g: Gen) -> str:
+    """A hyphenated CPR with a valid date whose mod-11 fails: still valid."""
+    w = (4, 3, 2, 7, 6, 5, 4, 3, 2, 1)
+    while True:
+        v = g.dk_cpr()
+        if "-" in v and sum(int(c) * k for c, k in zip(v.replace("-", ""), w)) % 11:
+            return v
+
+
+def _invalid_iban(g: Gen, locale: str) -> str:
+    v = g.iban(locale)
+    # Change one BBAN digit: a single-digit change always breaks mod-97.
+    i = g.r.choice([i for i, c in enumerate(v) if c.isdigit() and i >= 5])
+    return _bump_digit(v, i, g.r)
+
+
+def build_checksum() -> list[dict]:
+    g = Gen(random.Random(CHECKSUM_SEED))
+    out: list[dict] = []
+    for locale, (lang, tpls) in CHECKSUM_NID_TEMPLATES.items():
+        rows: list[tuple[str, str, str, list[str]]] = []  # kind, check, text, labels
+        for i in range(12):
+            rows.append(("positive", "valid", tpls[i % len(tpls)].format(v=g.nid(locale)),
+                         ["national_id"]))
+        if locale == "dk":
+            for i in range(4):
+                rows.append(("positive", "valid_no_mod11",
+                             tpls[i % len(tpls)].format(v=_dk_cpr_failing_mod11(g)),
+                             ["national_id"]))
+        for i in range(12):
+            v, how = _invalid_nid(g, locale)
+            rows.append(("hard_negative", how, tpls[i % len(tpls)].format(v=v), []))
+        iban_tpls = CHECKSUM_IBAN_TEMPLATES[locale]
+        for i in range(6):
+            rows.append(("positive", "valid", iban_tpls[i % 2].format(v=g.iban(locale)), ["iban"]))
+        for i in range(6):
+            rows.append(("hard_negative", "mod97",
+                         iban_tpls[i % 2].format(v=_invalid_iban(g, locale)), []))
+        for n, (kind, how, text, labels) in enumerate(rows, 1):
+            out.append({"id": f"{locale}-checksum-{n:03d}", "locale": locale, "lang": lang,
+                        "kind": kind, "check": how, "text": text, "labels": labels})
+    return out
+
+
 def render(records: list[dict]) -> str:
     return "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in records)
 
@@ -1112,7 +1235,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true", help="fail if the dataset would change")
     args = ap.parse_args(argv)
     outputs = ((DATASET, render(build())), (OPTIN_DATASET, render(build_optin())),
-               (OPTIN_V2_DATASET, render(build_optin_v2())))
+               (OPTIN_V2_DATASET, render(build_optin_v2())),
+               (CHECKSUM_DATASET, render(build_checksum())))
     if args.check:
         stale = [p for p, text in outputs
                  if not p.exists() or p.read_text(encoding="utf-8") != text]
