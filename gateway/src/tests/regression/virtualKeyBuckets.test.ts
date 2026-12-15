@@ -369,14 +369,15 @@ describe('Vertex AI batches', () => {
   const inPinned = encodeURIComponent(`gs://${PINNED}/in.jsonl`);
   const elsewhere = encodeURIComponent('gs://someone-elses/in.jsonl');
 
-  test('a batch reading the pinned bucket goes ahead, writing next to its input', async () => {
+  test('a batch reading the pinned bucket goes ahead, writing into it', async () => {
     objectOwners.set(inPinned, A);
     upstream(/batchPredictionJobs$/, batchJob);
     const res = await vertexBatch(KEY_A, { input_file_id: inPinned });
     expect(res.status).toBe(200);
-    expect(upstreamCalls[0].body.outputConfig.gcsDestination).toEqual({
-      outputUriPrefix: `gs://${PINNED}/`,
-    });
+    // In the pinned bucket, in a folder of the batch's own (#474).
+    expect(
+      upstreamCalls[0].body.outputConfig.gcsDestination.outputUriPrefix
+    ).toMatch(new RegExp(`^gs://${PINNED}/[0-9a-f-]{36}/$`));
   });
 
   test('an input file in another bucket is refused', async () => {
