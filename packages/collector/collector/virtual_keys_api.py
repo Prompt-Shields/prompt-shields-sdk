@@ -82,6 +82,7 @@ from db.models import Tenant
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 
 from collector import audit_trail, payload_logging, retention, tenant_keys
 from collector import virtual_keys as vk
@@ -569,6 +570,14 @@ async def _reassign(db, tenant_id: UUID, from_id: UUID, to_id: UUID, match: str)
         raise _problem(409, "Conflict", str(exc)) from exc
     except ValueError as exc:
         raise _bad(exc) from exc
+    except DBAPIError as exc:
+        # Locks are taken in a fixed order, so this should not happen; if
+        # it does, answer (and audit) a retryable conflict, not a 500.
+        orig = getattr(exc, "orig", None)
+        code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+        if code == "40P01":
+            raise _problem(409, "Conflict", "Concurrent change; try again") from exc
+        raise
 
 
 @router.delete(_ONE, status_code=204, summary="Delete a virtual key")
@@ -592,7 +601,12 @@ async def delete_virtual_key(
         details["match"] = match
 
     async def work():
-        row = await _one(db, tenant_id, key_id)
+        if reassign_objects_to is not None:
+            # Both rows, in the order vk.reassign_objects locks them, so a
+            # crosswise delete-and-reassign cannot deadlock.
+            for kid in sorted({key_id, reassign_objects_to}):
+                await vk.find(db, tenant_id, kid, for_update=True)
+        row = await _one(db, tenant_id, key_id, for_update=True)
         if reassign_objects_to is not None:
             details["objects_reassigned"] = await _reassign(
                 db, tenant_id, key_id, reassign_objects_to, match

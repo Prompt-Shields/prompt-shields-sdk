@@ -352,6 +352,26 @@ async def test_reassign_ignores_disabled_target_credentials_and_bad_match(env): 
     assert (await c.get(f"{BASE}/{old['id']}", headers=H(tok))).status_code == 200
 
 
+async def test_crosswise_moves_do_not_deadlock(env):  # noqa: F811
+    import asyncio
+
+    c, tok, ingest = env["c"], env["tok"], env["resolver"]
+    a = await _issue(env, name="cross-a")
+    b = await _issue(env, name="cross-b")
+    await _record(c, ingest, a["id"], [f"file-a{i}" for i in range(50)])
+    await _record(c, ingest, b["id"], [f"file-b{i}" for i in range(50)])
+    for _ in range(3):
+        r1, r2 = await asyncio.gather(
+            c.post(f"{BASE}/{a['id']}/objects/reassign", headers=H(tok), json={"to_virtual_key_id": b["id"]}),
+            c.post(f"{BASE}/{b['id']}/objects/reassign", headers=H(tok), json={"to_virtual_key_id": a["id"]}),
+        )
+        assert {r1.status_code, r2.status_code} == {200}, (r1.text, r2.text)
+    owners = (await _lookup(c, ingest, [f"file-a{i}" for i in range(50)] + [f"file-b{i}" for i in range(50)]))[
+        "owners"
+    ]
+    assert len(owners) == 100 and set(owners.values()) <= {a["id"], b["id"]}
+
+
 async def test_object_retention_put_waits_for_a_concurrent_settings_change(env):  # noqa: F811
     """PUT /object-retention locks the tenant row: a legal hold written by a
     concurrent transaction is kept, not overwritten with a stale copy."""

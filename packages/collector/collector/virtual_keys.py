@@ -989,9 +989,15 @@ async def reassign_objects(
         raise ValueError(f"match must be one of {', '.join(MATCHES)}")
     if from_key_id == to_key_id:
         raise ValueError("the target key must differ from the source key")
-    # Lock the target: PATCH takes the same lock before it changes a pool,
-    # so the pool read below holds until this transaction ends.
-    target = await find(db, tenant_id, to_key_id, for_update=True)
+    # Lock both keys, in a fixed (sorted) order so crosswise moves (A to B
+    # while B to A, or a delete with reassign) cannot deadlock. PATCH takes
+    # the same lock before it changes a pool, so the target's pool read
+    # below holds until this transaction ends. A deleted source has no row.
+    target = None
+    for kid in sorted({from_key_id, to_key_id}):
+        row = await find(db, tenant_id, kid, for_update=True)
+        if kid == to_key_id:
+            target = row
     if target is None:
         raise LookupError(str(to_key_id))
     now = now or _utcnow()
@@ -1009,21 +1015,29 @@ async def reassign_objects(
     # savepoint: rows recorded for the source while this runs are either
     # moved and checked here or left with the source; never moved unchecked.
     # Raising inside the block rolls the savepoint (and only it) back.
+    # Aggregated in the database (WITH moved AS (UPDATE ... RETURNING)
+    # ... GROUP BY), so a large key is not loaded row by row.
     async with db.begin_nested():
-        moved = (
+        moved_cte = (
+            update(VirtualKeyObject)
+            .where(
+                VirtualKeyObject.tenant_id == tenant_id,
+                VirtualKeyObject.virtual_key_id == from_key_id,
+            )
+            .values(virtual_key_id=to_key_id)
+            .returning(VirtualKeyObject.credential_id, VirtualKeyObject.provider)
+            .cte("moved")
+        )
+        groups = (
             await db.execute(
-                update(VirtualKeyObject)
-                .where(
-                    VirtualKeyObject.tenant_id == tenant_id,
-                    VirtualKeyObject.virtual_key_id == from_key_id,
+                select(moved_cte.c.credential_id, moved_cte.c.provider, func.count()).group_by(
+                    moved_cte.c.credential_id, moved_cte.c.provider
                 )
-                .values(virtual_key_id=to_key_id)
-                .returning(VirtualKeyObject.credential_id, VirtualKeyObject.provider)
-                .execution_options(synchronize_session=False)
             )
         ).all()
+        total = sum(n for _, _, n in groups)
         unreachable = 0
-        for cred_id, provider in moved:
+        for cred_id, provider, n in groups:
             if match == MATCH_CREDENTIAL and cred_id is not None:
                 ok = cred_id in cred_ids
             elif provider is not None:
@@ -1032,14 +1046,14 @@ async def reassign_objects(
                 # Recorded with neither (an admin assignment without provider).
                 ok = True
             if not ok:
-                unreachable += 1
+                unreachable += n
         if unreachable:
             hint = " (or set match to provider)" if match == MATCH_CREDENTIAL else ""
             raise ReassignRefused(
                 f"{unreachable} object(s) were made with credentials the target key's "
                 f"pool does not hold or does not serve{hint}"
             )
-    return len(moved)
+    return total
 
 
 def serialize_object(row: VirtualKeyObject) -> dict:

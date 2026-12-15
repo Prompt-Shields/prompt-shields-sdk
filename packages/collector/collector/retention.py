@@ -795,8 +795,17 @@ async def set_tenant_retention(
         raise ValueError(
             f"retention_days must be between {MIN_RETENTION_DAYS} and {MAX_RETENTION_DAYS}"
         )
+    # Locked, fresh read: the whole settings document is written back, so an
+    # unlocked or cached read could undo a concurrent legal hold or payload
+    # logging change. FOR NO KEY UPDATE: serializes settings writers without
+    # blocking inserts that reference the tenant.
     tenant = (
-        await db.execute(select(Tenant).where(Tenant.id == tenant_id))
+        await db.execute(
+            select(Tenant)
+            .where(Tenant.id == tenant_id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        )
     ).scalar_one_or_none()
     if tenant is None:
         return None
