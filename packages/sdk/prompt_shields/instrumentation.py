@@ -1059,11 +1059,16 @@ def _prepare(resource: Any, vendor: str, api: str, args: tuple,
             # response.ps_call_id where the response takes an attribute.
             "call_id": new_call_id(),
             # Opt-in exact input count for a Claude stream that ends without
-            # usage (#389; prompt_shields.count_tokens).
-            "upstream": upstream,
-            "count_request": count_tokens.count_request(
-                vendor, model, call_kwargs.get("messages"), call_kwargs)
-            if streaming and api == "messages" else None,
+            # usage (#389; prompt_shields.count_tokens): the Anthropic SDK
+            # client, or the boto3 bedrock-runtime client (#388).
+            "upstream": resource if api == "bedrock" else upstream,
+            "count_request": (
+                count_tokens.count_request(
+                    vendor, model, call_kwargs.get("messages"), call_kwargs)
+                if streaming and api == "messages"
+                else count_tokens.boto3_count_request(args[0], args[1])
+                if stream_key is not None else None
+            ),
         }
     except Exception as e:  # noqa: BLE001 - fail-open
         logger.debug(f"Instrumentation prepare error: {e}")
