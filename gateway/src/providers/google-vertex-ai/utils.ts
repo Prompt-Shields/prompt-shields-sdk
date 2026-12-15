@@ -806,7 +806,9 @@ export const transformVertexFinetune = (params: FinetuneRequest) => {
 export const getBucketAndFile = (uri: string) => {
   if (!uri) return { bucket: '', file: '' };
   let _url = decodeURIComponent(uri);
-  _url = _url.replaceAll('gs://', '');
+  // PS fork (#343): only the leading scheme. Dropping every `gs://` made
+  // `gs://bucket/gs://name` read `bucket/name`, another object than the id.
+  _url = _url.replace(/^gs:\/\//, '');
   const parts = _url.split('/');
   const bucket = parts[0];
   const file = parts.slice(1).join('/');

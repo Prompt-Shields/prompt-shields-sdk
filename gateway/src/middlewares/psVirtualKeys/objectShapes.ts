@@ -58,7 +58,17 @@ export function encodedStorageFileId(raw: string): boolean {
   } catch {
     return false;
   }
-  return !dec.toLowerCase().includes('/content');
+  if (dec.toLowerCase().includes('/content')) return false;
+  // One object however a handler builds its URL from the decoded id: no
+  // second encoding, query, fragment, another `scheme://` (the Vertex AI
+  // handlers used to drop every `gs://` in an id), empty or dot segments.
+  const rest = dec.slice(dec.indexOf('://') + 3);
+  // eslint-disable-next-line no-control-regex
+  if (/[?#%\\\u0000-\u001f\u007f]|:\/\//.test(rest)) return false;
+  // A folder (trailing `/`) stays a well-formed id: never recorded, 404.
+  const segs = rest.split('/');
+  if (segs.length > 1 && segs[segs.length - 1] === '') segs.pop();
+  return segs.every((s) => s !== '' && s !== '.' && s !== '..');
 }
 
 /** A UUID as crypto.randomUUID() makes it (pinBatchOutput). */
