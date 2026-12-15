@@ -9,6 +9,8 @@
  */
 
 const FIELDS = ['title', 'url', 'encrypted_index'];
+/** The fields besides `title` (psPseudonymise/core.ts does titles). */
+export const LINK_FIELDS = ['url', 'encrypted_index'];
 const MAX_ANNOTATIONS = 1024;
 
 const isObj = (v: unknown): v is Record<string, any> =>
@@ -17,7 +19,8 @@ const isObj = (v: unknown): v is Record<string, any> =>
 /** `fn` on each annotation string, in place; returns how many changed. */
 export function mapAnnotationStrings(
   annotations: unknown,
-  fn: (text: string) => string
+  fn: (text: string) => string,
+  fields: readonly string[] = FIELDS
 ): number {
   if (!Array.isArray(annotations)) return 0;
   let changed = 0;
@@ -25,7 +28,7 @@ export function mapAnnotationStrings(
     if (!isObj(a)) continue;
     for (const target of [a, a.url_citation]) {
       if (!isObj(target)) continue;
-      for (const f of FIELDS) {
+      for (const f of fields) {
         const v = target[f];
         if (typeof v !== 'string') continue;
         const next = fn(v);
@@ -42,7 +45,8 @@ export function mapAnnotationStrings(
 /** mapAnnotationStrings on a copy (the input is not changed). */
 export function withAnnotationStrings(
   annotations: unknown,
-  fn: (text: string) => string
+  fn: (text: string) => string,
+  fields: readonly string[] = FIELDS
 ): unknown {
   if (!Array.isArray(annotations)) return annotations;
   const copy = annotations.map((a) =>
@@ -55,6 +59,6 @@ export function withAnnotationStrings(
         }
       : a
   );
-  mapAnnotationStrings(copy, fn);
+  mapAnnotationStrings(copy, fn, fields);
   return copy;
 }

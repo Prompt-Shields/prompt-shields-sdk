@@ -813,15 +813,12 @@ export const getAnthropicStreamChunkTransform = (
       const annotations = !block
         ? []
         : extendedRequest(gatewayRequest)
-          ? // pseudonymised: the stream's offsets are the provider's text's
-            citationCallOfRequest(gatewayRequest)?.pseudonymised
-            ? []
-            : extendedBlockAnnotations(
-                block.citations,
-                block.start,
-                end,
-                gatewayRequest
-              )
+          ? extendedBlockAnnotations(
+              block.citations,
+              block.start,
+              end,
+              gatewayRequest
+            )
           : chatAnnotations(
               anthropicBlockAnnotations(block.citations, block.start, end)
             );

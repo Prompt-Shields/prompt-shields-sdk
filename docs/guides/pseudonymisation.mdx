@@ -200,6 +200,17 @@ vars in brackets):
   is released in an extra event, a copy of the field's last event).
   Responses `*.done`, `output_item` and `response.completed` events are
   restored too.
+- **Citations (gateway only):** earlier turns' citation quotes and titles
+  (Anthropic `citations`, Chat Completions `messages[].annotations`,
+  Responses `output_text` annotations) are pseudonymised before they go
+  upstream, and annotation offsets follow the pseudonymised text (an
+  annotation over a replaced value is dropped). Citation and annotation
+  `url` values and file names are not pseudonymised: keep PII out of them.
+  Cited text and titles in the answer are restored, and answer annotation
+  offsets (JSON and streams) follow the restored text; URLs are never
+  restored. The SDK leaves annotations as
+  they are, so a request whose annotation titles hold PII can number its
+  placeholders differently from the SDK.
 - **Also covered:** legacy `POST /v1/completions` (`prompt`, a string or a
   list of strings, and `suffix`; each choice's `text` is restored, JSON and
   streamed) and `POST /v1/embeddings` (`input`, a string or a list, and the

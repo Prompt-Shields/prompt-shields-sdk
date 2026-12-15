@@ -8,6 +8,7 @@
  * only raise a call's sensitivity level, never lower it.
  */
 import { mapAnnotationStrings } from '../../utils/annotationText';
+import { dropSpanAnnotations } from '../../utils/annotationOffsets';
 
 // Python's \w and \b are Unicode-aware; [\p{L}\p{N}_] and the boundary B
 // below keep the matches identical to the SDK's (\d stays ASCII here).
@@ -722,6 +723,7 @@ export function mapRequestText(
     const entries: [string | number, unknown][] = isArray
       ? (node as unknown[]).map((v, i) => [i, v])
       : Object.entries(node as Record<string, unknown>);
+    const content = isArray ? undefined : (node as any).content;
     for (const [k, v] of entries) {
       const childKey = isArray ? key : (k as string);
       // An Anthropic document given as plain text (`source: {type: "text",
@@ -764,6 +766,14 @@ export function mapRequestText(
         walk(v, childKey, all || args, depth + 1);
       }
     }
+    // PS fork (#73): a redacted message's annotation offsets no longer fit
+    // its text (no edit map here): drop the ones with offsets.
+    if (
+      typeof content === 'string' &&
+      (node as any).content !== content &&
+      Array.isArray((node as any).annotations)
+    )
+      dropSpanAnnotations((node as any).annotations);
   };
   walk(body, '', false, 0);
   return changed;

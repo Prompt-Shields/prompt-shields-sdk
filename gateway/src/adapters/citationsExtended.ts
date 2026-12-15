@@ -43,7 +43,6 @@ import {
 } from './messagesViaResponses/responseTransform';
 import { ChatUrlCitation } from './chatCitations';
 import { findEntitySpans } from '../middlewares/router/pii';
-import { PSEUDONYMISED_KEY } from '../middlewares/psPseudonymise/contextKeys';
 
 // ── Mode ────────────────────────────────────────────────────────────────────
 
@@ -101,14 +100,13 @@ export function extendedCitationsFor(c: Context): boolean {
 
 /**
  * What the transforms of one extended call need: the signing key (absent:
- * no encrypted index leaves or comes back), the caller it binds tags to,
- * and whether the prompt was pseudonymised (offsets in the provider's text
- * then differ from the client's).
+ * no encrypted index leaves or comes back) and the caller it binds tags
+ * to. Offsets under pseudonymisation are moved by psPseudonymise (history
+ * before this transform, answers after it; utils/annotationOffsets.ts).
  */
 export interface CitationCall {
   key?: Buffer;
   binding: string;
-  pseudonymised: boolean;
 }
 
 // Keyed by the call's provider options (request transforms) and gateway
@@ -172,16 +170,9 @@ function signingKey(c: Context): Buffer | undefined {
 export function withCitationsMode(c: Context, option: Options): Options {
   if (extendedCitationsFor(c)) {
     const out: Options = { ...option, psCitations: 'extended' };
-    let pseudonymised = false;
-    try {
-      pseudonymised = !!c.get(PSEUDONYMISED_KEY as any);
-    } catch {
-      pseudonymised = false;
-    }
     callByOption.set(out, {
       key: signingKey(c),
       binding: bindingOf(c, option),
-      pseudonymised,
     });
     return out;
   }
@@ -326,8 +317,6 @@ function upstreamUrl(url: string): string {
   u.hash = '';
   return u.href;
 }
-
-const PLACEHOLDER = /\u27e6[^\u27e7]{1,62}\u27e7/;
 
 // ── Perplexity ──────────────────────────────────────────────────────────────
 
@@ -642,8 +631,6 @@ export function historyCitedBlocks(
     return null;
   // no signing key: no index can be verified, nothing goes
   if (!call?.key) return null;
-  // a pseudonymised message: its offsets no longer match the text
-  if (PLACEHOLDER.test(text)) return null;
   const flat: {
     type: 'url_citation';
     start_index: number;

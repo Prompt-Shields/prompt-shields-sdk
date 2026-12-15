@@ -200,10 +200,34 @@ pseudonymisation replaces them in the history sent upstream. Not mapped:
   `content_block_location`): no Chat Completions equivalent.
 - In a Messages stream, an annotation that arrives after its text block has
   closed (e.g. after a tool call started).
-- With pseudonymisation on, a stream's annotation offsets refer to the
-  provider's (pseudonymised) text. In JSON they follow the restored text,
-  and an annotation with an offset inside a placeholder is removed. Output
-  guardrail redaction does not move offsets.
+- With pseudonymisation on, annotation offsets follow the restored text,
+  in JSON and streams (chat `delta.annotations`, Responses
+  `annotation.added`), for every annotation with offsets (`url_citation`,
+  `container_file_citation`, `file_citation` / `file_path` `index`). One
+  with an offset inside a placeholder is removed (an `annotation.added`
+  event for it is not sent). Past 256 annotations on one text, or 100,000
+  restored placeholders in one response or stream, annotations with offsets
+  over restored text are removed rather than left pointing at the wrong
+  text.
+
+Output guardrail redaction moves annotation offsets too, after the
+restore, so both count the same (restored) text: JSON and streams (chat
+`message.annotations` / `delta.annotations`, Responses `output_text`
+annotations, `response.output_text.annotation.added`, and the annotations
+of `*.done` and `response.completed` events). A citation whose whole span
+was redacted is dropped, and one that starts or ends inside a redaction is
+widened to the placeholder. In a stream only texts that can carry
+annotations are tracked, at most 100,000 redactions per stream; past that,
+the citations of texts still being redacted are dropped. A dropped
+`annotation.added` event leaves a gap in `sequence_number`. Citation `url`
+values are not scanned by output guardrails.
+
+With pseudonymisation on, annotation titles in Chat Completions and
+Responses history are pseudonymised and their offsets follow the
+pseudonymised text (an annotation over a replaced value is dropped);
+titles in answers are restored. Annotation `url` and `filename` values are
+neither pseudonymised upstream nor restored. Not moved: native Gemini
+`groundingMetadata` byte offsets on a Gemini pass-through.
 
 Annotation offsets count Unicode code points on both routes.
 
@@ -241,21 +265,24 @@ mode on, the gateway also maps:
   in a citation. The cited text is the annotated span of the message
   (Anthropic's own cited text, a page excerpt, is not in a Chat Completions
   message), the title is `null`, and the URL goes without its query and
-  fragment. A message whose text holds pseudonymisation placeholders sends
-  no citations (its offsets refer to the text before it was pseudonymised).
+  fragment. With pseudonymisation on, psPseudonymise moves the offsets to
+  the pseudonymised text first (`utils/annotationOffsets.ts`, as for the
+  default mapping); a span is never cut inside a placeholder. A history
+  message whose text an input guardrail redacted sends no citations (no
+  edit map there, so its offsets are dropped).
 - Annotation strings in any request (`title`, `url`, `encrypted_index`,
   flat or under `url_citation`) are scanned by input guardrails and
-  pseudonymised like message text (`src/utils/annotationText.ts`), for
-  every provider and whatever the mode; a changed URL or index no longer
-  verifies, so that citation is dropped.
+  pseudonymised like message text (`src/utils/annotationText.ts` for URLs
+  and indices; titles as in the default mapping), for every provider and
+  whatever the mode; a changed URL or index no longer verifies, so that
+  citation is dropped.
 - Cited URLs (all of the above) are parsed and re-serialised: http(s), at
   most 2,048 characters, no whitespace or control characters, no user
   info; a URL whose decoded query or fragment holds personal data is not
   cited.
-- With a pseudonymised prompt, an extended stream (Anthropic, Perplexity)
-  carries no annotations: their offsets refer to the provider's
-  pseudonymised text. In JSON they follow the restored text, as in the
-  default mapping.
+- With a pseudonymised prompt, extended annotations (JSON and stream)
+  follow the restored text and titles as in the default mapping; one
+  inside a restored placeholder is dropped.
 - Document citations: a `file` part with `citations: { enabled: true }` asks
   Anthropic for them. `char_location`, `page_location` and
   `content_block_location` citations of a document given by `file_url`

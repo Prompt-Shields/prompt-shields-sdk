@@ -11,7 +11,6 @@ import {
 } from '../utils';
 import {
   PerplexityCitationState,
-  citationCallOfRequest,
   extendedRequest,
   perplexityAnnotations,
   perplexityStreamAnnotations,
@@ -236,12 +235,8 @@ export const PerplexityAIChatCompleteStreamChunkTransform: (
   // PS fork (#73, opt-in): annotations for the `[n]` markers of the whole
   // text, on the chunk that finishes it
   let annotations: unknown[] | undefined;
-  // (not with pseudonymisation: stream offsets would be the provider's)
-  if (
-    extendedRequest(gatewayRequest) &&
-    !citationCallOfRequest(gatewayRequest)?.pseudonymised &&
-    streamState
-  ) {
+  // (psPseudonymise/stream.ts moves them to the restored text)
+  if (extendedRequest(gatewayRequest) && streamState) {
     streamState.psCitations ??= { text: '' } as PerplexityCitationState;
     annotations = perplexityStreamAnnotations(
       streamState.psCitations,

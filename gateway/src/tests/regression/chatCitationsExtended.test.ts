@@ -32,7 +32,7 @@ import {
   parsePolicyBundle,
   setCentralPolicy,
 } from '../../middlewares/policyPull/state';
-import { OPEN } from '../../middlewares/psPseudonymise/core';
+import { CLOSE, OPEN } from '../../middlewares/psPseudonymise/core';
 import {
   extendedCitationsWanted,
   groundingSearchBlocks,
@@ -667,7 +667,7 @@ describe('Anthropic answers for a Chat Completions client', () => {
     expect(annotations[0].url_citation.encrypted_index).toEqual(SIGNED);
   });
 
-  test('extended stream with a pseudonymised prompt: no annotations (offsets would be off)', async () => {
+  test('extended stream with a pseudonymised prompt: offsets follow the restored text', async () => {
     setCentralPolicy(
       parsePolicyBundle(
         {
@@ -686,10 +686,19 @@ describe('Anthropic answers for a Chat Completions client', () => {
         '"cc"'
       )
     );
-    upstream(ANTHROPIC_URL, () => sse(anthropicStream(CITED_ANSWER)));
+    const EMAIL = 'kari.nordmann@example.no';
+    const TOKEN = `${OPEN}EMAIL_1${CLOSE}`;
+    upstream(ANTHROPIC_URL, () =>
+      sse(
+        anthropicStream([
+          { type: 'text', text: `🚀 Ask ${TOKEN}. `, citations: [] },
+          CITED_ANSWER[0],
+        ])
+      )
+    );
     const ask = [
       { ...DOC_ASK[0] },
-      { role: 'user', content: 'Mail kari.nordmann@example.no the answer.' },
+      { role: 'user', content: `Mail ${EMAIL} the answer.` },
     ];
     const res = await post(
       app,
@@ -700,9 +709,19 @@ describe('Anthropic answers for a Chat Completions client', () => {
         ...ON,
       }
     );
-    const raw = await res.text();
-    expect(raw).toContain(SPAN);
-    expect(raw).not.toContain('url_citation');
+    const chunks = (await res.text())
+      .split('\n\n')
+      .map((l) => l.replace(/^data: /, '').trim())
+      .filter((l) => l && l !== '[DONE]')
+      .map((l) => JSON.parse(l));
+    const text = chunks
+      .map((c) => c.choices?.[0]?.delta?.content ?? '')
+      .join('');
+    expect(text).toBe(`🚀 Ask ${EMAIL}. ${SPAN}`);
+    const got = chunks.flatMap((c) => c.choices?.[0]?.delta?.annotations ?? []);
+    expect(got).toHaveLength(1);
+    expect(spanOf(text, got[0].url_citation)).toBe(SPAN);
+    expect(got[0].url_citation.encrypted_index).toEqual(SIGNED);
   });
 
   test('without PS_CITATIONS_SECRET (or a short one) no encrypted index leaves', async () => {
@@ -845,7 +864,6 @@ async function sendHistory(
 const KEY_CALL = {
   key: Buffer.alloc(32, 7),
   binding: 'vk:test',
-  pseudonymised: false,
 };
 
 describe('history: annotations back to Anthropic', () => {
@@ -932,7 +950,7 @@ describe('history: annotations back to Anthropic', () => {
     expect(await sendHistory([withIndex(tag)])).toEqual(UNCITED);
   });
 
-  test('pseudonymisation: a message with placeholders sends no citations, and no annotation strings leak', async () => {
+  test('pseudonymisation: offsets follow the pseudonymised text, and no annotation strings leak', async () => {
     const EMAIL = 'kari.nordmann@example.no';
     setCentralPolicy(
       parsePolicyBundle(
@@ -974,9 +992,109 @@ describe('history: annotations back to Anthropic', () => {
     const raw = JSON.stringify(upstreamCalls[0].body);
     expect(raw).not.toContain(EMAIL);
     expect(raw).toContain(OPEN);
-    // offsets would no longer match the pseudonymised text: no citation
+    const citation = sent.content.find((b: any) => b.citations)?.citations[0];
+    expect(citation.cited_text).toBe('Read the docs.');
+    expect(citation.title).toBeNull();
+    expect(citation.encrypted_index).toBe(ENC);
+  });
+
+  test('pseudonymisation: a span after a placeholder moves with it', async () => {
+    const EMAIL = 'kari.nordmann@example.no';
+    setCentralPolicy(
+      parsePolicyBundle(
+        {
+          schema: 'ps-policy-bundle.v1',
+          tenant: {
+            version: 'default@1',
+            sections: {
+              pseudonymisation: {
+                version: 1,
+                enabled: true,
+                categories: ['email'],
+              },
+            },
+          },
+        },
+        '"cc"'
+      )
+    );
+    const tag = await signedFor();
+    const content = `Write to ${EMAIL}. ${SPAN}`;
+    const start = cp(content).length - cp(SPAN).length;
+    const sent = await sendHistory(
+      [
+        {
+          type: 'url_citation',
+          url_citation: {
+            start_index: start,
+            end_index: cp(content).length,
+            url: URL_A,
+            title: TITLE_A,
+            encrypted_index: tag,
+          },
+        },
+      ],
+      ON,
+      ANTHROPIC,
+      content
+    );
+    expect(JSON.stringify(sent)).not.toContain(EMAIL);
+    const cited = sent.content.find((b: any) => b.citations);
+    expect(cited.text).toBe(SPAN);
+    expect(cited.citations[0].cited_text).toBe(SPAN);
+  });
+
+  test('input redaction of a history message drops its citations', async () => {
+    const EMAIL = 'kari.nordmann@example.no';
+    setCentralPolicy(
+      parsePolicyBundle(
+        {
+          schema: 'ps-policy-bundle.v1',
+          tenant: {
+            version: 'default@1',
+            sections: {
+              guardrails: {
+                version: 1,
+                rules: [
+                  {
+                    id: 'email-in',
+                    check: 'pii',
+                    categories: ['email'],
+                    stages: ['input'],
+                    action: 'redact',
+                  },
+                ],
+              },
+            },
+          },
+        },
+        '"cc"'
+      )
+    );
+    const tag = await signedFor();
+    // the old span stays inside the shorter redacted text, over other words
+    const content = `Write to ${EMAIL}. ${SPAN}${' More.'.repeat(8)}`;
+    const start = cp(`Write to ${EMAIL}. `).length;
+    const sent = await sendHistory(
+      [
+        {
+          type: 'url_citation',
+          url_citation: {
+            start_index: start,
+            end_index: start + cp(SPAN).length,
+            url: URL_A,
+            title: TITLE_A,
+            encrypted_index: tag,
+          },
+        },
+      ],
+      ON,
+      ANTHROPIC,
+      content
+    );
+    const raw = JSON.stringify(sent);
+    expect(raw).not.toContain(EMAIL);
     expect(raw).not.toContain('web_search_result_location');
-    expect(sent.content).toHaveLength(1);
   });
 
   test('pseudonymisation reaches annotation strings sent to any provider', async () => {
@@ -1088,9 +1206,23 @@ describe('history: annotations back to Anthropic', () => {
     const total = blocks.reduce((n, b) => n + (b.citations?.length ?? 0), 0);
     expect(total).toBeGreaterThan(0);
     expect(total).toBeLessThanOrEqual(256);
-    expect(
-      historyCitedBlocks(`Ask ⟦EMAIL_1⟧ now.`, [withIndex(signed)], KEY_CALL)
-    ).toBeNull();
+    // a span ending inside a placeholder is cut after it, never inside
+    const cut = historyCitedBlocks(
+      `Ask ⟦EMAIL_1⟧ now.`,
+      [
+        {
+          type: 'url_citation',
+          url_citation: {
+            start_index: 0,
+            end_index: 7,
+            url: URL_A,
+            encrypted_index: signed,
+          },
+        },
+      ],
+      KEY_CALL
+    )!;
+    expect(cut[0].text).toBe('Ask ⟦EMAIL_1⟧');
     // no key: nothing verifies
     expect(historyCitedBlocks(ANSWER, [withIndex(signed)], undefined)).toBe(
       null
